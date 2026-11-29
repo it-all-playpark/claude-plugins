@@ -2643,7 +2643,7 @@ function diagramOf(d) {
 
 function diagramText(v, max) {
   if (typeof v !== 'string') return null;
-  const text = collapseWhitespace(v.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
+  const text = collapseWhitespace(v.replace(/\p{Cf}/gu, '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
   return text && [...text].length <= max ? text : null;
 }
 
