@@ -271,11 +271,13 @@ function diagramOf(d) {
   return before && after && anchors ? { kind: d.kind, before, after, anchors } : null;
 }
 
-// 図の id・ラベルの正規化。制御文字と改行・連続空白を 1 空白に畳む（Mermaid の文は 1 行 1 文なので、改行を残すと文が割れる）。
-// 文字列でない・空白だけ・上限超過は null。
+// 図の id・ラベルの正規化。Unicode の書式文字（\p{Cf}。双方向の上書き・ゼロ幅文字・BOM など）を消し、制御文字と改行・連続空白を
+// 1 空白に畳む（Mermaid の文は 1 行 1 文なので、改行を残すと文が割れる）。書式文字は mermaidLabel が素通しにする非 ASCII に入り、
+// 残すと PR 本文の図の見え方を evaluator が照合したデータと変えられる（U+202E で文字の並びを反転する・ゼロ幅文字で語を隠す）。
+// 文字列でない・空白だけ（書式文字だけを含む）・上限超過は null。
 function diagramText(v, max) {
   if (typeof v !== 'string') return null;
-  const text = collapseWhitespace(v.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
+  const text = collapseWhitespace(v.replace(/\p{Cf}/gu, '').replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '));
   return text && [...text].length <= max ? text : null;
 }
 

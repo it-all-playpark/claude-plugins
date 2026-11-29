@@ -673,6 +673,26 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの形が不正・上�
   }
 });
 
+test('[pr-artifacts] adoptImplPrNotes: 図の id・ラベルから Unicode の書式文字（双方向の上書き・ゼロ幅文字・BOM）を消し、書式文字だけのラベルの図は採らない', () => {
+  const anchors = [{ node: 'A', ref: 'src/a.mjs:run' }];
+  const side = (label) => ({
+    nodes: [{ id: 'A\u200b', label }, { id: 'B', label: '結果' }],
+    edges: [{ from: 'A', to: 'B', label: '\u2066進む\u2069' }],
+  });
+  const diagram = { kind: 'flowchart', before: side('入口'), after: side('\u202e認証を\u200b通さない\u202c\ufeff\u00ad'), anchors };
+  const adopted = adoptImplPrNotes({ serial: [] }, [{ diagram }]);
+  assert.deepEqual(adopted.diagram.after, {
+    nodes: [{ id: 'A', label: '認証を通さない' }, { id: 'B', label: '結果' }],
+    edges: [{ from: 'A', to: 'B', label: '進む' }],
+  });
+  const body = buildPrBody({ issue: 1, req: req(), plan: plan(adopted), testsurfHits: [], dangerHits: [] });
+  assert.ok(body.includes('```mermaid'), `図が出ていない:\n${body}`);
+  assert.ok(!/\p{Cf}/u.test(body.slice(body.indexOf(PR_BODY_DIAGRAM_HEADING), body.lastIndexOf('```'))), `図に書式文字が残っている:\n${body}`);
+  // 書式文字だけのラベルは空白だけのラベルと同じく図ごと採らない
+  const onlyFormat = { ...diagram, after: side('\u200b\u202e\ufeff') };
+  assert.ok(!('diagram' in adoptImplPrNotes({ serial: [] }, [{ diagram: onlyFormat }])));
+});
+
 test('[pr-artifacts] adoptImplPrNotes: anchors が無い・0 件・41 件以上・長すぎる node / ref を含む図は採らず前回分を保持し、同じ報告の他のフィールドは取り込む', () => {
   assert.deepEqual([PR_DIAGRAM_ANCHORS_MAX, PR_DIAGRAM_ANCHOR_NODE_MAX, PR_DIAGRAM_ANCHOR_REF_MAX], [40, 64, 200]);
   const figure = { kind: 'flowchart', before: { nodes: [{ id: 'A', label: '入口' }], edges: [] }, after: { nodes: [{ id: 'A', label: '入口' }, { id: 'B', label: '結果' }], edges: [{ from: 'A', to: 'B' }] } };
