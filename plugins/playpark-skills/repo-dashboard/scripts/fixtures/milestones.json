@@ -1,0 +1,20 @@
+[
+  {
+    "title": "Backlog",
+    "description": null,
+    "due_on": null,
+    "html_url": "https://github.com/acme/widgets/milestone/2",
+    "open_issues": 0,
+    "closed_issues": 0,
+    "state": "open"
+  },
+  {
+    "title": "v1",
+    "description": "First public release",
+    "due_on": "2026-12-31T08:00:00Z",
+    "html_url": "https://github.com/acme/widgets/milestone/1",
+    "open_issues": 1,
+    "closed_issues": 3,
+    "state": "open"
+  }
+]

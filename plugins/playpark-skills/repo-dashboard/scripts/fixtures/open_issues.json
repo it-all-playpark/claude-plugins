@@ -1,0 +1,35 @@
+[
+  {
+    "number": 10,
+    "title": "fix: crash on empty input",
+    "url": "https://github.com/acme/widgets/issues/10",
+    "createdAt": "2026-10-01T00:00:00Z",
+    "updatedAt": "2026-11-30T00:00:00Z",
+    "labels": [{"name": "bug"}],
+    "milestone": null,
+    "assignees": [],
+    "author": {"login": "alice", "is_bot": false}
+  },
+  {
+    "number": 11,
+    "title": "feat(api): add pagination",
+    "url": "https://github.com/acme/widgets/issues/11",
+    "createdAt": "2026-11-20T00:00:00Z",
+    "updatedAt": "2026-11-21T00:00:00Z",
+    "labels": [],
+    "milestone": null,
+    "assignees": [],
+    "author": {"login": "alice", "is_bot": false}
+  },
+  {
+    "number": 12,
+    "title": "fix(ui): button overlaps the header",
+    "url": "https://github.com/acme/widgets/issues/12",
+    "createdAt": "2026-11-30T00:00:00Z",
+    "updatedAt": "2026-12-01T00:00:00Z",
+    "labels": [{"name": "bug"}, {"name": "ui"}],
+    "milestone": {"title": "v1"},
+    "assignees": [{"login": "bob"}],
+    "author": {"login": "bob", "is_bot": false}
+  }
+]

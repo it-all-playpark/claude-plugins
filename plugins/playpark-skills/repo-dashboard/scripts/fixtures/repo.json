@@ -1,0 +1,8 @@
+{
+  "nameWithOwner": "acme/widgets",
+  "description": "Widget toolkit",
+  "url": "https://github.com/acme/widgets",
+  "defaultBranchRef": {"name": "main"},
+  "issues": {"totalCount": 3},
+  "pullRequests": {"totalCount": 8}
+}

@@ -1,0 +1,38 @@
+[
+  {
+    "number": 4,
+    "title": "docs: typo in README",
+    "url": "https://github.com/acme/widgets/issues/4",
+    "createdAt": "2026-10-20T00:00:00Z",
+    "closedAt": "2026-11-03T23:00:00Z",
+    "stateReason": "COMPLETED",
+    "labels": []
+  },
+  {
+    "number": 5,
+    "title": "fix: memory leak in renderer",
+    "url": "https://github.com/acme/widgets/issues/5",
+    "createdAt": "2026-09-01T00:00:00Z",
+    "closedAt": "2026-11-05T00:00:00Z",
+    "stateReason": "COMPLETED",
+    "labels": [{"name": "bug"}]
+  },
+  {
+    "number": 6,
+    "title": "feat: export as CSV",
+    "url": "https://github.com/acme/widgets/issues/6",
+    "createdAt": "2026-11-12T00:00:00Z",
+    "closedAt": "2026-11-13T00:00:00Z",
+    "stateReason": "COMPLETED",
+    "labels": []
+  },
+  {
+    "number": 7,
+    "title": "feat: plugin system",
+    "url": "https://github.com/acme/widgets/issues/7",
+    "createdAt": "2026-10-15T00:00:00Z",
+    "closedAt": "2026-11-26T00:00:00Z",
+    "stateReason": "NOT_PLANNED",
+    "labels": []
+  }
+]
