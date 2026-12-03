@@ -18,7 +18,8 @@
 # （対象 repo が ignore していなければ）→ .devflow-tmp の git clean -fdx → analyze
 # （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + Jev 有界判定。prerun-analyze.sh。detect-stack と並列）‖
 # detect-stack。各段は独立に ok/error を報告し、後続段を巻き込まない。
-# 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、未ステージの削除が残る再利用 worktree は
+# 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、消せないパスは info/exclude の印付きブロックで
+# 外す（どちらも出力の unsynced_paths に載せる）。付け替えの途中で失敗したら付け替え前の commit へ戻す。未ステージの削除が残る再利用 worktree は
 # ok:false で止める（_shared/scripts/worktree-checkout.sh）。repo が追跡している hook のうち worktree で動かない event を
 # 出力の hooks_not_running に載せる（終端サマリーへの開示だけで、run を止めず gate の入力にもしない。deps 段が install 後の状態で上書きする）。
 #
@@ -633,6 +634,7 @@ OUT_JSON="$(jq -n \
     --argjson visual_snapshots "$visual_snapshots_json" \
     --argjson pr_title_format "$pr_title_format_json" \
     --argjson skip_worktree "$(skip_worktree_json)" \
+    --argjson unsynced_paths "$(unsynced_paths_json)" \
     --argjson hooks_not_running "$hooks_not_running" \
     --argjson epoch "$epoch" \
     --argjson ci_wait_ceiling_seconds "$ci_wait_ceiling_seconds" \
@@ -647,7 +649,7 @@ OUT_JSON="$(jq -n \
     + (if $have_worktree_error then {worktree_error: $worktree_error} else {} end)
     + {worktree_status: $worktree_status}
     + (if $enter_required then {worktree_registered: $worktree_registered} else {} end)
-    + {skip_worktree: $skip_worktree, hooks_not_running: $hooks_not_running}
+    + {skip_worktree: $skip_worktree, unsynced_paths: $unsynced_paths, hooks_not_running: $hooks_not_running}
     + {clean: $clean, stack: $stack, analyze: $analyze, ci_verify: $ci_verify, local_verify: $local_verify, visual_snapshots: $visual_snapshots, pr_title_format: $pr_title_format, epoch: $epoch}
     + {ci_wait_ceiling_seconds: $ci_wait_ceiling_seconds, security_reviewer: $security_reviewer}
     + {plugin_commit: (if ($plugin_commit | test("^[0-9a-f]{12}$")) then $plugin_commit else null end)}

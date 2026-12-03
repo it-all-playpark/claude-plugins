@@ -152,7 +152,7 @@ advance_origin_head() {
     git -C "$ROOT" show-ref --verify --quiet refs/heads/worktree-pr-5
     grep -qx "pr view 5 --json url,headRefName,baseRefName,headRefOid,comments,title,body" "$GH_STUB_LOG"
     # 書けないパスが無ければ git switch が通り、skip-worktree を付けない
-    echo "$output" | jq -e '.skip_worktree == []'
+    echo "$output" | jq -e '.skip_worktree == [] and .unsynced_paths == []'
     [ -z "$(git -C "$wt" ls-files -v | grep '^S' || true)" ]
 }
 
@@ -606,6 +606,32 @@ track_unwritable_githooks() {
     run bash "$FLOW" 5
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == true and .worktree_status == "reused" and .skip_worktree == []'
+}
+
+# PR head が追跡しないパス（.mcp.json 等）を起動元の main が追跡し、sandbox がそのパスを消させないケース
+@test "(5d2) 付け替え前の commit にだけあるパスを消せない worktree -> ok:true で付け替え、unsynced_paths に取り出せないパスと消せないパスを載せる（skip_worktree は tracked な部分）" {
+    track_unwritable_githooks
+    cd "$ROOT"
+    mkdir -p "$ROOT/locked"
+    echo "main only" > "$ROOT/locked/main-only.txt"
+    git -C "$ROOT" add locked
+    git -C "$ROOT" commit -q -m "main only"
+    wt="$ROOT_P/.claude/worktrees/pr-5"
+    git worktree add -q -b worktree-pr-5 "$wt" HEAD
+    chmod a-w "$wt/locked"
+
+    run bash "$FLOW" 5
+    status_out="$(git -C "$wt" status --porcelain)"
+    add_out="$(git -C "$wt" add -A --dry-run)"
+    chmod u+w "$wt/locked"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and .worktree_status == "created"'
+    echo "$output" | jq -e '.skip_worktree == [".githooks/pre-commit", ".githooks/pre-push"]'
+    echo "$output" | jq -e '.unsynced_paths == [".githooks/pre-commit", ".githooks/pre-push", "locked/main-only.txt"]'
+    [ "$(git -C "$wt" rev-parse HEAD)" = "$HEAD_SHA" ]
+    [ "$(git -C "$wt" rev-parse --abbrev-ref HEAD)" = "feature/x" ]
+    [ -z "$status_out" ]
+    [ -z "$add_out" ]
 }
 
 @test "(5e) 部分 checkout の worktree を再利用 -> ok:false、worktree を書き換えない" {

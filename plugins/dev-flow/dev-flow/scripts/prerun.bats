@@ -133,7 +133,7 @@ make_issue_fixture() {
     echo "$output" | jq -e '.clean.ok == true'
     echo "$output" | jq -e '.stack.frameworks == []'
     # 書けないパスが無ければ full checkout で、skip-worktree を付けない
-    echo "$output" | jq -e '.skip_worktree == []'
+    echo "$output" | jq -e '.skip_worktree == [] and .unsynced_paths == []'
     [ -z "$(git -C "$WT" ls-files -v | grep '^S' || true)" ]
     # hook を追跡しない repo
     echo "$output" | jq -e '.hooks_not_running == []'
@@ -611,6 +611,31 @@ track_unwritable_githooks() {
     run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == true and .worktree_status == "reused" and .skip_worktree == []'
+}
+
+@test "(9e2) 付け替え前の commit にだけあるパスを消せない worktree -> ok:true で付け替え、unsynced_paths に取り出せないパスと消せないパスを載せる（skip_worktree は tracked な部分）" {
+    track_unwritable_githooks
+    cd "$ROOT"
+    git fetch -q origin
+    # Claude Code が worktree を作る commit（起動元の main）にだけあるファイルを、消せないディレクトリに置く
+    mkdir -p "$ROOT/locked"
+    echo "main only" > "$ROOT/locked/main-only.txt"
+    git -C "$ROOT" add locked
+    git -C "$ROOT" commit -q -m "main only"
+    git worktree add -q -b worktree-df-1 "$WT" HEAD
+    chmod a-w "$WT/locked"
+
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    status_out="$(git -C "$WT" status --porcelain)"
+    add_out="$(git -C "$WT" add -A --dry-run)"
+    chmod u+w "$WT/locked"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and .worktree_status == "created"'
+    echo "$output" | jq -e '.skip_worktree == [".githooks/pre-commit", ".githooks/pre-push"]'
+    echo "$output" | jq -e '.unsynced_paths == [".githooks/pre-commit", ".githooks/pre-push", "locked/main-only.txt"]'
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "feature/issue-1" ]
+    [ -z "$status_out" ]
+    [ -z "$add_out" ]
 }
 
 @test "(9f) 部分 checkout の worktree を再利用 -> ok:false、worktree を書き換えない" {

@@ -95,7 +95,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    あるのに `--slug` が無い・不正なら止める（別の名前には切り替えない）。`dev-flow-ready-set` も同じ書式で実行中の
    issue を探す。
    書けないパス（`.githooks` 等）を追跡する repo で `git switch` が失敗したら、HEAD だけを作業ブランチへ向け、
-   取り出せるパスだけを取り出して取り出せないパスに skip-worktree を付ける（`skip_worktree` に列挙）。再利用する
+   取り出せるパスだけを取り出して取り出せないパスに skip-worktree を付ける（`skip_worktree` に列挙）。付け替え前の commit にだけあって消せないパスは
+   共有の `info/exclude` の印付きブロックで外し、どちらも `unsynced_paths` に列挙する。途中で失敗したら付け替え前の commit へ戻す。再利用する
    worktree に未ステージの削除（部分 checkout）が残っていれば `ok:false`（手順 (c)）。
    使う worktree の branch が `worktree-<ディレクトリ名>` でも作業ブランチでもない・detached HEAD・
    `worktree-<ディレクトリ名>` に未コミットの変更がある・実体の無い登録（prunable）が残っているときも、付け替えずに

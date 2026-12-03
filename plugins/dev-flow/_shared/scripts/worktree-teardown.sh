@@ -10,6 +10,7 @@
 #   2. main repo を解決し `git worktree remove [--force] <worktree-path>` を実行し、
 #      その exit code をそのまま本スクリプトの exit code として返す
 #      (remove が block された場合は --force で再実行できる旨を stderr に案内)
+#   3. 消せたら、付け替えが共有の info/exclude に書いたその worktree の印付きブロックを消す
 #
 # 出力: JSON なし。人間向け stderr/stdout メッセージ + exit code が契約。
 #
@@ -66,6 +67,11 @@ if [ -z "$common_dir" ]; then
 fi
 MAIN_REPO="$(dirname "$common_dir")"
 
+# 付け替えが info/exclude に書いたこの worktree の印付きブロック（worktree-checkout.sh）の鍵。消した後は解決できないので先に取る
+# shellcheck source=worktree-checkout.sh
+source "$(dirname "${BASH_SOURCE[0]}")/worktree-checkout.sh"
+WT_CANON="$(canon_path "$WT")"
+
 remove_args=(worktree remove)
 if [ "$FORCE" -eq 1 ]; then
     remove_args+=(--force)
@@ -85,6 +91,10 @@ fi
 
 if [ "$remove_exit" -ne 0 ]; then
     echo "worktree-teardown: worktree は残っている。--force で再実行可能" >&2
+else
+    # info/exclude は全 worktree が共有する。消した worktree の分を残すと、同じパスが他の worktree でも除外され続ける。
+    # 消せなくても teardown は成功のまま返す（worktree はもう無い。関数が stderr に理由を出す）
+    worktree_unsynced_exclude_set "$common_dir/info/exclude" "$WT_CANON" || true
 fi
 
 exit "$remove_exit"

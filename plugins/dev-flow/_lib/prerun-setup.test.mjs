@@ -33,6 +33,7 @@ function validRaw(overrides = {}) {
     ci_wait_ceiling_seconds: 515,
     security_reviewer: 'claude',
     hooks_not_running: [],
+    unsynced_paths: [],
     ...overrides,
   };
 }
@@ -71,6 +72,11 @@ test('validatePrerunSetup: 正常な setup は各値をそのまま返し framew
 
 test('validatePrerunSetup: hooks_not_running の event 名をそのまま返す', () => {
   assert.deepEqual(validatePrerunSetup(validRaw({ hooks_not_running: ['pre-commit', 'pre-push'] }), 641).hooks_not_running, ['pre-commit', 'pre-push']);
+});
+
+test('validatePrerunSetup: unsynced_paths のパスをそのまま返す（無ければ []）', () => {
+  assert.deepEqual(validatePrerunSetup(validRaw(), 641).unsynced_paths, []);
+  assert.deepEqual(validatePrerunSetup(validRaw({ unsynced_paths: ['.githooks/pre-commit', '.mcp.json'] }), 641).unsynced_paths, ['.githooks/pre-commit', '.mcp.json']);
 });
 
 // ── validatePrerunSetup: security_reviewer（issue #1125）─────────────────────
@@ -181,6 +187,10 @@ const REQUIRED_KEY_CASES = [
   ['hooks_not_running が文字列("pre-commit")', { hooks_not_running: 'pre-commit' }, 'hooks_not_running'],
   ['hooks_not_running が null', { hooks_not_running: null }, 'hooks_not_running'],
   ['hooks_not_running の要素が非文字列', { hooks_not_running: ['pre-commit', 1] }, 'hooks_not_running'],
+  ['unsynced_paths 欠落', { unsynced_paths: DELETE }, 'unsynced_paths'],
+  ['unsynced_paths が文字列(".mcp.json")', { unsynced_paths: '.mcp.json' }, 'unsynced_paths'],
+  ['unsynced_paths が null', { unsynced_paths: null }, 'unsynced_paths'],
+  ['unsynced_paths の要素が非文字列', { unsynced_paths: ['.mcp.json', 1] }, 'unsynced_paths'],
 ];
 
 test.each(REQUIRED_KEY_CASES)('validatePrerunSetup: %s は「必須キーが欠落/型不正: <key>」で throw する', (_name, overrides, key) => {

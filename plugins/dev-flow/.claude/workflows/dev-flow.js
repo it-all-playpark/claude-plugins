@@ -179,6 +179,7 @@ function validatePrerunSetup(raw, issue) {
     throw new Error(`dev-flow: args.setup の必須キーが欠落/型不正: security_reviewer（${SECURITY_REVIEWERS.join(' | ')}。受信: ${stringifyForError(raw.security_reviewer)}）— skill-config の "dev-flow".security_reviewer を直して dev-flow-prerun を再実行せよ`);
   }
   if (!isStringList(raw.hooks_not_running)) fail('hooks_not_running', raw.hooks_not_running);
+  if (!isStringList(raw.unsynced_paths)) fail('unsynced_paths', raw.unsynced_paths);
 
   const repo = isNonEmptyString(raw.repo) ? raw.repo : null;
   if (!isNonEmptyString(raw.branch) && raw.branch_format != null) fail('branch', raw.branch);
@@ -203,6 +204,7 @@ function validatePrerunSetup(raw, issue) {
     ci_wait_ceiling_seconds: raw.ci_wait_ceiling_seconds,
     security_reviewer: raw.security_reviewer,
     hooks_not_running: [...raw.hooks_not_running],
+    unsynced_paths: [...raw.unsynced_paths],
     ci_verify: ciVerify,
     local_verify: localVerify,
     visual_snapshots: visualSnapshots,

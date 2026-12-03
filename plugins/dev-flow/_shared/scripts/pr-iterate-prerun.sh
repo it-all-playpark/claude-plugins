@@ -38,7 +38,7 @@
 # 再利用する worktree の basename が git / git-* のときも ok:false で人間に返す（worktree 分離ガードの拒否。移動はしない）。
 #
 # Output (stdout, JSON 1 行):
-#   {ok, pr, worktree, head_ref, base_ref, head_sha, repo, epoch, worktree_status, worktree_registered?, skip_worktree, prior_devflow, prior_summary, ci_wait_ceiling_seconds, security_reviewer, visual_snapshots, plugin_commit, pr_intent?, fix_direction?, error?}
+#   {ok, pr, worktree, head_ref, base_ref, head_sha, repo, epoch, worktree_status, worktree_registered?, skip_worktree, unsynced_paths, prior_devflow, prior_summary, ci_wait_ceiling_seconds, security_reviewer, visual_snapshots, plugin_commit, pr_intent?, fix_direction?, error?}
 #   plugin_commit: 実行中の dev-flow plugin の commit（12 桁 hex）。dev-flow-prerun と同じ dev-flow/scripts/plugin-commit.sh で
 #     plugin root から決める（telemetry 記録専用で gate の入力にしない）。決められなければ null（ok:false でも載せる）
 #   fix_direction: --direction のファイルの本文（ok:true で --direction を渡したときだけ載せる）
@@ -50,6 +50,8 @@
 #   worktree_registered: 使う worktree が登録済みか（enter_required のときだけ載せる。wrapper は true なら
 #     EnterWorktree({path})、false なら EnterWorktree({name}) で入る）
 #   skip_worktree: 付け替えで取り出せず skip-worktree を付けたパス（worktree-checkout.sh。git switch が通れば []）
+#   unsynced_paths: 付け替えで作業ツリーを揃えられなかったパスの全体（skip_worktree の tracked なパスと、消せずに info/exclude の
+#     印付きブロックで外した untracked なパス。無ければ []）
 #   prior_devflow: PR コメントのうち `<!-- dev-flow:<tier>[ codes=<code>,...][ head=<sha>] -->` marker を持つ最後のもの
 #     {tier, codes, url, head_sha}（codes は HOLD 理由の code。HOLD 以外は []。head_sha は marker の head（小文字）、
 #     無ければ null）。marker を持つコメントが無ければ null
@@ -205,6 +207,7 @@ emit() {
         --arg worktree_status "$worktree_status" \
         --argjson worktree_registered "$worktree_registered" \
         --argjson skip_worktree "$(skip_worktree_json)" \
+        --argjson unsynced_paths "$(unsynced_paths_json)" \
         --argjson prior_devflow "$prior_devflow" \
         --argjson prior_summary "$prior_summary" \
         --argjson ci_wait_ceiling_seconds "$ci_wait_ceiling_seconds" \
@@ -218,7 +221,7 @@ emit() {
         def nz: if . == "" then null else . end;
         {ok: $ok, pr: $pr, worktree: ($worktree | nz), head_ref: ($head_ref | nz), base_ref: ($base_ref | nz),
          head_sha: ($head_sha | nz), repo: ($repo | nz), epoch: $epoch,
-         worktree_status: $worktree_status, skip_worktree: $skip_worktree,
+         worktree_status: $worktree_status, skip_worktree: $skip_worktree, unsynced_paths: $unsynced_paths,
          prior_devflow: $prior_devflow, prior_summary: $prior_summary, ci_wait_ceiling_seconds: $ci_wait_ceiling_seconds,
          security_reviewer: $security_reviewer, visual_snapshots: $visual_snapshots,
          plugin_commit: (if ($plugin_commit | test("^[0-9a-f]{12}$")) then $plugin_commit else null end)}

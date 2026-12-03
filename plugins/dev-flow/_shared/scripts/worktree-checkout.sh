@@ -5,12 +5,16 @@
 # wrapper が EnterWorktree で用意し（無ければ Claude Code が branch `worktree-<ディレクトリ名>` で作る）、prerun はその中で
 # 作業ブランチへ `git switch` する。sandbox が書けないパス（`.githooks` 等）の中身が付け替えの前後で違う repo では
 # `git switch` が `cannot create directory at '.githooks': Operation not permitted` 等で失敗する。
-# そこで HEAD だけを作業ブランチへ向け、取り出せるパスだけを取り出して、取り出せないパスに skip-worktree を付ける。
-# 付けずに残すと未ステージの変更・削除になり、commit 時の `git add -A` がそのパスを stage する。
+# そこで HEAD だけを作業ブランチへ向け、作業ツリーを付け替え先の tree に揃える（worktree_sync_tree）。揃えられないパスは
+# 取り出せない（`.githooks` 等）・消せない（付け替え前の commit にだけある `.mcp.json` 等）のどちらも同じ一覧に入れ、
+# git の操作から外す。外さずに残すと未ステージの変更・削除・untracked になり、commit 時の `git add -A` がそのパスを stage する。
 # `checkout-index -a` はディレクトリを作れないと最初のパスで fatal 終了するので、パスごとに取り出す。
 
+# 揃えられなかったパスの全体（tracked が先、untracked が後）と、その tracked な部分（skip-worktree を付けたパス）
+WT_UNSYNCED=()
 WT_SKIP_WORKTREE=()
 WT_SWITCH_ERR=""
+WT_SYNC_ERR=""
 
 # githooks(5) のクライアント側の hook 名（サーバー側の pre-receive / update 等は worktree の commit・push で動かない）
 WT_CLIENT_HOOK_EVENTS=(
@@ -63,94 +67,186 @@ worktree_has_symlink_leading_path() {
     return 1
 }
 
+# worktree_unsynced_exclude_set <info/exclude のパス> <worktree の物理パス> [<path>...]
+#   info/exclude の中の、その worktree の印付きブロックを <path>... の除外パターンに置き換える（<path> が無ければブロックを
+#   消す）。info/exclude は全 worktree が共有するので、どの worktree の分かを印の行に持たせ、worktree-teardown が
+#   その worktree のブロックだけを消せるようにする。ブロックの外の行は変えない。書けなければ stderr に出して 1 を返す。
+worktree_unsynced_exclude_set() {
+    local path="$1" key="$2" tmp p err
+    shift 2
+    local begin="# >>> dev-flow unsynced paths: ${key}" end="# <<< dev-flow unsynced paths: ${key}"
+    if [[ $# -eq 0 ]] && ! grep -qxF -- "$begin" "$path" 2>/dev/null; then
+        return 0
+    fi
+    tmp="$(mktemp "${TMPDIR:-/tmp}/worktree-exclude.XXXXXX")"
+    if ! err="$( {
+        {
+            if [[ -e "$path" ]]; then
+                WT_BLOCK_BEGIN="$begin" WT_BLOCK_END="$end" awk '
+                    $0 == ENVIRON["WT_BLOCK_BEGIN"] { skip = 1; next }
+                    $0 == ENVIRON["WT_BLOCK_END"] { skip = 0; next }
+                    !skip { print }
+                ' "$path"
+            fi
+            if [[ $# -gt 0 ]]; then
+                printf '%s\n' "$begin"
+                for p in "$@"; do
+                    # 先頭の / で repo ルートに固定し、glob の記号はそのパスだけに一致するようエスケープする
+                    printf '/%s\n' "$(printf '%s' "$p" | sed 's/[\\*?[]/\\&/g')"
+                done
+                printf '%s\n' "$end"
+            fi
+        } >"$tmp" && mkdir -p "$(dirname "$path")" && cat "$tmp" >"$path"
+    } 2>&1 )"; then
+        rm -f "$tmp"
+        echo "worktree_unsynced_exclude_set: ${path} に書けなかった: ${err}" >&2
+        return 1
+    fi
+    rm -f "$tmp"
+}
+
+# worktree_sync_tree <wt> <from>
+#   worktree <wt> の作業ツリーを index（HEAD の tree を読み込み済み）に揃える。index と食い違うパスを取り出し、
+#   commit <from> にだけあるパスを消す。揃えられなかったパスは WT_UNSYNCED に入れ、git の操作から外す:
+#     tracked（取り出せない）— skip-worktree を付ける（WT_SKIP_WORKTREE）
+#     untracked（消せない）— info/exclude の印付きブロックに足す
+#   外せなければ WT_SYNC_ERR にエラーを入れて 1 を返す（WT_UNSYNCED / WT_SKIP_WORKTREE は空）。
+worktree_sync_tree() {
+    local wt="$1" from="$2" list p out
+    local tracked=() untracked=()
+    WT_UNSYNCED=()
+    WT_SKIP_WORKTREE=()
+    WT_SYNC_ERR=""
+    list="$(mktemp "${TMPDIR:-/tmp}/worktree-checkout.XXXXXX")"
+    git -C "$wt" update-index -q --refresh >/dev/null 2>&1 || true
+    git -C "$wt" ls-files -m -z >"$list" 2>/dev/null || : >"$list"
+    while IFS= read -r -d '' p; do
+        git -C "$wt" checkout-index -f -- "$p" >/dev/null 2>&1 || tracked+=("$p")
+    done <"$list"
+    # <from> にだけあるパスは作業ツリーから消す（残すと untracked になり、commit 時の `git add -A` が stage する）。
+    # 親ディレクトリのどれかが symlink（HEAD の tree が置いたもの）なら、そのパスは作業ツリーに無いので消さない
+    # （辿ると symlink の先の別のファイルを消す。git も symlink を辿って消さない）
+    git -C "$wt" diff --name-only --no-renames --diff-filter=D -z "$from" HEAD >"$list" 2>/dev/null || : >"$list"
+    while IFS= read -r -d '' p; do
+        worktree_has_symlink_leading_path "$wt" "$p" && continue
+        rm -f -- "$wt/$p" 2>/dev/null || untracked+=("$p")
+    done <"$list"
+    rm -f "$list"
+    if [[ ${#tracked[@]} -gt 0 ]] \
+        && ! out="$(git -C "$wt" update-index --skip-worktree -- "${tracked[@]}" 2>&1)"; then
+        WT_SYNC_ERR="取り出せないパスに skip-worktree を付けられなかった: ${out}"
+        return 1
+    fi
+    # 前の付け替えが残したこの worktree のブロックも、今回の一覧に置き換える（消せたパスを除外したままにしない）
+    if ! out="$(git -C "$wt" rev-parse --path-format=absolute --git-path info/exclude 2>&1)" \
+        || ! out="$(worktree_unsynced_exclude_set "$out" "$(canon_path "$wt")" ${untracked[@]+"${untracked[@]}"} 2>&1)"; then
+        WT_SYNC_ERR="消せないパスを info/exclude で git の操作から外せなかった: ${out}"
+        return 1
+    fi
+    WT_SKIP_WORKTREE=(${tracked[@]+"${tracked[@]}"})
+    WT_UNSYNCED=(${tracked[@]+"${tracked[@]}"} ${untracked[@]+"${untracked[@]}"})
+    # 取り出したファイルの stat を index に載せる（載せないと以後の git status が毎回全ファイルを読み直す）
+    git -C "$wt" update-index -q --refresh >/dev/null 2>&1 || true
+    return 0
+}
+
 # worktree_switch <wt> <branch> <start>
 #   worktree <wt>（cwd がその中にある）を branch へ付け替える。branch が無ければ <start> から --no-track で作り
-#   （起動元 repo の .git/config に upstream を書かない）、あればそのまま switch する。成功で 0。WT_SKIP_WORKTREE に
-#   skip-worktree を付けたパス（全パスを取り出せたときは空）、失敗時は WT_SWITCH_ERR にエラーを入れる。
+#   （起動元 repo の .git/config に upstream を書かない）、あればそのまま switch する。成功で 0。WT_UNSYNCED に
+#   揃えられなかったパス、WT_SKIP_WORKTREE にその tracked な部分（全パスを揃えられたときはどちらも空）、失敗時は
+#   WT_SWITCH_ERR にエラーを入れる。
 #   呼び出し側は、未コミットの変更が無いことを確かめてから呼ぶ（部分 checkout は作業ツリーを上書きする）。
 #   `git switch` が書けないパスに当たったときの終わり方は 2 通りあり、終了コードではなく HEAD で見分ける:
-#     HEAD が branch を指している — 置き換えられない既存ファイル（`unable to unlink old ...`）は fatal にならず、
-#       index と食い違ったまま残る。食い違うパスだけを取り出し直す
-#     HEAD が動いていない — ディレクトリを作れない等の fatal。HEAD だけを branch へ向け、index を branch の tree から
-#       作って全パスを取り出す
+#     HEAD が branch を指している — 置き換えられない・消せない既存ファイル（`unable to unlink old ...`）は fatal に
+#       ならず、index と食い違ったまま残る
+#     HEAD が動いていない — ディレクトリを作れない等の fatal。HEAD だけを branch へ向け、index を branch の tree から作る
+#   どちらも worktree_sync_tree で作業ツリーを揃える。HEAD を動かした後に失敗したら、同じ手順で付け替え前の commit へ
+#   戻してから 1 を返す（HEAD だけ動いた部分 checkout を残すと、再実行が partial_checkout_error で止まり続ける）。
 worktree_switch() {
-    local wt="$1" branch="$2" start="$3" full_err out list p old cur wtlist
+    local wt="$1" branch="$2" start="$3" full_err out old old_ref new cur wtlist
+    WT_UNSYNCED=()
     WT_SKIP_WORKTREE=()
     WT_SWITCH_ERR=""
     if ! old="$(git -C "$wt" rev-parse --verify --quiet 'HEAD^{commit}' 2>&1)"; then
         WT_SWITCH_ERR="worktree ${wt} の HEAD を読めなかった: ${old}"
         return 1
     fi
+    old_ref="$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null)" || old_ref=""
     if git -C "$wt" show-ref --verify --quiet "refs/heads/${branch}"; then
         full_err="$(git -C "$wt" switch "$branch" 2>&1)" || true
     else
         full_err="$(git -C "$wt" switch --no-track -c "$branch" "$start" 2>&1)" || true
     fi
     cur="$(git -C "$wt" symbolic-ref --short -q HEAD 2>/dev/null)" || cur=""
-    list="$(mktemp "${TMPDIR:-/tmp}/worktree-checkout.XXXXXX")"
-    if [[ "$cur" == "$branch" ]]; then
-        git -C "$wt" update-index -q --refresh >/dev/null 2>&1 || true
-        git -C "$wt" ls-files -m -z >"$list"
-    else
+    if [[ "$cur" != "$branch" ]]; then
         # 取り出し以外の失敗（branch が別の worktree で checkout 済み・起点を解決できない等）は部分 checkout にせず、
         # `git switch` のエラーを返す。symbolic-ref は二重 checkout を検査しないので、ここで確かめる
         # （一覧は先に取り切る。pipe で grep -q へ渡すと、一致で grep が先に終わったとき pipefail で不一致に見える）
         wtlist="$(git -C "$wt" worktree list --porcelain 2>/dev/null)" || wtlist=""
         if [[ -z "$wtlist" ]] || grep -qxF -- "branch refs/heads/${branch}" <<<"$wtlist"; then
-            rm -f "$list"
             WT_SWITCH_ERR="$full_err"
             return 1
         fi
         if ! git -C "$wt" show-ref --verify --quiet "refs/heads/${branch}" \
             && ! git -C "$wt" branch --no-track "$branch" "$start" >/dev/null 2>&1; then
-            rm -f "$list"
             WT_SWITCH_ERR="$full_err"
             return 1
         fi
         if ! out="$(git -C "$wt" symbolic-ref HEAD "refs/heads/${branch}" 2>&1)" \
             || ! out="$(git -C "$wt" read-tree HEAD 2>&1)"; then
-            rm -f "$list"
             WT_SWITCH_ERR="${full_err}; 部分 checkout で ${branch} へ付け替えられなかった: ${out}"
+            worktree_switch_rollback "$wt" "$old" "$old_ref" "refs/heads/${branch}"
             return 1
         fi
-        git -C "$wt" ls-files -z >"$list"
     fi
-    while IFS= read -r -d '' p; do
-        git -C "$wt" checkout-index -f -- "$p" >/dev/null 2>&1 || WT_SKIP_WORKTREE+=("$p")
-    done <"$list"
-    # 付け替え前の commit にだけあるパスは作業ツリーから消す（残すと untracked になり、commit 時の `git add -A` が stage する）。
-    # 親ディレクトリのどれかが symlink（付け替え後の tree が置いたもの）なら、そのパスは作業ツリーに無いので消さない
-    # （辿ると symlink の先の別のファイルを消す。git も symlink を辿って消さない）
-    git -C "$wt" diff --name-only --no-renames --diff-filter=D -z "$old" HEAD >"$list" 2>/dev/null || : >"$list"
-    out=""
-    while IFS= read -r -d '' p; do
-        worktree_has_symlink_leading_path "$wt" "$p" && continue
-        rm -f -- "$wt/$p" 2>/dev/null || out="${out:+${out}, }${p}"
-    done <"$list"
-    rm -f "$list"
-    if [[ -n "$out" ]]; then
-        WT_SWITCH_ERR="${full_err:+${full_err}; }付け替え前の commit にだけあるパスを作業ツリーから消せなかった: ${out}"
-        WT_SKIP_WORKTREE=()
+    if ! worktree_sync_tree "$wt" "$old"; then
+        WT_SWITCH_ERR="${full_err:+${full_err}; }${WT_SYNC_ERR}"
+        new="$(git -C "$wt" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || new="refs/heads/${branch}"
+        worktree_switch_rollback "$wt" "$old" "$old_ref" "$new"
         return 1
     fi
-    if [[ ${#WT_SKIP_WORKTREE[@]} -gt 0 ]] \
-        && ! out="$(git -C "$wt" update-index --skip-worktree -- "${WT_SKIP_WORKTREE[@]}" 2>&1)"; then
-        WT_SWITCH_ERR="${full_err:+${full_err}; }取り出せないパスに skip-worktree を付けられなかった: ${out}"
-        WT_SKIP_WORKTREE=()
-        return 1
-    fi
-    # 取り出したファイルの stat を index に載せる（載せないと以後の git status が毎回全ファイルを読み直す）
-    git -C "$wt" update-index -q --refresh >/dev/null 2>&1 || true
     return 0
+}
+
+# worktree_switch_rollback <wt> <old> <old_ref> <new>
+#   付け替えの途中で失敗した worktree の HEAD・index・作業ツリーを、付け替え前の commit <old>（HEAD が指していた ref は
+#   <old_ref>。detached なら空）へ戻す。作業ツリーは付け替えと同じ worktree_sync_tree で揃える（<new> は付け替え先の commit）。
+#   戻すこと自体の失敗は WT_SWITCH_ERR に足す。WT_UNSYNCED / WT_SKIP_WORKTREE は空にして返す（付け替えは成立していない）。
+worktree_switch_rollback() {
+    local wt="$1" old="$2" old_ref="$3" new="$4" out
+    if [[ -n "$old_ref" ]]; then
+        out="$(git -C "$wt" symbolic-ref HEAD "$old_ref" 2>&1)" \
+            || WT_SWITCH_ERR="${WT_SWITCH_ERR}; HEAD を ${old_ref} へ戻せなかった: ${out}"
+    else
+        out="$(git -C "$wt" update-ref --no-deref HEAD "$old" 2>&1)" \
+            || WT_SWITCH_ERR="${WT_SWITCH_ERR}; HEAD を ${old} へ戻せなかった: ${out}"
+    fi
+    if ! out="$(git -C "$wt" read-tree "$old" 2>&1)"; then
+        WT_SWITCH_ERR="${WT_SWITCH_ERR}; index を ${old} へ戻せなかった: ${out}"
+    elif ! worktree_sync_tree "$wt" "$new"; then
+        WT_SWITCH_ERR="${WT_SWITCH_ERR}; 付け替え前の commit へ戻す途中で失敗した: ${WT_SYNC_ERR}"
+    fi
+    WT_UNSYNCED=()
+    WT_SKIP_WORKTREE=()
+}
+
+# wt_paths_json [<path>...]: パスの並びを JSON 配列で出す（無ければ []）
+wt_paths_json() {
+    if [[ $# -eq 0 ]]; then
+        printf '[]'
+        return
+    fi
+    printf '%s\n' "$@" | jq -R . | jq -sc .
 }
 
 # skip_worktree_json: WT_SKIP_WORKTREE を JSON 配列で出す
 skip_worktree_json() {
-    if [[ ${#WT_SKIP_WORKTREE[@]} -eq 0 ]]; then
-        printf '[]'
-        return
-    fi
-    printf '%s\n' "${WT_SKIP_WORKTREE[@]}" | jq -R . | jq -sc .
+    wt_paths_json ${WT_SKIP_WORKTREE[@]+"${WT_SKIP_WORKTREE[@]}"}
+}
+
+# unsynced_paths_json: WT_UNSYNCED を JSON 配列で出す
+unsynced_paths_json() {
+    wt_paths_json ${WT_UNSYNCED[@]+"${WT_UNSYNCED[@]}"}
 }
 
 # hooks_not_running_json <wt>

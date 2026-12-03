@@ -35,7 +35,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 1. **prerun 実行**: launch dir（リポジトリルートか、その worktree）で Bash 1 コマンドとして
    `pr-iterate-prerun <PR>` を実行する（PR が cwd の repo と別なら `--repo owner/name` を付ける）。前置形
    （`cd X && ...` / `VAR=x ...` / `bash <path>` 等）は使わず、bare 名を先頭トークンにする。stdout の
-   JSON 1 行（`{ok, pr, worktree, head_ref, base_ref, head_sha, repo, epoch, worktree_status, worktree_registered?, skip_worktree, prior_devflow, prior_summary, ci_wait_ceiling_seconds, security_reviewer, visual_snapshots, plugin_commit, pr_intent?, fix_direction?, error?}`）
+   JSON 1 行（`{ok, pr, worktree, head_ref, base_ref, head_sha, repo, epoch, worktree_status, worktree_registered?, skip_worktree, unsynced_paths, prior_devflow, prior_summary, ci_wait_ceiling_seconds, security_reviewer, visual_snapshots, plugin_commit, pr_intent?, fix_direction?, error?}`）
    をそのまま保持する。
 
    `/pr-iterate <PR> --direction <file>` で起動されたら、prerun に `--direction <file>` を付ける。`<file>` が相対パスなら、
@@ -62,7 +62,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
      worktree、未コミットの変更がある `worktree-<ディレクトリ名>`、未登録のディレクトリ、実体の無い登録（prunable）なら `ok:false`
    - worktree に書き込めなければ `ok:false`（`worktree_status:"unwritable"`。退避先は無い）
    - 書けないパス（`.githooks` 等）を追跡する repo で `git switch` が失敗したら、HEAD だけを head branch へ向け、
-     取り出せるパスだけを取り出し、取り出せないパスに skip-worktree を付ける（`skip_worktree` に列挙）。再利用する
+     取り出せるパスだけを取り出し、取り出せないパスに skip-worktree を付ける（`skip_worktree` に列挙）。付け替え前の commit にだけあって消せないパスは
+     共有の `info/exclude` の印付きブロックで外し、どちらも `unsynced_paths` に列挙する。途中で失敗したら付け替え前の commit へ戻す。再利用する
      worktree に未ステージの削除（部分 checkout）が残っていれば `ok:false`
    - 再利用した worktree の HEAD が PR head より遅れていて未コミット変更が無ければ fast-forward する。
      PR head に無いコミットを持つ（未 push・分岐）か、遅れていて未コミット変更があれば `ok:false`

@@ -113,6 +113,9 @@ export function validatePrerunSetup(raw, issue) {
   // hooks_not_running は repo が追跡している hook のうち worktree で動かない event 名（worktree-checkout.sh）。終端サマリーへの
   // 開示だけに使い、gate の入力にしない。欠落を [] に倒すと「動いている」と区別できないので必須にする
   if (!isStringList(raw.hooks_not_running)) fail('hooks_not_running', raw.hooks_not_running);
+  // unsynced_paths は付け替えで作業ツリーを tree に揃えられず、git の操作から外したパス（worktree-checkout.sh）。
+  // 欠落を [] に倒すと「全パスを揃えられた」と区別できないので必須にする
+  if (!isStringList(raw.unsynced_paths)) fail('unsynced_paths', raw.unsynced_paths);
 
   const repo = isNonEmptyString(raw.repo) ? raw.repo : null;
   // branch は prerun が "dev-flow".branch_format（未設定は feature/issue-{issue}）で決めた作業ブランチ名。欠落時の
@@ -140,6 +143,7 @@ export function validatePrerunSetup(raw, issue) {
     ci_wait_ceiling_seconds: raw.ci_wait_ceiling_seconds,
     security_reviewer: raw.security_reviewer,
     hooks_not_running: [...raw.hooks_not_running],
+    unsynced_paths: [...raw.unsynced_paths],
     ci_verify: ciVerify,
     local_verify: localVerify,
     visual_snapshots: visualSnapshots,
