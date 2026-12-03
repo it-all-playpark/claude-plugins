@@ -73,6 +73,7 @@ generate-thumbnail
 gmail-cleanup
 gmail-receipts
 mem-triage
+repo-dashboard
 skill-creator-init
 sns-announce-check-length
 sns-announce-extract-metadata
@@ -127,6 +128,7 @@ skills_target_for() {
         gmail-cleanup) echo "bash gmail-cleanup/scripts/gmail-cleanup.sh" ;;
         gmail-receipts) echo "bash gmail-receipts/scripts/gmail-receipts.sh" ;;
         mem-triage) echo "bash mem-triage/scripts/mem-triage.sh" ;;
+        repo-dashboard) echo "bash repo-dashboard/scripts/repo-dashboard.sh" ;;
         skill-creator-init) echo "python3 skill-creator/scripts/init_skill.py" ;;
         sns-announce-check-length) echo "bash sns-announce/scripts/check-length.sh" ;;
         sns-announce-load-config) echo "bash sns-announce/scripts/load-config.sh" ;;
@@ -329,7 +331,7 @@ unreferenced_wrappers() {
     done <<< "$(skills_expected_names)"
 }
 
-@test "plugins/playpark-skills/bin の entry は対象10本と完全一致する" {
+@test "plugins/playpark-skills/bin の entry は対象11本と完全一致する" {
     expected="$(skills_expected_names)"
     actual="$(/bin/ls -1 "$REPO_ROOT/plugins/playpark-skills/bin" | sort)"
     [ "$actual" = "$expected" ]

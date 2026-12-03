@@ -1,0 +1,113 @@
+[
+  {
+    "number": 20,
+    "title": "wip: new layout engine",
+    "url": "https://github.com/acme/widgets/pull/20",
+    "isDraft": true,
+    "createdAt": "2026-11-28T00:00:00Z",
+    "author": {"login": "alice", "is_bot": false},
+    "reviewDecision": "",
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [],
+    "labels": []
+  },
+  {
+    "number": 21,
+    "title": "feat(api): rate limit headers",
+    "url": "https://github.com/acme/widgets/pull/21",
+    "isDraft": false,
+    "createdAt": "2026-11-10T00:00:00Z",
+    "author": {"login": "bob", "is_bot": false},
+    "reviewDecision": "APPROVED",
+    "mergeable": "CONFLICTING",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ],
+    "labels": [{"name": "api"}]
+  },
+  {
+    "number": 22,
+    "title": "fix(ui): focus ring",
+    "url": "https://github.com/acme/widgets/pull/22",
+    "isDraft": false,
+    "createdAt": "2026-11-20T00:00:00Z",
+    "author": {"login": "bob", "is_bot": false},
+    "reviewDecision": "",
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"},
+      {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE"}
+    ],
+    "labels": []
+  },
+  {
+    "number": 23,
+    "title": "refactor: split renderer",
+    "url": "https://github.com/acme/widgets/pull/23",
+    "isDraft": false,
+    "createdAt": "2026-11-15T00:00:00Z",
+    "author": {"login": "alice", "is_bot": false},
+    "reviewDecision": "CHANGES_REQUESTED",
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ],
+    "labels": []
+  },
+  {
+    "number": 24,
+    "title": "feat: theme tokens",
+    "url": "https://github.com/acme/widgets/pull/24",
+    "isDraft": false,
+    "createdAt": "2026-11-25T00:00:00Z",
+    "author": {"login": "alice", "is_bot": false},
+    "reviewDecision": "APPROVED",
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS", "conclusion": ""}
+    ],
+    "labels": []
+  },
+  {
+    "number": 25,
+    "title": "docs: contributing guide",
+    "url": "https://github.com/acme/widgets/pull/25",
+    "isDraft": false,
+    "createdAt": "2026-11-27T00:00:00Z",
+    "author": {"login": "carol", "is_bot": false},
+    "reviewDecision": "REVIEW_REQUIRED",
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}
+    ],
+    "labels": [{"name": "docs"}]
+  },
+  {
+    "number": 26,
+    "title": "chore(deps): bump vite",
+    "url": "https://github.com/acme/widgets/pull/26",
+    "isDraft": false,
+    "createdAt": "2026-11-30T00:00:00Z",
+    "author": {"login": "app/dependabot", "is_bot": true},
+    "reviewDecision": "",
+    "mergeable": "MERGEABLE",
+    "statusCheckRollup": [
+      {"__typename": "StatusContext", "context": "ci/legacy", "state": "SUCCESS"}
+    ],
+    "labels": [{"name": "dependencies"}]
+  },
+  {
+    "number": 27,
+    "title": "feat: offline cache",
+    "url": "https://github.com/acme/widgets/pull/27",
+    "isDraft": false,
+    "createdAt": "2026-11-01T00:00:00Z",
+    "author": {"login": "carol", "is_bot": false},
+    "reviewDecision": "",
+    "mergeable": "CONFLICTING",
+    "statusCheckRollup": [
+      {"__typename": "StatusContext", "context": "ci/legacy", "state": "ERROR"}
+    ],
+    "labels": []
+  }
+]

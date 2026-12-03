@@ -1,0 +1,406 @@
+<meta charset="utf-8">
+<title>__REPO_DASHBOARD_TITLE__</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work
+   IDEA a precision instrument reading one repository: what flows in, what flows out, what is left
+   PICTURE weekly issue flow, opened columns above a baseline and closed below, with backlog and merges beside it
+   COLOUR aluminium ground, black ink, blue for incoming issues, orange for closed, aqua for merges; night #141517
+   TYPE Geist 600 + Geist
+   LAYOUT laptop: headline and readout across the top, flow chart two thirds left, backlog and merges stacked right; phone: one column */
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--panel:light-dark(#ffffff,#191919);--ink:light-dark(#191919,#efefef);--ink2:light-dark(#5c5f66,#9c9c9c);--grid:light-dark(#e7e7e7,#303030);--axis:light-dark(#c2c2c2,#474747);--line:light-dark(rgba(11,11,11,.10),rgba(255,255,255,.10));--in:light-dark(#257de0,#338ced);--out:light-dark(#f47230,#e76624);--merge:light-dark(#00b894,#00a888);--good:#0aac23;--warn:#fbb315;--serious:#f18a59;--crit:#dc3c3d;--draft:light-dark(#9a9ca1,#6b6e73);--up:light-dark(#006c10,#53c556)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Geist,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration-color:var(--axis);text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+.band{padding-block:clamp(18px,2.6vw,36px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin-inline:auto}
+.head{padding-top:clamp(24px,4vw,48px)}
+h1{font-size:clamp(28px,3.4vw,44px);line-height:1.1;letter-spacing:-.02em;font-weight:600;margin:0 0 10px;max-width:30em;text-wrap:balance}
+.sub{margin:0;color:var(--ink2);font-size:15px}
+.kpis{display:flex;flex-wrap:wrap;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-top:22px}
+.kpi{flex:1 1 10.5em;background:var(--panel);padding:14px 16px}
+.kpi .l{font-size:13px;color:var(--ink2)}
+.kpi .v{font-size:clamp(26px,2.8vw,34px);font-weight:600;letter-spacing:-.02em;line-height:1.2;white-space:nowrap}
+.kpi .d{font-size:13px;color:var(--ink2)}
+.kpi .d.up{color:var(--up)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0}
+h2{font-size:16px;font-weight:600;margin:0 0 6px;letter-spacing:-.01em}
+h3{font-size:15px;font-weight:600;margin:0 0 8px}
+.sec{font-size:clamp(20px,2.2vw,26px);letter-spacing:-.02em;margin:0 0 14px}
+.flow{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:16px}
+.side{display:grid;gap:16px}
+.fig{position:relative;height:300px}
+.fig.small{height:120px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;touch-action:pan-y}
+svg text{font:13px Geist,system-ui,sans-serif;fill:var(--ink2);paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+svg text.v{fill:var(--ink);font-weight:600}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;color:var(--ink2);margin:0 0 6px;padding:0;list-style:none}
+.key{display:inline-flex;align-items:center;gap:6px}
+.sw{width:10px;height:10px;border-radius:3px;display:inline-block;flex:none}
+.gap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.85fr) minmax(0,1fr);gap:16px;align-items:stretch}
+.gap ul,.gap ol{margin:0 0 4px;padding-left:1.2em}
+.gap li{margin:0 0 6px}
+.next{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.next .empty{color:inherit;opacity:.75}
+.rows{display:grid;gap:6px;margin-top:12px}
+.row{display:grid;grid-template-columns:minmax(0,10em) minmax(0,1fr) auto;gap:10px;align-items:center;font-size:14px}
+.row .name{overflow-wrap:anywhere}
+.bar{height:10px;border-radius:0 4px 4px 0;background:var(--in)}
+.num{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.ms{margin-top:14px;padding-top:12px;border-top:1px solid var(--grid)}
+.ms-item{margin-bottom:12px;font-size:14px}
+.ms-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.meter{height:8px;border-radius:4px;background:color-mix(in srgb,var(--out) 22%,var(--panel));margin:6px 0 4px;overflow:hidden}
+.meter i{display:block;height:100%;border-radius:4px;background:var(--out)}
+.desc{color:var(--ink2);font-size:13px;margin:0}
+.segbar{display:flex;gap:2px;height:28px;margin:4px 0 10px}
+.seg{border-radius:4px;display:flex;align-items:center;padding-left:8px;font-size:13px;font-weight:600;color:#fff;white-space:nowrap}
+.seg.dark{color:#0b0b0b}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:left;font-weight:500;color:var(--ink2);font-size:13px;border-bottom:1px solid var(--axis);padding:6px 8px;white-space:nowrap}
+td{border-bottom:1px solid var(--grid);padding:8px;vertical-align:top}
+td.n{font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.items{list-style:none;margin:0;padding:0}
+.items li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;padding:7px 0;border-bottom:1px solid var(--grid);font-size:14px;align-items:baseline}
+.items li:last-child{border-bottom:0}
+.nr{color:var(--ink2);font-variant-numeric:tabular-nums}
+.meta{color:var(--ink2);font-size:13px;white-space:nowrap}
+.stage{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.why{color:var(--ink2);font-size:13px}
+details summary{cursor:pointer;color:var(--ink2);font-size:14px;margin-top:12px;width:fit-content}
+.note{color:var(--ink2);font-size:13px;margin:12px 0 0}
+.empty{color:var(--ink2);font-size:14px;margin:0}
+.tip{position:fixed;z-index:10;pointer-events:none;background:var(--ink);color:var(--panel);font-size:13px;line-height:1.45;padding:8px 10px;border-radius:6px;max-width:260px}
+.tip .tt{font-weight:600}
+.foot{color:var(--ink2);font-size:13px}
+.foot p{margin:0 0 4px;max-width:70em}
+@media(max-width:900px){.flow,.gap,.three{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}.fig{height:240px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--grid)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--ink2);flex:none}}
+</style>
+
+<header class="band head">
+  <div class="wrap">
+    <h1 id="headline">読み込み中</h1>
+    <p class="sub" id="sub"></p>
+    <div class="kpis" id="kpis"></div>
+  </div>
+</header>
+
+<section class="band" id="flow-band">
+  <div class="wrap flow">
+    <figure class="panel" id="flow">
+      <h2 id="flow-title"></h2>
+      <ul class="legend">
+        <li class="key"><span class="sw" style="background:var(--in)"></span>新規の issue（上）</li>
+        <li class="key"><span class="sw" style="background:var(--out)"></span>close した issue（下）</li>
+      </ul>
+      <div class="fig" id="flow-fig"></div>
+    </figure>
+    <div class="side">
+      <figure class="panel" id="backlog"><h2 id="backlog-title"></h2><div class="fig small" id="backlog-fig"></div></figure>
+      <figure class="panel" id="merges"><h2 id="merge-title"></h2><div class="fig small" id="merge-fig"></div></figure>
+    </div>
+  </div>
+  <details class="wrap" id="weekly-details">
+    <summary>週ごとの数を表で見る</summary>
+    <div class="scroll"><table id="weekly-table"><thead><tr><th>週</th><th>新規</th><th>close</th><th>merge</th><th>週末の open issue</th></tr></thead><tbody></tbody></table></div>
+  </details>
+</section>
+
+<section class="band" id="gap-band">
+  <div class="wrap">
+    <h2 class="sec">AS-IS から TO-BE へ</h2>
+    <div class="gap">
+      <div class="panel" id="asis"><h3>AS-IS（いま）</h3><ul></ul><div class="rows" id="themes"></div></div>
+      <div class="panel next" id="next"><h3>次の一手</h3><ol></ol></div>
+      <div class="panel" id="tobe"><h3>TO-BE（向かう先）</h3><ul></ul><div class="ms" id="milestones"></div></div>
+    </div>
+    <p class="note">この節の文は、ページの数字と issue・PR の一覧をもとに Claude が書いた要約です。</p>
+  </div>
+</section>
+
+<section class="band" id="pr-band">
+  <div class="wrap">
+    <h2 class="sec" id="pr-title"></h2>
+    <div id="pr-body"></div>
+  </div>
+</section>
+
+<section class="band" id="issue-band">
+  <div class="wrap">
+    <h2 class="sec" id="issue-title"></h2>
+    <div class="three">
+      <div class="panel" id="labels"><h3>ラベル</h3><div class="rows"></div></div>
+      <div class="panel" id="ages"><h3>作成からの日数</h3><div class="rows"></div></div>
+      <div class="panel" id="oldest"><h3>古い順</h3><ol class="items"></ol></div>
+    </div>
+    <details id="all-issues"><summary></summary><div class="scroll"><table class="stack"><thead><tr><th>#</th><th>タイトル</th><th>ラベル</th><th>作成</th><th>更新</th></tr></thead><tbody></tbody></table></div></details>
+  </div>
+</section>
+
+<section class="band" id="done-band">
+  <div class="wrap two">
+    <div class="panel" id="merged"><h2 class="sec">最近 merge した PR</h2><ol class="items"></ol></div>
+    <div class="panel" id="closed"><h2 class="sec">最近 close した issue</h2><ol class="items"></ol></div>
+  </div>
+</section>
+
+<footer class="band foot"><div class="wrap" id="foot"></div></footer>
+<div class="tip" id="tip" hidden></div>
+
+<script>
+{
+const STAGES = {
+  ready: {name: 'merge 待ち', color: 'var(--good)'},
+  review: {name: 'レビュー待ち', color: 'var(--in)'},
+  ci_pending: {name: 'CI 実行中', color: 'var(--warn)', dark: true},
+  changes_requested: {name: '修正待ち', color: 'var(--serious)'},
+  blocked: {name: '止まっている', color: 'var(--crit)'},
+  draft: {name: 'draft', color: 'var(--draft)'}
+};
+const REASONS = {conflict: 'conflict', ci_failing: 'CI 失敗'};
+const AGES = {lt7: '1 週間未満', lt30: '1〜4 週間', lt90: '1〜3 か月', ge90: '3 か月以上'};
+const $ = id => document.getElementById(id);
+const tip = $('tip');
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const h = (tag, attrs, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'text') e.textContent = v;
+    else if (k === 'class') e.className = v;
+    else if (k === 'style') e.style.cssText = v;
+    else e.setAttribute(k, v);
+  }
+  for (const kid of kids) if (kid != null) e.append(kid);
+  return e;
+};
+const safeUrl = u => typeof u === 'string' && u.startsWith('https://') ? u : null;
+const link = (url, text) => safeUrl(url) ? h('a', {href: safeUrl(url), text}) : h('span', {text});
+const nf = n => Number(n).toLocaleString('ja-JP');
+const day = iso => { const d = new Date(iso); return (d.getMonth() + 1) + '/' + d.getDate(); };
+const lastDay = iso => day(new Date(Date.parse(iso) - 1000).toISOString());
+const stamp = iso => new Date(iso).toLocaleString('ja-JP', {year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+const dur = hrs => hrs == null ? '—' : hrs < 48 ? `${Math.round(hrs * 10) / 10} 時間` : `${Math.round(hrs / 24 * 10) / 10} 日`;
+const r1 = v => Math.round(v * 10) / 10;
+const niceMax = v => { if (v <= 0) return 1; const p = 10 ** Math.floor(Math.log10(v)); for (const m of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (v <= m * p) return m * p; return 10 * p; };
+const sum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+
+const showTip = (ev, lines) => {
+  tip.replaceChildren(...lines.map((l, i) => h('div', {class: i ? '' : 'tt', text: l})));
+  tip.hidden = false;
+  const r = tip.getBoundingClientRect();
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + r.width > innerWidth - 8) x = ev.clientX - r.width - 14;
+  if (y + r.height > innerHeight - 8) y = ev.clientY - r.height - 14;
+  tip.style.left = Math.max(8, x) + 'px';
+  tip.style.top = Math.max(8, y) + 'px';
+};
+const hideTip = () => { tip.hidden = true; };
+
+// 柱の先端（データの端）だけを丸める。dir -1 は上向き、1 は下向き
+const col = (x, base, len, w, dir, fill) => {
+  if (len <= 0) return '';
+  const r = Math.min(4, w / 2, len), e = base + dir * len;
+  return `<path d="M${r1(x)},${r1(base)}V${r1(e - dir * r)}Q${r1(x)},${r1(e)} ${r1(x + r)},${r1(e)}H${r1(x + w - r)}Q${r1(x + w)},${r1(e)} ${r1(x + w)},${r1(e - dir * r)}V${r1(base)}Z" fill="${fill}"/>`;
+};
+const hline = (x1, x2, y, stroke) => `<line x1="${r1(x1)}" x2="${r1(x2)}" y1="${r1(y)}" y2="${r1(y)}" stroke="${stroke}"/>`;
+const label = (x, y, text, anchor, cls) => `<text x="${r1(x)}" y="${r1(y)}" text-anchor="${anchor}"${cls ? ` class="${cls}"` : ''}>${esc(text)}</text>`;
+
+const observers = [];
+const chart = (box, render, hover) => {
+  const draw = () => {
+    const W = box.clientWidth, H = box.clientHeight;
+    if (!W || !H) return;
+    const g = render(W, H);
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(g.label)}">${g.svg}</svg>`;
+    const svg = box.firstChild;
+    const pick = ev => { const b = svg.getBoundingClientRect(); const i = Math.floor((ev.clientX - b.left - g.x0) / g.band); return i >= 0 && i < g.n ? i : -1; };
+    const move = ev => { const i = pick(ev); if (i < 0) hideTip(); else showTip(ev, hover(i)); };
+    svg.addEventListener('pointermove', move);
+    svg.addEventListener('pointerdown', move);
+    svg.addEventListener('pointerleave', hideTip);
+  };
+  const ro = new ResizeObserver(draw);
+  ro.observe(box);
+  observers.push(ro);
+};
+
+const weekRange = w => `${day(w.start)}〜${lastDay(w.end)}`;
+const xLabels = (wk, x0, band, n, y, pw) => {
+  const every = Math.max(1, Math.ceil(n / Math.max(1, Math.floor(pw / 48))));
+  return wk.map((w, i) => (n - 1 - i) % every === 0 ? label(x0 + band * i + band / 2, y, day(w.start), 'middle') : '').join('');
+};
+
+const flowChart = (wk, d) => (W, H) => {
+  const m = {l: 34, r: 8, t: 20, b: 42}, n = wk.length;
+  const pw = W - m.l - m.r, ph = H - m.t - m.b, band = pw / n;
+  const top = niceMax(Math.max(...wk.map(w => w.opened))), bot = niceMax(Math.max(...wk.map(w => w.closed)));
+  const k = ph / (top + bot), y0 = m.t + top * k, bw = Math.min(24, Math.max(2, band * 0.6));
+  let s = hline(m.l, W - m.r, m.t, 'var(--grid)') + hline(m.l, W - m.r, H - m.b, 'var(--grid)');
+  s += label(m.l - 6, m.t + 4, nf(top), 'end') + label(m.l - 6, H - m.b + 4, nf(bot), 'end');
+  wk.forEach((w, i) => {
+    const x = m.l + band * i + (band - bw) / 2;
+    s += col(x, y0 - 1, w.opened * k, bw, -1, 'var(--in)') + col(x, y0 + 1, w.closed * k, bw, 1, 'var(--out)');
+  });
+  s += hline(m.l, W - m.r, y0, 'var(--axis)') + label(m.l - 6, y0 + 4, '0', 'end');
+  const L = wk[n - 1], lx = m.l + band * (n - 1) + band / 2;
+  if (L.opened) s += label(lx, y0 - 1 - L.opened * k - 6, nf(L.opened), 'middle', 'v');
+  if (L.closed) s += label(lx, y0 + 1 + L.closed * k + 16, nf(L.closed), 'middle', 'v');
+  s += xLabels(wk, m.l, band, n, H - 8, pw);
+  return {svg: s, x0: m.l, band, n, label: `${n} 週の新規 ${nf(d.kpi.opened_issues)} 件、close ${nf(d.kpi.closed_issues)} 件`};
+};
+
+const backlogChart = (pts) => (W, H) => {
+  const m = {l: 34, r: 40, t: 14, b: 24}, n = pts.length;
+  const pw = W - m.l - m.r, ph = H - m.t - m.b, top = niceMax(Math.max(...pts.map(p => p.v)));
+  const X = i => m.l + pw * i / (n - 1), Y = v => m.t + ph * (1 - v / top);
+  const line = pts.map((p, i) => `${i ? 'L' : 'M'}${r1(X(i))},${r1(Y(p.v))}`).join('');
+  let s = hline(m.l, W - m.r, m.t, 'var(--grid)') + label(m.l - 6, m.t + 4, nf(top), 'end');
+  s += `<path d="${line}L${r1(X(n - 1))},${r1(Y(0))}L${r1(X(0))},${r1(Y(0))}Z" fill="var(--in)" opacity=".1"/>`;
+  s += hline(m.l, W - m.r, Y(0), 'var(--axis)') + label(m.l - 6, Y(0) + 4, '0', 'end');
+  s += `<path d="${line}" fill="none" stroke="var(--in)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  const last = pts[n - 1];
+  s += `<circle cx="${r1(X(n - 1))}" cy="${r1(Y(last.v))}" r="4" fill="var(--in)" stroke="var(--panel)" stroke-width="2"/>`;
+  s += label(X(n - 1) + 8, Y(last.v) + 4, nf(last.v), 'start', 'v');
+  s += label(X(0), H - 6, day(pts[0].t), 'start') + label(X(n - 1), H - 6, day(last.t), 'end');
+  const band = pw / (n - 1);
+  return {svg: s, x0: m.l - band / 2, band, n, label: `open issue の推移、${nf(pts[0].v)} 件から ${nf(last.v)} 件`};
+};
+
+const mergeChart = (wk) => (W, H) => {
+  const m = {l: 34, r: 8, t: 20, b: 24}, n = wk.length;
+  const pw = W - m.l - m.r, ph = H - m.t - m.b, band = pw / n, bw = Math.min(24, Math.max(2, band * 0.6));
+  const top = niceMax(Math.max(...wk.map(w => w.merged))), base = H - m.b;
+  let s = hline(m.l, W - m.r, m.t, 'var(--grid)') + label(m.l - 6, m.t + 4, nf(top), 'end');
+  wk.forEach((w, i) => { s += col(m.l + band * i + (band - bw) / 2, base, w.merged / top * ph, bw, -1, 'var(--merge)'); });
+  s += hline(m.l, W - m.r, base, 'var(--axis)') + label(m.l - 6, base + 4, '0', 'end');
+  const L = wk[n - 1];
+  if (L.merged) s += label(m.l + band * (n - 1) + band / 2, base - L.merged / top * ph - 6, nf(L.merged), 'middle', 'v');
+  s += label(m.l, H - 6, day(wk[0].start), 'start') + label(W - m.r, H - 6, day(wk[n - 1].start), 'end');
+  return {svg: s, x0: m.l, band, n, label: `週ごとの merge、合計 ${nf(sum(wk, w => w.merged))} 件`};
+};
+
+const kpi = (labelText, value, delta, cls) => h('div', {class: 'kpi'},
+  h('div', {class: 'l', text: labelText}), h('div', {class: 'v', text: value}), h('div', {class: 'd' + (cls ? ' ' + cls : ''), text: delta}));
+
+const rowsInto = (box, items, color) => {
+  const max = Math.max(1, ...items.map(it => it.count));
+  box.replaceChildren(...items.map(it => h('div', {class: 'row'},
+    h('span', {class: 'name', text: it.name}),
+    h('span', {}, h('span', {class: 'bar', style: `display:block;width:${(it.count / max * 100).toFixed(1)}%;background:${color}`})),
+    h('span', {class: 'num', text: nf(it.count)}))));
+};
+
+const itemsInto = (box, items, empty) => {
+  if (!items.length) { box.replaceWith(h('p', {class: 'empty', text: empty})); return; }
+  box.replaceChildren(...items.map(it => h('li', {}, h('span', {class: 'nr', text: '#' + it.number}), link(it.url, it.title), h('span', {class: 'meta', text: it.meta}))));
+};
+
+const listInto = (box, texts, empty) => {
+  if (!texts.length) { box.replaceWith(h('p', {class: 'empty', text: empty})); return; }
+  box.replaceChildren(...texts.map(t => h('li', {text: t})));
+};
+
+const render = d => {
+  const k = d.kpi, wk = d.weekly, notes = d.notes;
+  const weeks = d.window.weeks;
+  document.title = `${d.repo.name_with_owner} ダッシュボード`;
+  $('headline').textContent = notes.headline;
+  $('sub').replaceChildren(link(d.repo.url, d.repo.name_with_owner), ` の直近 ${weeks} 週（${day(d.window.since)}〜${day(d.window.until)}）`);
+
+  const diff = k.open_issues - k.open_issues_at_start;
+  const ready = d.pr_stages.find(s => s.stage === 'ready').count, blocked = d.pr_stages.find(s => s.stage === 'blocked').count;
+  $('kpis').replaceChildren(
+    kpi('open issue', nf(k.open_issues), diff === 0 ? `${weeks} 週前と同じ` : `${weeks} 週前の ${nf(k.open_issues_at_start)} 件から ${diff < 0 ? '▼' : '▲'}${nf(Math.abs(diff))}`, diff < 0 ? 'up' : ''),
+    kpi('open PR', nf(k.open_prs), `merge 待ち ${nf(ready)}、止まっている ${nf(blocked)}`),
+    kpi(`close した issue（${weeks} 週）`, nf(k.closed_issues), `新規 ${nf(k.opened_issues)} 件、見送り ${nf(k.closed_not_planned)} 件`),
+    kpi(`merge した PR（${weeks} 週）`, nf(k.merged_prs), `うち bot ${nf(k.merged_prs_bot)} 件`),
+    kpi('merge までの中央値', dur(k.median_pr_lead_hours), 'PR の作成から merge まで、bot を除く'));
+
+  $('flow-title').textContent = `${weeks} 週で ${nf(k.closed_issues)} 件を close、新規は ${nf(k.opened_issues)} 件`;
+  chart($('flow-fig'), flowChart(wk, d), i => [weekRange(wk[i]), `新規 ${nf(wk[i].opened)} 件`, `close ${nf(wk[i].closed)} 件`]);
+  const pts = [{t: d.window.since, v: k.open_issues_at_start}, ...wk.map(w => ({t: w.end, v: w.open_at_end}))];
+  $('backlog-title').textContent = `open issue は ${nf(k.open_issues_at_start)} → ${nf(k.open_issues)} 件`;
+  chart($('backlog-fig'), backlogChart(pts), i => [`${day(pts[i].t)} 時点`, `open issue ${nf(pts[i].v)} 件`]);
+  $('merge-title').textContent = `merge は週平均 ${nf(r1(k.merged_prs / weeks))} 件`;
+  chart($('merge-fig'), mergeChart(wk), i => [weekRange(wk[i]), `merge ${nf(wk[i].merged)} 件`]);
+  $('weekly-table').tBodies[0].replaceChildren(...wk.map(w => h('tr', {},
+    h('td', {class: 'n', text: weekRange(w)}), h('td', {class: 'n', text: nf(w.opened)}), h('td', {class: 'n', text: nf(w.closed)}),
+    h('td', {class: 'n', text: nf(w.merged)}), h('td', {class: 'n', text: nf(w.open_at_end)}))));
+
+  listInto($('asis').querySelector('ul'), notes.as_is, '');
+  listInto($('next').querySelector('ol'), notes.next, '書くべき次の一手はありません。');
+  listInto($('tobe').querySelector('ul'), notes.to_be, '');
+  const themes = d.merged_themes.map(t => ({name: t.theme ?? 'その他', count: t.count}));
+  if (themes.length) {
+    $('themes').before(h('p', {class: 'desc', text: `${weeks} 週に merge した PR の内訳（タイトルの type(scope)）`}));
+    rowsInto($('themes'), themes, 'var(--merge)');
+  }
+  const ms = $('milestones');
+  if (!d.milestones.length) ms.replaceChildren(h('p', {class: 'empty', text: 'open の milestone はありません。'}));
+  else ms.replaceChildren(...d.milestones.map(m => h('div', {class: 'ms-item'},
+    h('div', {class: 'ms-head'}, link(m.url, m.title), h('span', {class: 'meta', text: `${nf(m.closed)}/${nf(m.open + m.closed)} 完了${m.due_on ? `、期限 ${day(m.due_on)}` : ''}`})),
+    h('div', {class: 'meter'}, h('i', {style: `width:${((m.progress ?? 0) * 100).toFixed(1)}%`})),
+    m.description ? h('p', {class: 'desc', text: m.description}) : null)));
+
+  const prs = d.open_prs, stages = d.pr_stages.filter(s => s.count > 0), total = sum(stages, s => s.count);
+  $('pr-title').textContent = total ? `open PR ${nf(k.open_prs)} 件${ready ? `、merge 待ち ${nf(ready)} 件` : ''}${blocked ? `、止まっている ${nf(blocked)} 件` : ''}` : 'open PR はありません';
+  if (total) {
+    const bar = h('div', {class: 'segbar', role: 'img', 'aria-label': stages.map(s => `${STAGES[s.stage].name} ${s.count} 件`).join('、')},
+      ...stages.map(s => h('div', {class: 'seg' + (STAGES[s.stage].dark ? ' dark' : ''), style: `flex:${s.count} 1 0;background:${STAGES[s.stage].color}`, title: `${STAGES[s.stage].name} ${s.count} 件`},
+        s.count / total >= 0.08 ? nf(s.count) : null)));
+    const legend = h('ul', {class: 'legend'}, ...stages.map(s => h('li', {class: 'key'}, h('span', {class: 'sw', style: `background:${STAGES[s.stage].color}`}), STAGES[s.stage].name)));
+    const rows = prs.map(p => h('tr', {},
+      h('td', {'data-l': '段階'}, h('span', {class: 'stage'}, h('span', {class: 'sw', style: `background:${STAGES[p.stage].color}`}), STAGES[p.stage].name,
+        p.reasons.length ? h('span', {class: 'why', text: `（${p.reasons.map(r => REASONS[r] ?? r).join('、')}）`}) : null)),
+      h('td', {class: 'n', 'data-l': '#', text: '#' + p.number}),
+      h('td', {'data-l': 'タイトル'}, link(p.url, p.title)),
+      h('td', {'data-l': '作成者', text: p.author ?? '—'}),
+      h('td', {class: 'n', 'data-l': '経過', text: `${nf(p.age_days)} 日`})));
+    const table = h('table', {class: 'stack'}, h('thead', {}, h('tr', {}, ...['段階', '#', 'タイトル', '作成者', '経過'].map(t => h('th', {text: t})))), h('tbody', {}, ...rows));
+    const more = k.open_prs > prs.length ? h('p', {class: 'note', text: `一覧は ${nf(prs.length)} 件まで（全 ${nf(k.open_prs)} 件）。`}) : null;
+    $('pr-body').replaceChildren(...[bar, legend, h('div', {class: 'panel scroll'}, table), more].filter(Boolean));
+  } else {
+    $('pr-body').replaceChildren(h('p', {class: 'empty', text: 'レビューや merge を待っている PR はありません。'}));
+  }
+
+  $('issue-title').textContent = k.open_issues ? `open issue ${nf(k.open_issues)} 件の内訳` : 'open issue はありません';
+  rowsInto($('labels').querySelector('.rows'), d.issue_labels.map(l => ({name: l.kind === 'label' ? l.name : l.kind === 'none' ? 'ラベルなし' : `その他 ${l.kinds} 種`, count: l.count})), 'var(--in)');
+  rowsInto($('ages').querySelector('.rows'), d.issue_age.map(a => ({name: AGES[a.bucket], count: a.count})), 'var(--in)');
+  if (!d.issue_labels.length) $('labels').querySelector('.rows').replaceChildren(h('p', {class: 'empty', text: 'open issue はありません。'}));
+  itemsInto($('oldest').querySelector('ol'), d.oldest_issues.map(i => ({...i, meta: `${nf(i.age_days)} 日`})), 'open issue はありません。');
+  const all = d.open_issues;
+  $('all-issues').hidden = !all.length;
+  $('all-issues').querySelector('summary').textContent = all.length < k.open_issues ? `更新の新しい ${nf(all.length)} 件を見る（全 ${nf(k.open_issues)} 件）` : `open issue をすべて見る（${nf(all.length)} 件）`;
+  $('all-issues').querySelector('tbody').replaceChildren(...all.map(i => h('tr', {},
+    h('td', {class: 'n', 'data-l': '#', text: '#' + i.number}), h('td', {'data-l': 'タイトル'}, link(i.url, i.title)),
+    h('td', {'data-l': 'ラベル', text: i.labels.join('、') || '—'}), h('td', {class: 'n', 'data-l': '作成', text: `${nf(i.age_days)} 日前`}),
+    h('td', {class: 'n', 'data-l': '更新', text: `${nf(i.updated_days)} 日前`}))));
+
+  itemsInto($('merged').querySelector('ol'), d.recent_merged.map(p => ({...p, meta: `${day(p.merged_at)}${p.is_bot ? '、bot' : ''}`})), `${weeks} 週に merge した PR はありません。`);
+  itemsInto($('closed').querySelector('ol'), d.recent_closed.map(i => ({...i, meta: `${day(i.closed_at)}${i.reason === 'COMPLETED' ? '' : '、見送り'}`})), `${weeks} 週に close した issue はありません。`);
+
+  const cut = Object.entries(d.truncated).filter(([, v]) => v).map(([key]) => ({open_issues: 'open issue', closed_issues: 'close した issue', open_prs: 'open PR', merged_prs: 'merge した PR'}[key]));
+  $('foot').replaceChildren(...[
+    h('p', {text: `出典は GitHub（gh CLI で取得）。${stamp(d.generated_at)} 時点。期間は ${stamp(d.window.since)} から ${weeks} 週で、週は暦ではなく期間の始めから 7 日ずつ区切っています。`}),
+    h('p', {text: '週末の open issue 数は、いまの数から期間中の作成と close を逆算した値です。close した issue を reopen した履歴は反映していません。'}),
+    cut.length ? h('p', {text: `次の一覧は取得の上限（${nf(d.limit)} 件）に達したため、一部の数が少なく出ています: ${cut.join('、')}。`}) : null].filter(Boolean));
+};
+
+fetch('data.json', {cache: 'no-store'})
+  .then(r => { if (!r.ok) throw new Error(`data.json を取得できません（HTTP ${r.status}）`); return r.json(); })
+  .then(render)
+  .catch(err => { $('headline').textContent = 'データを読み込めませんでした'; $('sub').textContent = String(err && err.message || err); });
+}
+</script>

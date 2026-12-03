@@ -1,0 +1,47 @@
+[
+  {
+    "number": 29,
+    "title": "fix(api): old fix merged before the window",
+    "url": "https://github.com/acme/widgets/pull/29",
+    "createdAt": "2026-10-30T00:00:00Z",
+    "mergedAt": "2026-11-01T00:00:00Z",
+    "author": {"login": "alice", "is_bot": false},
+    "labels": []
+  },
+  {
+    "number": 30,
+    "title": "fix(api): handle timeout",
+    "url": "https://github.com/acme/widgets/pull/30",
+    "createdAt": "2026-11-05T00:00:00Z",
+    "mergedAt": "2026-11-05T10:00:00Z",
+    "author": {"login": "alice", "is_bot": false},
+    "labels": []
+  },
+  {
+    "number": 31,
+    "title": "feat(ui): dark mode",
+    "url": "https://github.com/acme/widgets/pull/31",
+    "createdAt": "2026-11-20T00:00:00Z",
+    "mergedAt": "2026-11-21T00:00:00Z",
+    "author": {"login": "bob", "is_bot": false},
+    "labels": []
+  },
+  {
+    "number": 32,
+    "title": "chore(deps): bump lodash",
+    "url": "https://github.com/acme/widgets/pull/32",
+    "createdAt": "2026-11-01T00:00:00Z",
+    "mergedAt": "2026-11-28T00:00:00Z",
+    "author": {"login": "app/dependabot", "is_bot": true},
+    "labels": [{"name": "dependencies"}]
+  },
+  {
+    "number": 33,
+    "title": "Update README",
+    "url": "https://github.com/acme/widgets/pull/33",
+    "createdAt": "2026-11-25T18:00:00Z",
+    "mergedAt": "2026-11-27T00:00:00Z",
+    "author": {"login": "carol", "is_bot": false},
+    "labels": []
+  }
+]
