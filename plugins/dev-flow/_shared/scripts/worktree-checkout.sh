@@ -127,11 +127,23 @@ worktree_sync_tree() {
     # 親ディレクトリのどれかが symlink（HEAD の tree が置いたもの）なら、そのパスは作業ツリーに無いので消さない
     # （辿ると symlink の先の別のファイルを消す。git も symlink を辿って消さない）
     git -C "$wt" diff --name-only --no-renames --diff-filter=D -z "$from" HEAD >"$list" 2>/dev/null || : >"$list"
+    # そのパスが（symlink でない）ディレクトリなら、HEAD の tree が置いたもの（旧ファイル `tools` が新しい tree で
+    # `tools/run.sh` に置き換わった等）で、<from> のファイルは残っていない。残存扱いにすると共有の info/exclude が
+    # ディレクトリごと隠す（他の worktree の同名ディレクトリの untracked も git status・`git add -A` から消える）
     while IFS= read -r -d '' p; do
         worktree_has_symlink_leading_path "$wt" "$p" && continue
+        [[ -d "$wt/$p" && ! -L "$wt/$p" ]] && continue
         rm -f -- "$wt/$p" 2>/dev/null || untracked+=("$p")
     done <"$list"
     rm -f "$list"
+    # 除外パターンは 1 行 1 パターンなので、改行を含むパスは 1 つのパスに固定して書けない（2 行目以降が全 worktree の
+    # 任意のパスを隠すパターンになる）。共有の info/exclude を書かずに失敗する（呼び出し側が付け替え前へ戻す）
+    for p in ${untracked[@]+"${untracked[@]}"}; do
+        if [[ "$p" == *$'\n'* || "$p" == *$'\r'* ]]; then
+            WT_SYNC_ERR="改行を含む消せないパスは info/exclude で外せない: $(printf '%q' "$p")"
+            return 1
+        fi
+    done
     if [[ ${#tracked[@]} -gt 0 ]] \
         && ! out="$(git -C "$wt" update-index --skip-worktree -- "${tracked[@]}" 2>&1)"; then
         WT_SYNC_ERR="取り出せないパスに skip-worktree を付けられなかった: ${out}"

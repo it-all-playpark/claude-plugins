@@ -222,6 +222,53 @@ enter_worktree_with_unwritable_husky() {
     [ "$(cat "$exclude")" = "$(printf '# keep\n*.log\n# >>> dev-flow unsynced paths: /other/wt\n/a\\[1].txt\n# <<< dev-flow unsynced paths: /other/wt\ntail\n')" ]
 }
 
+@test "worktree_switch: 付け替え前のファイルが付け替え先でディレクトリに置き換わった -> 残存扱いにせず info/exclude を書かない" {
+    exclude="$ROOT/.git/info/exclude"
+    printf '# keep\n' >"$exclude"
+    echo "file" >"$ROOT/tools"
+    git -C "$ROOT" add tools
+    git -C "$ROOT" commit -q -m "tools file"
+    git -C "$ROOT" worktree add -q -b worktree-df-1 "$WT" HEAD
+    git -C "$ROOT" rm -q tools
+    mkdir "$ROOT/tools"
+    echo "run" >"$ROOT/tools/run.sh"
+    git -C "$ROOT" add tools/run.sh
+    git -C "$ROOT" commit -q -m "tools dir"
+
+    worktree_switch "$WT" feature/issue-1 main
+    [ -f "$WT/tools/run.sh" ]
+    [ "$(unsynced_paths_json)" = '[]' ]
+    [ "$(cat "$exclude")" = "# keep" ]
+    [ -z "$(git -C "$WT" status --porcelain)" ]
+}
+
+@test "worktree_switch: 消せないパスが改行を含む -> info/exclude を書かずに付け替え前の commit に戻して 1 を返す" {
+    exclude="$ROOT/.git/info/exclude"
+    printf '# keep\n' >"$exclude"
+    mkdir -p "$ROOT/.husky"
+    echo "old" >"$ROOT/.husky/old"$'\n''*.js'
+    git -C "$ROOT" add .husky
+    git -C "$ROOT" commit -q -m "track husky"
+    base="$(git -C "$ROOT" rev-parse HEAD)"
+    git -C "$ROOT" worktree add -q -b worktree-df-1 "$WT" HEAD
+    git -C "$ROOT" rm -q -r .husky
+    echo "later" >>"$ROOT/README.md"
+    git -C "$ROOT" commit -q -am "drop old"
+    chmod a-w "$WT/.husky"
+
+    rc=0
+    worktree_switch "$WT" feature/issue-1 main || rc=$?
+    chmod u+w "$WT/.husky"
+
+    [ "$rc" -eq 1 ]
+    [[ "$WT_SWITCH_ERR" == *"改行を含む"* ]]
+    [ "$(cat "$exclude")" = "# keep" ]
+    [ "${#WT_UNSYNCED[@]}" -eq 0 ]
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "worktree-df-1" ]
+    [ "$(git -C "$WT" rev-parse HEAD)" = "$base" ]
+    [ -z "$(git -C "$WT" status --porcelain)" ]
+}
+
 # skip-worktree の付与だけを失敗させる git（HEAD を動かした後の失敗の代役）
 fail_skip_worktree() {
     real_git="$(command -v git)"
