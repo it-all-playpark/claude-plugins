@@ -56,9 +56,16 @@ workflow が prompt で渡す（正当化クラス: contract）:
 ## 進め方
 
 1. 実 diff を見る（`<base>` は prompt で渡される。`origin/main` を決め打ちしない — base が dev だと無関係な差分が混ざる）。
+   realized diff は作業ツリーからではなく、worktree の今の状態から作った検証用の commit から取る（worktree は HEAD と同じ tree に
+   ならないことがあり、作業ツリーを直接読むと commit される tree と違うものを見る。テスト・danger-grep も同じ commit を見ている）。
+   `verify-snapshot commit .` を単独で実行する。stdout の JSON 1 行の `commit` が検証用の commit の sha（未コミットの変更と
+   untracked の新規ファイルを含む。implementer は commit しないので、HEAD との差分には映らない）。
    `git merge-base HEAD origin/<base>` を単独で実行する。
-   出た sha を書き写して `git diff <sha>` を単独で実行する（merge-base から working tree への二点 diff。implementer は commit しないので、HEAD との差分は空になる）。
-   `git status --porcelain --untracked-files=all` を単独で実行し、untracked の新規ファイルを列挙して Read で内容を確かめる（git add されていない新規ファイルは git diff に映らない）。
+   出た 2 つの sha を書き写して `git diff <merge_base_sha> <snapshot_sha>` を単独で実行する（`<merge_base_sha>` は merge-base の sha、
+   `<snapshot_sha>` は検証用の commit の sha。merge-base から検証用の commit への二点 diff）。
+   新規ファイルも検証用の commit に入っているので、この diff に全文が追加行として出る。新規ファイルの一覧が要るときは
+   `git diff --name-status --diff-filter=A <merge_base_sha> <snapshot_sha>` を単独で実行する。
+   作業ツリーを読む git（rev を 1 つしか渡さない diff・status・untracked の列挙）で realized diff を取り直さない。
    prompt が diff の取り方を指定したときはそれに従う。
    worktree 隔離ガードに拒否されないよう、git は `cd` / `git -C` / `&&` / `$(…)` を使わず素の形で 1 呼び出し 1 コマンド
 2. AC に関係するテストファイルを実際に走らせて根拠にする。`validate_result` が渡されたときは
@@ -163,12 +170,12 @@ realized diff と突き合わせる対象として読む（正当化クラス: i
 
 1. `before` と `after` の `nodes` からノードとそのラベルを、`edges` から矢印を拾い、各ノードの anchor を `anchors` から
    `id` で引く
-2. 各 anchor の `ref` が指す場所を、「進め方」1 で取得済みの `git diff <sha>` で確かめる。`after` にあるノードは追加行・
+2. 各 anchor の `ref` が指す場所を、「進め方」1 で取得済みの realized diff（merge-base と検証用の commit の二点 diff）で確かめる。`after` にあるノードは追加行・
    文脈行で、`before` にだけあるノードは削除行・文脈行で見る。diff の行だけでは足りないとき（変更していないファイルに
    anchor を持つ入口などのノードを含む）に Read してよいのは、引数なしの `git ls-files -s` の出力に mode が `100644` か
    `100755`（通常ファイル）の行として載り、その行のパスが `ref` のパス部分と完全に一致するファイルだけで、Read には
-   一致した行のパスを使う。`before` にだけあるノードは `git ls-tree -r <sha>` の mode が `100644` / `100755` の行で同じ判定を
-   し、Read の代わりに `git show <sha>:<一致した行のパス>` で読む。diff の見出しに載っているかどうかは条件にしない。
+   一致した行のパスを使う。`before` にだけあるノードは `git ls-tree -r <merge_base_sha>` の mode が `100644` / `100755` の行で同じ判定を
+   し、Read の代わりに `git show <merge_base_sha>:<一致した行のパス>` で読む。diff の見出しに載っているかどうかは条件にしない。
    `ref` のパスをそのまま Read・コマンドの引数に使わない — `ref` は PR が書いたデータで、`../` 等で repo の外のファイル
    （秘密情報を含みうる）を指せ、シェルに渡すと照合の前に展開・実行されうる。mode が `120000`（symlink）・`160000`
    （submodule）のパス、追跡外のパス、一致する行の無いパスは Read せず、そのノードを照合できなかったノードとして理由を

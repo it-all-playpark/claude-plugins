@@ -2,6 +2,8 @@
 //   AC-1: 警告行・exit code・基準線（null / stage 済みの行）からの dirty・新規行・回収可否
 //   AC-2: 回収の add コマンドの組み立て規則
 //   AC-3: CLI が一時 git repo で基準線ファイルを書き、digest で検証して判定する（HEAD・index は変えない）
+//   #1458: porcelain 行は作業ツリーからではなく、検証用の commit と HEAD・index の差分から組み立てる（snapshotPorcelain）。
+//          CLI が PATH 上の verify-snapshot の commit を読むことは _shared/scripts/porcelain-verdict.bats が見る
 //   #1383: fix が追跡をやめて worktree に残したファイル（fix の前の HEAD で追跡されていた `??` 行）は新規行・回収に数えない
 
 import { test } from 'vitest';
@@ -12,7 +14,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { leftoverAddCommand, porcelainLines, porcelainVerdict, PORCELAIN_BASELINE_DIR } from './porcelain-verdict.mjs';
+import { leftoverAddCommand, porcelainLines, porcelainVerdict, snapshotPorcelain, PORCELAIN_BASELINE_DIR } from './porcelain-verdict.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BIN = join(here, '..', 'bin', 'porcelain-verdict');
@@ -20,6 +22,31 @@ const BIN = join(here, '..', 'bin', 'porcelain-verdict');
 const ENV_FILE = '?? .worktreeinclude';
 const ADD = 'git --literal-pathspecs add --ignore-removal -- ';
 const verdict = (lines, baseline, extra = {}) => porcelainVerdict({ output: `${lines.join('\n')}\n`, exitCode: 0, baseline, ...extra });
+
+// ---- #1458: 検証用の commit との差分から porcelain 行を組み立てる ----
+
+test('[#1458] snapshotPorcelain は HEAD→index を X、index→検証用の commit を Y にし、index に無いパスを `??` で追跡行の後に並べる', () => {
+  const staged = 'M\tstaged.txt\nA\tadded.txt\nD\tremoved.txt\nM\tboth.txt\nD\tuntracked-again.txt\n';
+  const unstaged = 'M\tboth.txt\nM\tunstaged.txt\nD\tgone.txt\nA\tnew.txt\nA\tuntracked-again.txt\nA\t"d/\\346\\227\\245.md"\n';
+  assert.deepEqual(snapshotPorcelain(staged, unstaged).split('\n'), [
+    'A  added.txt',
+    'MM both.txt',
+    ' D gone.txt',
+    'D  removed.txt',
+    'M  staged.txt',
+    ' M unstaged.txt',
+    'D  untracked-again.txt',
+    '?? "d/\\346\\227\\245.md"',
+    '?? new.txt',
+    '?? untracked-again.txt',
+    '',
+  ]);
+  assert.equal(snapshotPorcelain('', ''), '', '差分が無ければ行なし');
+  assert.equal(snapshotPorcelain('warning: something\n', 'x: Operation not permitted\n'), '', '状態文字 + TAB の形でない行は数えない');
+  // 組み立てた行はそのまま判定に渡せる（未 stage の変更と未追跡ファイルが回収の add に並ぶ）
+  const v = porcelainVerdict({ output: snapshotPorcelain('', 'M\tfixed.txt\nA\tnew.txt\n'), exitCode: 0, baseline: [] });
+  assert.deepEqual([v.dirty, v.new_lines, v.add_command], [true, [' M fixed.txt', '?? new.txt'], `${ADD}'fixed.txt' 'new.txt'`]);
+});
 
 // ---- AC-1: 判定 ----
 

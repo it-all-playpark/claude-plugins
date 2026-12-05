@@ -24,7 +24,7 @@ export function normalizePath(s) {
  * normalizePath を共用して表記ゆれ（'path: 説明' / './' プレフィックス / 空白）を正規化する。
  *
  * @param {Array<{id: string, file_changes?: string[]}>} planTasks - plan.serial の全 task 配列
- * @param {string[]} changedFiles - `git status --porcelain` の変更ファイル一覧（正規化済みパスを期待する）
+ * @param {string[]} changedFiles - realized diff（`diff-triage` の `files`）の変更ファイル一覧（正規化済みパスを期待する）
  * @returns {string[]} 宣言外変更ファイルパスの配列（changedFiles の正規化値が基準）
  */
 export function diffDeclaredPaths(planTasks, changedFiles) {
@@ -48,12 +48,12 @@ export function diffDeclaredPaths(planTasks, changedFiles) {
 }
 
 /**
- * isEphemeralPath: git status --porcelain 由来の raw パス文字列が ephemeral（一時）ファイルか判定する。
+ * isEphemeralPath: realized diff 由来の raw パス文字列が ephemeral（一時）ファイルか判定する。
  * - '.devflow-tmp' ディレクトリまたはその配下のファイル
  * - basename に '.staged.' を含むファイル（例: evaluator.staged.md, plan.staged.json）
  * - basename が /^fm_.*\.txt$/ に一致するファイル（例: fm_3821.txt）
  *
- * @param {string} p - git status --porcelain 由来の raw パス文字列
+ * @param {string} p - realized diff 由来の raw パス文字列
  * @returns {boolean} ephemeral なら true、それ以外 false
  */
 export function isEphemeralPath(p) {

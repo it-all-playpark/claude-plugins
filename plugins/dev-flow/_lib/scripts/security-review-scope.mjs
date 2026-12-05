@@ -6,8 +6,9 @@
 //   node security-review-scope.mjs <worktree> <base-ref> [<head-ref>] [--save-diff]
 //     → `<base-ref>...<head-ref>`（既定 HEAD）の diff を判定する（PR の commit 済みの diff）
 //   node security-review-scope.mjs <worktree> <base-ref> --working-tree
-//     → merge-base(<base-ref>, HEAD) と作業ツリー（未コミット・untracked を含む。一時 index で tree を作り、
-//       実 index は触らない）の diff を判定する（dev-flow の Diff triage。implementer は commit しない）
+//     → merge-base(<base-ref>, HEAD) と検証用の commit（PATH 上の `verify-snapshot commit` が worktree の今の状態から
+//       作る。未コミット・untracked を含み、実 index は触らない）の diff を判定する（dev-flow の Diff triage。
+//       implementer は commit しない）。作業ツリーは自分で読まない — テスト・ほかの判定と同じ tree を見る
 //   --save-diff: diff 全文を worktree の外の新しい一時ディレクトリ（os.tmpdir() 配下の dev-flow-security-review-XXXXXX）の
 //     pr.diff に書き、review_dir / diff_path を返す（pr-iterate の security-reviewer・Codex 経路の prep が読む）
 //
@@ -19,7 +20,7 @@
 //   （_lib の isReviewerContextPath と、base / head の指示ファイルが `@<path>` で import するファイル。取得に失敗したときは true）。
 //   ok:false（取得・判定に失敗）のときも target:true を出す（fail-closed）。usage error だけ exit 2、それ以外は exit 0。
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -46,30 +47,22 @@ const git = (args, env = {}) => execFileSync('git', ['-C', worktree, ...SECURITY
 })
 const gitText = (args, env) => git(args, env).toString('utf8').trim()
 
-let tmpIndexDir = null
 let result
 try {
-  let range
   let headSha = null
-  let revs
+  let to
   if (workingTree) {
-    tmpIndexDir = mkdtempSync(join(tmpdir(), 'dev-flow-scope-index-'))
-    const env = { GIT_INDEX_FILE: join(tmpIndexDir, 'index') }
-    git(['read-tree', 'HEAD'], env)
-    // .devflow-tmp/ は dev-flow の run 専用 scratch（PR に入らない）。gitignore していない repo でも数えない
-    git(['add', '-A'], env)
-    git(['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', '.devflow-tmp'], env)
-    const tree = gitText(['write-tree'], env)
-    const mergeBase = gitText(['merge-base', base, 'HEAD'])
-    range = [mergeBase, tree]
-    revs = [mergeBase, tree]
+    const snapshot = JSON.parse(execFileSync('verify-snapshot', ['commit', worktree], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8'))
+    to = gitText(['rev-parse', '--verify', `${snapshot.commit}^{commit}`])
   } else {
     headSha = gitText(['rev-parse', '--verify', `${head}^{commit}`])
-    range = [`${base}...${headSha}`]
-    revs = [gitText(['merge-base', base, headSha]), headSha]
+    to = headSha
   }
-  const patchBuf = git(['diff', ...SECURITY_SCOPE_DIFF_ARGS, ...range])
-  const names = git(['diff', ...SECURITY_SCOPE_DIFF_ARGS, '--name-only', '-z', ...range]).toString('utf8').split('\u0000').filter((x) => x !== '')
+  // `<base>...<to>` と同じ diff（merge-base から <to>）を 2 つの rev で取る
+  const from = gitText(['merge-base', base, workingTree ? 'HEAD' : to])
+  const revs = [from, to]
+  const patchBuf = git(['diff', ...SECURITY_SCOPE_DIFF_ARGS, from, to])
+  const names = git(['diff', ...SECURITY_SCOPE_DIFF_ARGS, '--name-only', '-z', from, to]).toString('utf8').split('\u0000').filter((x) => x !== '')
   // base / head の指示ファイル（isReviewerContextPath）から `@<path>` import を再帰的にたどる。import 先を PR が変えると
   // security-reviewer の session に攻撃者の文が指示として届くので、文書の拡張子でも対象にする
   const root = gitText(['rev-parse', '--show-toplevel'])
@@ -119,5 +112,4 @@ try {
 } catch {
   result = failClosed('git_failed')
 }
-if (tmpIndexDir) rmSync(tmpIndexDir, { recursive: true, force: true })
 emit(result)

@@ -261,6 +261,22 @@ test('[exec-proxy-routing] dev-flow.js: redgreen-verify は bare 名 `redgreen-v
   }
 });
 
+// Validate の差分一覧（validate-diff#i）: 差分は作業ツリーからではなく、verify-snapshot が worktree の今の状態から作る検証用の
+// commit から取る（issue #1458）。worktree は HEAD と同じ tree にならないことがあり、作業ツリーを読むと、テストが走った tree
+// （検証用の commit の clone）に無いファイルを diff が触ったと数える。
+test('[exec-proxy-routing] dev-flow.js: validate-diff#1 は bare 名 `verify-snapshot commit` の commit と base の二点 diff を取り、作業ツリーを読む git を渡さない', async () => {
+  const calls = await runDevFlowScenario('base-failing');
+  const c = calls.find((x) => x.label === 'validate-diff#1');
+  assert.ok(c, `validate-diff#1 が起動されていない: ${calls.map((x) => x.label).join(', ')}`);
+  assert.equal(c.agentType, RO);
+  // 最後の 2 行がコマンドそのもの（先頭トークンが bare 名。2 つ目の rev は 1 つ目の stdout の commit）
+  assert.ok(c.prompt.endsWith('\nverify-snapshot commit /tmp/wt\ngit -C /tmp/wt diff --name-only origin/main <commit>'), c.prompt);
+  assert.match(c.prompt, /2 つ目の <commit> は、1 つ目の stdout の commit の値/);
+  const gitLines = c.prompt.split('\n').filter((l) => /^git /.test(l));
+  assert.deepEqual(gitLines, ['git -C /tmp/wt diff --name-only origin/main <commit>'], '渡す git は検証用の commit との二点 diff の 1 本だけ');
+  assert.doesNotMatch(c.prompt, /ls-files|status --porcelain|diff --name-only origin\/main(\n|$)/, '作業ツリーを読む形を渡している');
+});
+
 // ---- (c) pr-iterate.js routing ----
 
 test('[exec-proxy-routing] pr-iterate.js: 観測される exec-proxy label が EXPECTED の agentType へ routing され、全 label が到達する', async () => {

@@ -115,13 +115,14 @@ test('[evaluator-contract][#1144] evaluator.md の「入力」節はテストロ
   assert.ok(testLog.includes('ログの行を evidence に使うか実行するかの規則は prompt の指示に従う'), testLog);
 });
 
-// issue #1303: implementer は commit しないので、Evaluate 時点の実 diff は merge-base から working tree への二点 diff で取る
-// （HEAD との差分は空になる）。git は隔離ガードに拒否されない単文で書き、prompt が取り方を指定したらそれに従う
-// （final-ac-reconcile は fix が commit 済みなので三点 diff を指定する）。
-test('[evaluator-contract][#1303] evaluator.md の「進め方」1 は merge-base・working tree 基準の二点 diff・untracked 列挙を単文で書き、prompt の指定に従う', () => {
+// issue #1303 / #1458: implementer は commit しないので、Evaluate 時点の実 diff は merge-base から検証用の commit
+// （verify-snapshot が worktree の今の状態から作る。未コミット・untracked を含む）への二点 diff で取る（HEAD との差分は空になり、
+// 作業ツリーを直接読むと commit される tree と違うものを見る）。git は隔離ガードに拒否されない単文で書き、prompt が取り方を
+// 指定したらそれに従う（final-ac-reconcile は fix が commit 済みなので三点 diff を指定する）。
+test('[evaluator-contract][#1303] evaluator.md の「進め方」1 は merge-base から検証用の commit への二点 diff を単文で書き、prompt の指定に従う', () => {
   const steps = evaluatorMd.slice(evaluatorMd.indexOf('## 進め方'));
   const step1 = steps.slice(0, steps.indexOf('\n2. '));
-  for (const cmd of ['`git merge-base HEAD origin/<base>`', '`git diff <sha>`', '`git status --porcelain --untracked-files=all`']) {
+  for (const cmd of ['`verify-snapshot commit .`', '`git merge-base HEAD origin/<base>`', '`git diff <merge_base_sha> <snapshot_sha>`']) {
     assert.ok(step1.includes(cmd), `${cmd}: ${step1}`);
   }
   assert.ok(!step1.includes('..HEAD'), `HEAD 基準の diff は Evaluate 時点で空になる: ${step1}`);
@@ -695,11 +696,11 @@ test('[evaluator-contract][#1366][#1436] diagram_check 契約と evaluator.md �
   const section = evaluatorMd.slice(start, evaluatorMd.indexOf('\n## ', start + 1)).replace(/\n +/g, '');
   assert.ok(section.includes('`node`（`nodes` の `id`）と `ref`（`<repo 相対パス>:<関数・定数・テーブル等の名前>`）'), section);
   assert.match(section, /\n1\. `before` と `after` の `nodes` からノードとそのラベルを、`edges` から矢印を拾い、各ノードの anchor を `anchors` から`id` で引く/);
-  assert.match(section, /\n2\. 各 anchor の `ref` が指す場所を、「進め方」1 で取得済みの `git diff <sha>` で確かめる。/);
+  assert.match(section, /\n2\. 各 anchor の `ref` が指す場所を、「進め方」1 で取得済みの realized diff（merge-base と検証用の commit の二点 diff）で確かめる。/);
   // ref は PR が書いたデータで repo の外・symlink 先を指しうるので、Read は git ls-files -s の通常ファイルの行のパスに限り、
   // ref のパスをそのまま使わない。diff の見出しは条件にしない（変更していないファイルに anchor を持つノードも照合する）。
   assert.match(section, /Read してよいのは、引数なしの `git ls-files -s` の出力に mode が `100644` か`100755`（通常ファイル）の行として載り、その行のパスが `ref` のパス部分と完全に一致するファイルだけで、Read には一致した行のパスを使う/);
-  assert.match(section, /`git ls-tree -r <sha>` の mode が `100644` \/ `100755` の行で同じ判定をし、Read の代わりに `git show <sha>:<一致した行のパス>` で読む/);
+  assert.match(section, /`git ls-tree -r <merge_base_sha>` の mode が `100644` \/ `100755` の行で同じ判定をし、Read の代わりに `git show <merge_base_sha>:<一致した行のパス>` で読む/);
   assert.match(section, /diff の見出しに載っているかどうかは条件にしない/);
   assert.match(section, /`ref` のパスをそのまま Read・コマンドの引数に使わない/);
   assert.match(section, /mode が `120000`（symlink）・`160000`（submodule）のパス、追跡外のパス、一致する行の無いパスは Read せず、そのノードを照合できなかったノードとして理由を`mismatches` に書く/);

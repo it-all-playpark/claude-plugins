@@ -1,7 +1,9 @@
-// porcelain-verdict.mjs - cwd の worktree（root）で `git status --porcelain --untracked-files=all` を実行し、
-// _lib/porcelain-verdict.mjs の規則で判定した JSON 1 行を stdout に出す CLI。bin/porcelain-verdict
-// （_shared/scripts/porcelain-verdict.sh 経由）から呼ぶ。status のほかに起動する git は読み取りだけ（HEAD の sha・
-// 基準線の HEAD で追跡されていたパスの問い合わせ）で、add・commit・push・network I/O は持たない
+// porcelain-verdict.mjs - cwd の worktree（root）の未コミットの変更を porcelain 行にし、_lib/porcelain-verdict.mjs の規則で
+// 判定した JSON 1 行を stdout に出す CLI。bin/porcelain-verdict（_shared/scripts/porcelain-verdict.sh 経由）から呼ぶ。
+// 作業ツリーは自分で読まない: PATH 上の `verify-snapshot commit` が worktree の今の状態から作る検証用の commit を、HEAD・index と
+// 比べて行を組み立てる（テスト・ほかの判定と同じ tree を見る。作り方と理由は verify-snapshot.sh）。dirty は検証用の commit と
+// HEAD の差で決まる。ほかに起動する git は読み取りだけ（HEAD と index・index と検証用の commit の差分、HEAD の sha、
+// 基準線の HEAD で追跡されていたパスの問い合わせ）で、stage・commit・push・network I/O は持たない
 // （commit は agent の bare 単文に残し、PreToolUse の inline-commit-gate が検知できるようにする）。
 //
 // Usage:
@@ -15,14 +17,17 @@
 //
 // 基準線の行は agent に転記させない（fix の前の状態を、fix を走らせる側が書き換えられない形で残す）。正しさの根拠は
 // fix agent が走る前に workflow が取った digest で、基準線ファイルは fix agent が書き換えられるので digest で検証する。
-// usage error だけ exit 2、それ以外は exit 0（git status の失敗は exit_code に載せる）。
+// usage error だけ exit 2、それ以外は exit 0（検証用の commit を作れない・git の失敗は exit_code に載せる）。
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { baselineContent, newUntrackedPaths, parseBaselineContent, porcelainLines, porcelainVerdict, PORCELAIN_BASELINE_DIR } from '../../_lib/porcelain-verdict.mjs'
+import { baselineContent, newUntrackedPaths, parseBaselineContent, porcelainLines, porcelainVerdict, snapshotPorcelain, PORCELAIN_BASELINE_DIR } from '../../_lib/porcelain-verdict.mjs'
 
-const STATUS_ARGS = ['status', '--porcelain', '--untracked-files=all']
+const SNAPSHOT_ARGS = ['commit', '.']
+// HEAD → index（stage 済みの変更）と index → 検証用の commit（未 stage・未追跡の変更）。どちらも作業ツリーを読まない
+const STAGED_ARGS = ['diff', '--cached', '--name-status', '--no-renames', 'HEAD']
+const UNSTAGED_ARGS = ['diff', '--cached', '--name-status', '--no-renames', '-R']
 const HEAD_ARGS = ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']
 const TREE_ARGS = ['ls-tree', '-r', '-z', '--name-only']
 const DIGEST_RE = /^[0-9a-f]{64}$/
@@ -56,15 +61,29 @@ if (!((mode === 'baseline' && rest.length === 0) || (mode === 'check' && rest.le
   process.exit(2)
 }
 
-// 子プロセスは git だけで、index・HEAD を書かないサブコマンド（*_ARGS）だけを GIT_OPTIONAL_LOCKS=0 で起動する。
-const git = (args) => {
-  const r = spawnSync('git', args, {
+// 子プロセスは verify-snapshot と git だけで、git は index・HEAD を書かないサブコマンド（*_ARGS）だけを GIT_OPTIONAL_LOCKS=0 で起動する。
+const run = (cmd, args) => {
+  const r = spawnSync(cmd, args, {
     encoding: 'utf8', maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
   })
   return { exitCode: typeof r.status === 'number' ? r.status : 1, output: r.stdout ?? '' }
 }
+const git = (args) => run('git', args)
 
-const status = git(STATUS_ARGS)
+// 検証用の commit を作れない・差分を取れないときは行なし・exit 非 0（判定不能。dirty 側に倒れる）
+const snapshotStatus = () => {
+  const snap = run('verify-snapshot', SNAPSHOT_ARGS)
+  let commit = null
+  try { commit = JSON.parse(snap.output).commit } catch { commit = null }
+  if (snap.exitCode !== 0 || typeof commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(commit)) return { exitCode: snap.exitCode || 1, output: '' }
+  const staged = git(STAGED_ARGS)
+  if (staged.exitCode !== 0) return { exitCode: staged.exitCode, output: '' }
+  const unstaged = git([...UNSTAGED_ARGS, commit])
+  if (unstaged.exitCode !== 0) return { exitCode: unstaged.exitCode, output: '' }
+  return { exitCode: 0, output: snapshotPorcelain(staged.output, unstaged.output) }
+}
+
+const status = snapshotStatus()
 const output = status.output
 let exitCode = status.exitCode
 

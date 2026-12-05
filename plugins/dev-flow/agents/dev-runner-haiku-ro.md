@@ -47,7 +47,7 @@ TodoWrite/Glob/Grep は持たない）。
 | ラベル | 操作 | 返す schema |
 |--------|------|------------|
 | `diff-gate` / `diff-gate-retry` | diff-hash 取得（worktree-diff-hash.sh） | `DIFFHASH` |
-| `realized-diff` / `changed-files` / `changed-files-final` | realized-diff 抽出（git status --porcelain） | `CHANGED` |
+| `realized-diff` / `changed-files` / `changed-files-final` | realized-diff 抽出（差分のファイル一覧。未コミットの変更は検証用の commit から読む） | `CHANGED` |
 | `diff-hash-eval` / `diff-hash-pr` | diff-hash 取得（Evaluate / PR 各局面） | `DIFFHASH` |
 | `ci-checks` | CI checks の read（`gh pr view --json statusCheckRollup`） | `CHECKS` |
 | `pr-meta` | PR metadata の read（`gh pr view --json mergeable,mergeStateStatus` による base branch conflict 検出） | `PR_META` |

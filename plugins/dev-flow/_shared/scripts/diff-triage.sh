@@ -4,8 +4,9 @@
 # Purpose: dev-flow の Diff triage phase が使う danger-grep / realized-diff / diff-hash-triage /
 # 行数の情報を 1 回のスクリプト実行にまとめて返す薄い composition wrapper。既存 2 スクリプト
 # (diff-risk-classify.sh --working-tree / worktree-diff-hash.sh)
-# + `git status --porcelain` / `git diff --numstat` を worktree cwd から順に呼び出して集約するのみで、
-# 各スクリプトの検出ロジックそのものは複製しない。
+# + HEAD と検証用の commit の差分 (`--name-only` / `--numstat`) を順に呼び出して集約するのみで、
+# 各スクリプトの検出ロジックそのものは複製しない。作業ツリーは自分で読まず、PATH 上の `verify-snapshot commit` が
+# worktree の今の状態から作る commit を読む (テスト・ほかの判定と同じ tree を見る。作り方と理由は verify-snapshot.sh)。
 #
 # Usage: diff-triage.sh <worktree-path> <base-ref>
 #
@@ -21,17 +22,15 @@
 #              stdout が空/JSON 不正なときのみ {"ok":false,"hits":[],"error":...,
 #              "exit_code":N} を合成する -- risk フィールドは決して null にしない
 #              (danger-grep が hits 欠落を clean と同一視しないための fail-closed 要)。
-#   files    - fail-safe 用。`git status --porcelain` 取得成功時のみ配列 (0 件は [])、
-#              取得失敗は null (取得失敗と空 diff の区別を維持する -- complex floor
-#              安全弁の前提)。
+#   files    - fail-safe 用。HEAD と検証用の commit の差分のパス (implementer は未コミットなので HEAD との
+#              差分が realized diff。rename は移動先だけ)。取得成功時のみ配列 (0 件は [])、検証用の commit を
+#              作れない・diff の失敗は null (取得失敗と空 diff の区別を維持する -- complex floor 安全弁の前提)。
 #   diffhash - fail-open 用。worktree-diff-hash.sh の失敗 (このスクリプトはエラー時に
 #              JSON を出さず exit 1 するだけの契約) は null (stale 検出の補助信号のため)。
-#   lines    - fail-safe 用 (classifyShape の行数補正の入力、issue #740)。tracked 変更は
-#              `git diff --numstat --no-renames HEAD` (implementer は未コミットなので HEAD との差分が
-#              realized diff)、untracked file は `wc -l` を追加行として数える (`git add -N` で index を
-#              触らない)。binary (numstat が "-") と読めない untracked file は要素を出さない
-#              -- その file の行数が欠けると呼び出し側が補正を諦めて file 数判定に戻る。numstat 自体の
-#              失敗は null。
+#   lines    - fail-safe 用 (classifyShape の行数補正の入力、issue #740)。HEAD と検証用の commit の
+#              `--numstat --no-renames` の差分 (新規ファイルは commit に入っているので全行が追加行)。
+#              binary (numstat が "-") は要素を出さない -- その file の行数が欠けると呼び出し側が補正を
+#              諦めて file 数判定に戻る。numstat 自体の失敗は null。
 #
 # Exit: 0 が既定。usage error (引数不足・worktree パス不在) のみ非0 exit 可
 # (この場合も stdout には risk:{"ok":false,...}, files/diffhash/lines:null の
@@ -102,45 +101,33 @@ else
 fi
 
 # ============================================================================
-# 2. files = `git status --porcelain --untracked-files=all` の直接パース
+# 2. files = HEAD と検証用の commit の差分のパス
 # ============================================================================
 
 set +e
-files_raw="$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null)"
-files_rc=$?
+snapshot="$(verify-snapshot commit "$wt" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)"
+files_rc=1
+files_raw=""
+if [[ -n "$snapshot" ]]; then
+    files_raw="$(git -C "$wt" -c core.quotepath=false diff --name-only -M HEAD "$snapshot" 2>/dev/null)"
+    files_rc=$?
+fi
 set -e
 
 if [[ $files_rc -ne 0 ]]; then
     files_json="null"
 else
-    files_list=""
-    while IFS= read -r line; do
-        [[ -z "$line" ]] && continue
-        # 各行は "XY<space>path" (rename: "XY<space>old -> new")。先頭3文字
-        # (status 2文字 + 区切り空白1文字) を除去してパス部分のみを残す。
-        path="${line:3}"
-        if [[ "$path" == *" -> "* ]]; then
-            path="${path##* -> }"
-        fi
-        [[ -z "$path" ]] && continue
-        files_list="${files_list}${path}"$'\n'
-    done <<< "$files_raw"
-    files_list="${files_list%$'\n'}"
-    if [[ -z "$files_list" ]]; then
-        files_json="[]"
-    else
-        files_json="$(printf '%s\n' "$files_list" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
-    fi
+    files_json="$(printf '%s' "$files_raw" | jq -R -s -c 'split("\n") | map(select(length > 0))')"
 fi
 
 # ============================================================================
-# 2b. lines = file ごとの追加・削除行数 (tracked: numstat / untracked: wc -l)
+# 2b. lines = file ごとの追加・削除行数 (numstat)
 # ============================================================================
 
 lines_json="null"
 if [[ $files_rc -eq 0 ]]; then
     set +e
-    numstat_raw="$(git -C "$wt" diff --numstat --no-renames HEAD 2>/dev/null)"
+    numstat_raw="$(git -C "$wt" -c core.quotepath=false diff --numstat --no-renames HEAD "$snapshot" 2>/dev/null)"
     numstat_rc=$?
     set -e
     if [[ $numstat_rc -eq 0 ]]; then
@@ -151,14 +138,6 @@ if [[ $files_rc -eq 0 ]]; then
             [[ "$added" =~ ^[0-9]+$ && "$deleted" =~ ^[0-9]+$ ]] || continue
             lines_tsv+="${path}"$'\t'"${added}"$'\t'"${deleted}"$'\n'
         done <<< "$numstat_raw"
-        while IFS= read -r line; do
-            [[ "$line" == '?? '* ]] || continue
-            path="${line:3}"
-            [[ -f "$wt/$path" ]] || continue
-            n="$(wc -l < "$wt/$path" 2>/dev/null | tr -d ' ')" || continue
-            [[ "$n" =~ ^[0-9]+$ ]] || continue
-            lines_tsv+="${path}"$'\t'"${n}"$'\t'"0"$'\n'
-        done <<< "$files_raw"
         lines_json="$(printf '%s' "$lines_tsv" | jq -R -s -c '
             split("\n") | map(select(length > 0) | split("\t")
               | {path: .[0], added: (.[1] | tonumber), deleted: (.[2] | tonumber)})')"

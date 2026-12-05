@@ -18,8 +18,8 @@
 //   扱うので、文書の拡張子でも対象にする。base / head の CLAUDE.md・AGENTS.md 等が `@<path>` で import するファイル
 //   （再帰的にたどる）も同じ理由で対象にする（`@README.md` で読み込まれる README.md 等）。
 //
-// diff は `git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --no-textconv --text
-// --src-prefix=a/ --dst-prefix=b/ <range>`（SECURITY_SCOPE_DIFF_ARGS）で取り、ファイル一覧は同じ引数に
+// diff は `git -c core.quotePath=false diff <args> <from> <to>` で取る。<args> は SECURITY_SCOPE_DIFF_ARGS（--no-renames
+// --no-color --no-ext-diff --no-textconv --text --src-prefix=a/ --dst-prefix=b/）で、ファイル一覧は同じ引数に
 // `--name-only -z` を足して取る。repo の設定（color.ui / diff.external / textconv / binary 属性 / noprefix）で
 // diff の見え方が変わると、許可リストに当たる見た目のまま中身を隠せるため、引数で全部打ち消す。
 // 取得は `_lib/scripts/security-review-scope.mjs`（bin/ の bare 名 `security-review-scope`）が行い、本ファイルは

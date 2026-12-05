@@ -394,23 +394,28 @@ test('[AC-7] commit-ensure#1 の手順 2 は `git commit -m` を bare 単文で�
   assert.doesNotMatch(prompt, /`git (?:[^`]* )?push[ `]/, 'commit-ensure#1 に git push がある');
 });
 
-test('[AC-7] porcelain-verdict が起動する子プロセスは git だけで、status と読み取りだけのサブコマンドを GIT_OPTIONAL_LOCKS=0 で起動し、add・commit・push・gh を実行しない', () => {
+test('[AC-7] porcelain-verdict が起動する子プロセスは verify-snapshot と git だけで、git は読み取りだけのサブコマンドを GIT_OPTIONAL_LOCKS=0 で起動し、add・commit・push・gh を実行しない', () => {
   const cli = readFileSync(join(here, '..', '_shared', 'scripts', 'porcelain-verdict.mjs'), 'utf8');
-  assert.ok(cli.includes("const STATUS_ARGS = ['status', '--porcelain', '--untracked-files=all']"), 'status の引数が --untracked-files=all でない');
-  // 子プロセスの起動は git の 1 か所（GIT_OPTIONAL_LOCKS=0 を付ける helper）だけ
+  // 子プロセスの起動は 1 か所（GIT_OPTIONAL_LOCKS=0 を付ける helper）だけで、渡すコマンドは git と verify-snapshot だけ
   const calls = cli.match(/\b(?:spawnSync|spawn|execFileSync|execFile|execSync|exec)\(/g) ?? [];
-  assert.deepEqual(calls, ['spawnSync('], `子プロセスの起動は git の helper の 1 か所だけ: ${calls.join(', ')}`);
-  assert.match(cli, /spawnSync\('git', args, \{[^}]*env: \{ \.\.\.process\.env, GIT_OPTIONAL_LOCKS: '0' \}/, 'spawnSync が git 以外を実行しているか、GIT_OPTIONAL_LOCKS=0 を付けていない');
-  // helper に渡す引数は *_ARGS の定数だけで、サブコマンドは status・HEAD の sha（rev-parse）・追跡の有無（ls-tree）に限る
-  const subcommands = Object.fromEntries([...cli.matchAll(/^const (\w+_ARGS) = \['([a-z-]+)'/gm)].map((m) => [m[1], m[2]]));
-  assert.deepEqual(subcommands, { STATUS_ARGS: 'status', HEAD_ARGS: 'rev-parse', TREE_ARGS: 'ls-tree' });
+  assert.deepEqual(calls, ['spawnSync('], `子プロセスの起動は helper の 1 か所だけ: ${calls.join(', ')}`);
+  assert.match(cli, /spawnSync\(cmd, args, \{[^}]*env: \{ \.\.\.process\.env, GIT_OPTIONAL_LOCKS: '0' \}/, 'helper が GIT_OPTIONAL_LOCKS=0 を付けていない');
+  const runCalls = [...cli.matchAll(/\brun\('([a-z-]+)', (\w+)\)/g)].map((m) => `${m[1]} ${m[2]}`);
+  assert.deepEqual(runCalls, ['git args', 'verify-snapshot SNAPSHOT_ARGS'], `helper に渡すコマンド: ${runCalls.join(' | ')}`);
+  // 引数は *_ARGS の定数だけ。作業ツリーは verify-snapshot の commit 経由で読み、git は HEAD と index・index と検証用の commit の
+  // 差分（--cached。作業ツリーを読まない）・HEAD の sha（rev-parse）・追跡の有無（ls-tree）に限る
+  const args = Object.fromEntries([...cli.matchAll(/^const (\w+_ARGS) = \[([^\]]*)\]/gm)].map((m) => [m[1], m[2]]));
+  assert.deepEqual(Object.fromEntries(Object.entries(args).map(([k, v]) => [k, v.match(/'([a-z-]+)'/)[1]])),
+    { SNAPSHOT_ARGS: 'commit', STAGED_ARGS: 'diff', UNSTAGED_ARGS: 'diff', HEAD_ARGS: 'rev-parse', TREE_ARGS: 'ls-tree' });
+  for (const name of ['STAGED_ARGS', 'UNSTAGED_ARGS']) assert.ok(args[name].includes("'--cached'"), `${name} が --cached でない（作業ツリーを読む）`);
   const gitCalls = [...cli.matchAll(/\bgit\(([^)]*)\)/g)].map((m) => m[1]);
-  assert.deepEqual(gitCalls, ['STATUS_ARGS', 'HEAD_ARGS', '[...TREE_ARGS, head]'], `git の起動は *_ARGS の定数だけを渡す: ${gitCalls.join(' | ')}`);
+  assert.deepEqual(gitCalls, ['STAGED_ARGS', '[...UNSTAGED_ARGS, commit]', 'HEAD_ARGS', '[...TREE_ARGS, head]'], `git の起動は *_ARGS の定数だけを渡す: ${gitCalls.join(' | ')}`);
   for (const file of [join(here, '..', 'bin', 'porcelain-verdict'), join(here, '..', '_shared', 'scripts', 'porcelain-verdict.sh'), join(here, '..', '_shared', 'scripts', 'porcelain-verdict.mjs')]) {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /\bgit (?:add|commit|push)\b|\bgh\b/, `${file} が add・commit・push・gh を実行している`);
   }
 
-  // 実際に起動される git を PATH の先頭に置いた記録用の git で確かめる（baseline と、追跡の有無を問い合わせる check）
+  // 実際に起動されるコマンドを PATH の先頭に置いた記録用の git / verify-snapshot で確かめる（baseline と、追跡の有無を問い合わせる check）。
+  // 記録用の verify-snapshot は元の PATH で本物を起動する（verify-snapshot の中の git は記録しない）
   const dir = mkdtempSync(join(tmpdir(), 'porcelain-verdict-spawn-'));
   try {
     const repo = join(dir, 'repo');
@@ -422,6 +427,8 @@ test('[AC-7] porcelain-verdict が起動する子プロセスは git だけで�
     const sh = (cmd) => execFileSync('sh', ['-c', cmd], { cwd: repo, env, encoding: 'utf8' });
     const realGit = sh('command -v git').trim();
     writeFileSync(join(shim, 'git'), `#!/bin/sh\nprintf '%s %s\\n' "\${GIT_OPTIONAL_LOCKS-unset}" "$1" >> '${log}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const realSnapshot = join(here, '..', 'bin', 'verify-snapshot');
+    writeFileSync(join(shim, 'verify-snapshot'), `#!/bin/sh\nprintf 'verify-snapshot %s\\n' "$1" >> '${log}'\nPATH='${env.PATH}' exec '${realSnapshot}' "$@"\n`, { mode: 0o755 });
     sh('git init -q && git config user.name t && git config user.email t@example.com');
     writeFileSync(join(repo, 'fixed.txt'), 'before\n');
     sh('git add -A && git commit -q -m init');
@@ -432,7 +439,7 @@ test('[AC-7] porcelain-verdict が起動する子プロセスは git だけで�
     writeFileSync(join(repo, 'added.txt'), 'new\n');
     assert.equal(verdictCli('check', digest).baseline, 'ok');
     const spawned = readFileSync(log, 'utf8').split('\n').filter(Boolean);
-    assert.deepEqual(spawned, ['0 status', '0 rev-parse', '0 status', '0 ls-tree'], `起動された git: ${spawned.join(', ')}`);
+    assert.deepEqual(spawned, ['verify-snapshot commit', '0 diff', '0 diff', '0 rev-parse', 'verify-snapshot commit', '0 diff', '0 diff', '0 ls-tree'], `起動されたコマンド: ${spawned.join(', ')}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

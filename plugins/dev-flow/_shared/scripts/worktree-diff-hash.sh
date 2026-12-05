@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# worktree-diff-hash.sh - 一時 index で working tree 全体の tree OID を算出し、
+# worktree-diff-hash.sh - worktree の今の状態から作った検証用の commit の tree OID を、
 # base tree と比較して一致するか JSON 1 行で出力する。
 #
 # 用途: dev-flow の staged-only handoff 検出（issue #215）。
-# 実 index・working tree を一切変更しない（GIT_INDEX_FILE 退避で保証）。
+# 作業ツリーは自分で読まず、PATH 上の `verify-snapshot commit` が作る commit の tree を使う（ほかの判定・テストと同じ
+# tree を見る。作り方と理由は verify-snapshot.sh）。実 index・working tree は変更しない。
 #
 # 使い方: worktree-diff-hash.sh <worktree-path> <base-ref>
 # 出力(stdout, JSON 1行): {"hash":"<tree OID>","empty":true|false,"epoch":<int>|null}
@@ -35,22 +36,11 @@ if [ \! -d "$wt" ]; then
 fi
 
 # ============================================================================
-# Compute tree OID via temporary index
+# Tree OID of the verify snapshot
 # ============================================================================
 
-# 一時 index ファイルを作成。EXIT trap で必ず削除する。
-tmp_index=$(mktemp "${TMPDIR:-/tmp}/wt-diff-hash-index.XXXXXX")
-trap 'rm -f "$tmp_index"' EXIT
-
-# 一時 index に HEAD の tree を展開する（実 index は触らない）
-GIT_INDEX_FILE="$tmp_index" git -C "$wt" read-tree HEAD
-
-# staged + unstaged + untracked（.gitignore 尊重）を一時 index に反映
-# blob の書き込みは object DB のみで working tree を変更しない
-GIT_INDEX_FILE="$tmp_index" git -C "$wt" add -A
-
-# 一時 index から tree OID を書き出す（object DB への書き込みは無害）
-tree=$(GIT_INDEX_FILE="$tmp_index" git -C "$wt" write-tree)
+snapshot=$(verify-snapshot commit "$wt")
+tree=$(jq -er '.tree | select(type == "string" and length > 0)' <<< "$snapshot")
 
 # base ref の tree OID を取得（^{tree} で確実に tree オブジェクトを参照）
 base_tree=$(git -C "$wt" rev-parse "${base}^{tree}")

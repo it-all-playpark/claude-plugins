@@ -166,6 +166,43 @@ STUB
 }
 
 # ---------------------------------------------------------------------------
+# (c3) 作業ツリーではなく、PATH 上の verify-snapshot が返した commit を読む (issue #1458)
+# ---------------------------------------------------------------------------
+@test "verify-snapshot を作業ツリーと違う tree の commit を返す stub に差し替える -> files / lines / risk / diffhash はその commit と base の差分で、作業ツリーにしかない変更は出ない" {
+    STUB_BIN="$(mktemp -d)"
+    snap="$(bash "$PLUGIN_ROOT/_lib/test-helpers/verify-snapshot-stub.sh" "$REPO" "$STUB_BIN" snap.js 'const x = eval(userInput);
+')"
+    snap_tree="${snap#* }"
+    # 作業ツリーにしかない変更 (stub の commit には無い)
+    printf 'const y = eval(other);\n' > "$REPO/wt-only.js"
+    printf 'changed\n' >> "$REPO/base.txt"
+
+    run bash -c "PATH='$STUB_BIN:$ORIG_PATH' bash '$SCRIPT' '$REPO' '$BASE_REF'"
+    rm -rf "$STUB_BIN"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e --arg tree "$snap_tree" '
+        .files == ["snap.js"]
+        and .lines == [{path: "snap.js", added: 1, deleted: 0}]
+        and .risk.ok == true
+        and (.risk.hits | map(.file) | unique) == ["snap.js"]
+        and (.risk.hits | map(select(.class == "exec-sink")) | length) == 1
+        and .diffhash.hash == $tree
+        and .diffhash.empty == false
+    '
+}
+
+@test "verify-snapshot が失敗 -> files / lines / diffhash は null、risk は ok:false (取得失敗を空 diff と読まない)" {
+    STUB_BIN="$(mktemp -d)"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/verify-snapshot"
+    chmod +x "$STUB_BIN/verify-snapshot"
+
+    run bash -c "PATH='$STUB_BIN:$ORIG_PATH' bash '$SCRIPT' '$REPO' '$BASE_REF'"
+    rm -rf "$STUB_BIN"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.files == null and .lines == null and .diffhash == null and .risk.ok == false and .risk.hits == []'
+}
+
+# ---------------------------------------------------------------------------
 # (d) base-ref 不正 -> risk.ok==false (fail-closed) かつ exit 0
 # ---------------------------------------------------------------------------
 @test "base-ref 不正 -> risk.ok==false (fail-closed) かつ exit 0" {
@@ -182,11 +219,11 @@ STUB
     GIT_STUB_BIN="$(mktemp -d)"
     cat > "$GIT_STUB_BIN/git" <<STUB
 #!/usr/bin/env bash
-# worktree-diff-hash.sh だけが呼ぶ "git ... read-tree ..." を狙い撃ちで失敗させる。
-# diff-risk-classify.sh / diff-triage.sh 本体の
-# git 呼び出しには read-tree が現れないため、他フィールドには波及しない。
+# worktree-diff-hash.sh だけが呼ぶ "git ... rev-parse <base>^{tree}" を狙い撃ちで失敗させる。
+# diff-risk-classify.sh / diff-triage.sh 本体と verify-snapshot の
+# git 呼び出しには ^{tree} が現れないため、他フィールドには波及しない。
 for arg in "\$@"; do
-    if [[ "\$arg" == "read-tree" ]]; then
+    if [[ "\$arg" == *'^{tree}' ]]; then
         exit 1
     fi
 done

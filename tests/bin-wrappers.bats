@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Invariant (#571): bin/ exec ラッパーは playpark-core (journal 1本) と
-# dev-flow (31本) に分割される。plugin install 環境では skills が
+# dev-flow (32本) に分割される。plugin install 環境では skills が
 # plugin root 配下に入るため、絶対パス runtime 依存を断つ。
 #
 # 分割後もラッパーは plugin 境界を跨がない: exec 行（dev-flow は 4 行目、他は 3 行目）の target は
@@ -60,6 +60,7 @@ security-review-codex-result
 security-review-isolated
 security-review-scope
 test-commands-prepare
+verify-snapshot
 workspace-prebuild
 worktree-diff-hash
 worktree-teardown
@@ -108,6 +109,7 @@ target_for() {
         pr-iterate-prerun) echo "_shared/scripts/pr-iterate-prerun.sh" ;;
         porcelain-verdict) echo "_shared/scripts/porcelain-verdict.sh" ;;
         test-commands-prepare) echo "_shared/scripts/test-commands-prepare.sh" ;;
+        verify-snapshot) echo "_shared/scripts/verify-snapshot.sh" ;;
         check-ci) echo "pr-iterate/scripts/check-ci.sh" ;;
         ci-wait) echo "pr-iterate/scripts/ci-wait.sh" ;;
         analyze-issue) echo "dev-flow/scripts/analyze-issue.sh" ;;
@@ -213,7 +215,7 @@ unreferenced_wrappers() {
     [ "$actual" = "$expected" ]
 }
 
-@test "plugins/dev-flow/bin の entry は対象31本と完全一致する" {
+@test "plugins/dev-flow/bin の entry は対象32本と完全一致する" {
     expected="$(devflow_expected_names)"
     actual="$(/bin/ls -1 "$REPO_ROOT/plugins/dev-flow/bin" | sort)"
     [ "$actual" = "$expected" ]

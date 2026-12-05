@@ -7,9 +7,12 @@
 # ALWAYS "critical" and cannot be lowered by any flag or input.
 #
 # Usage: diff-risk-classify.sh [--working-tree] <base-ref>
-#   --working-tree  Classify worktree changes (staged + untracked) instead of committed
-#                   diff. Uses merge-base($BASE, HEAD) as anchor so BASE-ahead commits
-#                   from other branches do not bleed into the result.
+#   --working-tree  Classify worktree changes (staged + unstaged + untracked) instead of
+#                   committed diff. The worktree is not read here: the diff is taken from
+#                   merge-base($BASE, HEAD) to the commit that `verify-snapshot commit` (on
+#                   PATH) builds from the worktree, so this gate sees the same tree as the
+#                   tests and the other gates (see verify-snapshot.sh). The merge-base anchor
+#                   keeps BASE-ahead commits from other branches out of the result.
 # Output: {"ok":true,"hits":[{file, class, severity:"critical", pattern?}]} on success
 #         (stdout). "pattern" is only present for class:"test-weakening" hits (issue
 #         #361/#362 spike). {"ok":false,"hits":[],"error": "...", "exit_code": N} on
@@ -125,28 +128,22 @@ if [[ "$MODE" == "working-tree" ]]; then
         die_json "no merge-base between $BASE and HEAD" 2
     fi
 
-    # tracked: MB vs working-tree (two-point diff). This captures both staged
-    # and unstaged modifications to already-tracked files (files present in the
-    # working tree are diffed against MB regardless of index state).
-    tracked_files="$(git -C "$GIT_ROOT" -c core.quotepath=false diff --name-only "$MB" 2>/dev/null)" || tracked_files=""
+    # The snapshot commit carries staged, unstaged and untracked changes. A failed snapshot is an
+    # error, never an empty diff (unknown input must not read as clean -- fail-closed).
+    set +e
+    SNAPSHOT="$(verify-snapshot commit "$GIT_ROOT" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)"
+    set -e
+    if [[ -z "$SNAPSHOT" ]]; then
+        die_json "verify-snapshot failed" 1
+    fi
 
-    # untracked: git status --porcelain --untracked-files=all lists ALL untracked
-    # files including those nested under untracked directories (without -uall,
-    # a new directory like "newskill/" would appear as a single "?? newskill/"
-    # entry, causing its contents to be silently skipped).
-    untracked_files="$(git -C "$GIT_ROOT" -c core.quotepath=false status --porcelain --untracked-files=all 2>/dev/null \
-        | grep '^??' | cut -c4-)" || untracked_files=""
-
-    # Build untracked set for per-file lookup (newline-separated paths).
-    UNTRACKED_SET="$untracked_files"
-
-    # Union of tracked + untracked, deduplicated.
-    files="$(printf '%s\n%s\n' "$tracked_files" "$untracked_files" | sort -u | grep -v '^$')" || files=""
+    # --no-renames: a moved file is listed under its new path with its whole content as added
+    # lines (rename pairing would hide the content of the new path from the content classes).
+    files="$(git -C "$GIT_ROOT" -c core.quotepath=false diff --no-renames --name-only "$MB" "$SNAPSHOT" 2>/dev/null)" || files=""
 else
     # Default mode: committed diff only (three-dot diff BASE...HEAD).
     # 1 byte of existing behavior unchanged.
     files="$(git -C "$GIT_ROOT" -c core.quotepath=false diff --name-only "${BASE}...HEAD" 2>/dev/null)" || files=""
-    UNTRACKED_SET=""
     MB=""
 fi
 
@@ -180,39 +177,7 @@ while IFS= read -r file; do
 
     # Get added lines for this file (^+ lines, excluding +++ header).
     if [[ "$MODE" == "working-tree" ]]; then
-        # Check if this file is untracked (in UNTRACKED_SET).
-        # Strategy: if the path is in UNTRACKED_SET, treat the whole file content
-        # as "added". Otherwise use two-point diff from merge-base.
-        _is_untracked=false
-        if [[ -n "$UNTRACKED_SET" ]] && grep -qxF -- "$file" <<<"$UNTRACKED_SET"; then
-            _is_untracked=true
-        fi
-
-        if [[ "$_is_untracked" == true ]]; then
-            # Untracked file: entire content is new, use cat as added lines.
-            # Prefix with "+" so downstream grep patterns (which expect ^+ lines)
-            # still work uniformly.
-            if [[ -f "$GIT_ROOT/$file" ]]; then
-                added="$(sed 's/^/+/' < "$GIT_ROOT/$file" 2>/dev/null || true)"
-            else
-                added=""
-            fi
-        else
-            # Tracked file: two-point diff from merge-base vs working tree.
-            added="$(git -C "$GIT_ROOT" -c core.quotepath=false diff "$MB" -- "$file" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
-            # If diff is empty but file is in worktree and untracked by git,
-            # fall back to cat (handles edge case where file was just created
-            # but not yet in the untracked list due to race conditions).
-            if [[ -z "$added" && -f "$GIT_ROOT/$file" ]]; then
-                set +e
-                git -C "$GIT_ROOT" ls-files --error-unmatch "$file" >/dev/null 2>&1
-                _ls_rc=$?
-                set -e
-                if [[ "$_ls_rc" -ne 0 ]]; then
-                    added="$(sed 's/^/+/' < "$GIT_ROOT/$file" 2>/dev/null || true)"
-                fi
-            fi
-        fi
+        added="$(git -C "$GIT_ROOT" -c core.quotepath=false diff --no-renames "$MB" "$SNAPSHOT" -- "$file" 2>/dev/null | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
     else
         # Default mode: three-dot diff (committed changes only).
         # Use git -C "$GIT_ROOT" so the pathspec is always root-relative and

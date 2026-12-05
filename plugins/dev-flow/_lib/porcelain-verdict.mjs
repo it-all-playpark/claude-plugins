@@ -1,10 +1,12 @@
-// porcelain-verdict.mjs — pr-iterate の fix-baseline・commit-ensure・worktree-dirty-check が使う
-// `git status --porcelain --untracked-files=all` の判定（純関数）。status の実行・基準線ファイルの読み書き・digest は
-// bin/porcelain-verdict（_shared/scripts/porcelain-verdict.mjs）が持ち、規則はこのファイルの 1 か所に置く。
+// porcelain-verdict.mjs — pr-iterate の fix-baseline・commit-ensure・worktree-dirty-check が使う porcelain 行
+// （`XY <path>`。git の status の porcelain 形式と同じ形）の組み立てと判定（純関数）。検証用の commit の取得・差分の実行・
+// 基準線ファイルの読み書き・digest は bin/porcelain-verdict（_shared/scripts/porcelain-verdict.mjs）が持ち、規則は
+// このファイルの 1 か所に置く。
 //
-// status は常に `--untracked-files=all` で取る。既定では未追跡ファイルがディレクトリ（`?? dir/`）にまとまり、
-// fix が同じディレクトリの追跡ファイルを消すと基準線の `?? dir/secret.env` が新規行 `?? dir/` に化け、
-// 回収の add がディレクトリごと（基準線の未追跡ファイルまで）stage する。
+// 行は作業ツリーからではなく、verify-snapshot が worktree の今の状態から作る検証用の commit と HEAD・index の差分から
+// 組み立てる（snapshotPorcelain）。作業ツリーを直接読むと、取り出せないパスの残骸など commit される tree に無いものを
+// fix の残りと数える。未追跡ファイルは 1 ファイル 1 行で出る（ディレクトリにまとまると、fix が同じディレクトリの追跡
+// ファイルを消したとき基準線の `?? dir/secret.env` が新規行 `?? dir/` に化け、回収の add がディレクトリごと stage する）。
 // 「出力が空か」では判定しない: 読めないファイル（.env.example 等）について git が出す
 // `<path>: Operation not permitted` や `warning:` の行だけで clean な worktree を dirty と読み、commit-ensure が
 // fix_failed で終端する。exit 非0 は判定不能として dirty 側に倒す（clean 側に倒すと未コミット変更を見逃して
@@ -16,11 +18,37 @@ export const PORCELAIN_BASELINE_DIR = '.devflow-tmp/porcelain-baseline'
 // porcelain 行: 先頭 2 文字が状態コードで 3 文字目が空白の行。それ以外（警告行）は数えない
 const PORCELAIN_LINE_RE = /^[ MTADRCU?!]{2} ./
 
-/** status の生の出力から、基準線ファイルを除いた porcelain 行を出力順に返す。 */
+/** porcelain 行の出力から、基準線ファイルを除いた行を出力順に返す。 */
 export function porcelainLines(output) {
   return String(output ?? '')
     .split('\n')
     .filter((l) => PORCELAIN_LINE_RE.test(l) && !l.slice(3).startsWith(`${PORCELAIN_BASELINE_DIR}/`))
+}
+
+// `--name-status --no-renames` の差分の出力を path → 状態文字にする（警告行など形の違う行は数えない）
+const nameStatus = (out) => new Map(String(out ?? '').split('\n').filter((l) => /^[A-Z]\t./.test(l)).map((l) => [l.slice(2), l[0]]))
+
+/**
+ * 検証用の commit を HEAD・index と比べた差分から porcelain 行（改行区切り）を組み立てる。
+ * staged: HEAD → index、unstaged: index → 検証用の commit の `--name-status --no-renames` の出力。
+ * X は staged、Y は unstaged の状態文字。index に無く検証用の commit にあるパスは未追跡（`?? <path>`）で、追跡行の後に並べる。
+ * rename は検出しない（削除と追加の 2 行になる）。パスは git が引用した形のまま載せる。
+ */
+export function snapshotPorcelain(staged, unstaged) {
+  const x = nameStatus(staged)
+  const y = nameStatus(unstaged)
+  const tracked = []
+  const untracked = []
+  for (const p of [...new Set([...x.keys(), ...y.keys()])].sort()) {
+    const a = x.get(p) ?? ' '
+    const b = y.get(p) ?? ' '
+    if (b !== 'A') tracked.push(`${a}${b} ${p}`)
+    else {
+      if (a !== ' ') tracked.push(`${a}  ${p}`)
+      untracked.push(`?? ${p}`)
+    }
+  }
+  return [...tracked, ...untracked].map((l) => `${l}\n`).join('')
 }
 
 // 基準線ファイルの 1 行目は fix の前の HEAD の sha。fix が追跡をやめたファイル（`git rm --cached` で worktree に残り
@@ -95,7 +123,7 @@ export function leftoverAddCommand(newLines) {
 }
 
 /**
- * status の生の出力・exit code・基準線から判定する。
+ * porcelain 行の出力（snapshotPorcelain）・exit code・基準線から判定する。
  * baseline: fix の前の porcelain 行（null = 基準線なし。全 porcelain 行を新規行として扱う）。
  * mismatch: workflow が保持した digest と基準線ファイルが一致しない（ファイルが無い・書き換えられた）。基準線を null と
  *   して扱い、dirty にする（fix の後に基準線を書き換えられた round は回収も clean 扱いもしない）。

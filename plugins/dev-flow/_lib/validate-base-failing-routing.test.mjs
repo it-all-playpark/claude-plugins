@@ -49,7 +49,6 @@ test('[validate-base-failing] (a) diff と無関係で base でも同じよう�
 
   const diffCall = calls.find((c) => c.label === 'validate-diff#1');
   assert.equal(diffCall.agentType, 'dev-flow:dev-runner-haiku-ro', 'diff 一覧は read-only proxy');
-  assert.ok(diffCall.prompt.includes('ls-files --others --exclude-standard'), 'untracked も diff に含める');
   const rerun = calls.find((c) => c.label === 'base-rerun#1');
   assert.equal(rerun.agentType, 'dev-flow:dev-runner-haiku');
   assert.ok(rerun.prompt.includes(JSON.stringify([ENV_FILE])), `base 再実行の対象に ${ENV_FILE} が渡るはず`);
