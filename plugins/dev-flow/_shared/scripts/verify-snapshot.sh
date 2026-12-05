@@ -21,7 +21,8 @@
 # clone: <commit> を取り出した clone を、repo と worktree の外の一時ディレクトリに呼び出しごとに作る。
 #   テストは clone の .git と作業ツリーを書き換えられるので、使い回すと前の検証で仕込んだ状態が後の gate の結果を
 #   左右する。消すのは呼び出し側（.worktreeinclude から写したファイルも clone と一緒に消える）。
-#   clone の HEAD は worktree の HEAD で、<commit> の tree は index と作業ツリーにある（未 commit の変更は staged に見える）。
+#   clone の HEAD は worktree の HEAD、index は worktree の index の写し（untracked の新規ファイルは intent-to-add、
+#   skip-worktree は外す）、作業ツリーは <commit> の tree。git diff の各形で worktree と同じ差分が見える。
 #   object は worktree の repo を alternates で参照する（--shared。写さないので速く、どの ref にも繋がらない
 #   <commit> も取り出せる）。
 #   <include-base> を渡すと、その commit の tree の .worktreeinclude（gitignore 書式）に合い、worktree にあって
@@ -87,17 +88,51 @@ copy_worktree_includes() {
     return $rc
 }
 
+# clone の index を worktree の index の写しにする（worktree の index は読むだけ）。<commit> にあって index に無いパス（untracked の
+# 新規ファイル）は intent-to-add で載せ（git ls-files に出る）、skip-worktree は外す（中身は <commit> から作業ツリーに取り出し済み）。
+# これで `git diff`・`git diff --cached`・`git diff HEAD` のどれで変更対象を選ぶテストにも、worktree と同じ差分が見える
+copy_worktree_index() {
+    local wt="$1" clone="$2" commit="$3" index entry f
+    index=$(cd "$wt" && git rev-parse --git-path index) || return 1
+    [[ "$index" == /* ]] || index="$wt/$index"
+    rm -f "$clone/.git/index"
+    if [[ -f "$index" ]]; then
+        cp "$index" "$clone/.git/index" || return 1
+        # split index（core.splitIndex）の共有部分
+        for f in "$(dirname "$index")"/sharedindex.*; do
+            [[ -f "$f" ]] && { cp "$f" "$clone/.git/" || return 1; }
+        done
+    fi
+    git -C "$clone" diff-index --cached --diff-filter=D --name-only -z "$commit" > "$clone/.git/devflow-new" || return 1
+    if [[ -s "$clone/.git/devflow-new" ]]; then
+        git -C "$clone" --literal-pathspecs add -N -f --pathspec-from-file="$clone/.git/devflow-new" --pathspec-file-nul >&2 || return 1
+    fi
+    : > "$clone/.git/devflow-skip"
+    git -C "$clone" ls-files -z -t > "$clone/.git/devflow-ls" || return 1
+    while IFS= read -r -d '' entry; do
+        [[ "$entry" == "S "* ]] && printf '%s\0' "${entry#S }" >> "$clone/.git/devflow-skip"
+    done < "$clone/.git/devflow-ls"
+    if [[ -s "$clone/.git/devflow-skip" ]]; then
+        git -C "$clone" update-index --no-skip-worktree -z --stdin < "$clone/.git/devflow-skip" || return 1
+    fi
+    rm -f "$clone/.git/devflow-new" "$clone/.git/devflow-skip" "$clone/.git/devflow-ls"
+    # stat 情報は worktree のもの。差分の無いファイルを変更ありに見せないよう取り直す（変更のあるファイルで非 0 になる）
+    git -C "$clone" update-index -q --refresh >/dev/null 2>&1 || true
+}
+
 cmd_clone() {
     # VERIFY_SNAPSHOT_CLONE_ROOT は bats が clone 先を書き込めない場所にするための上書き口（workflow は渡さない）
     local wt="$1" commit="$2" base="${3:-}" root="${VERIFY_SNAPSHOT_CLONE_ROOT:-${TMPDIR:-/tmp}}" clone
     wt=$(cd "$wt" 2>/dev/null && pwd) || fail "cd failed: $1"
     # macOS の TMPDIR は末尾が /（そのままだと // を含むパスになる）
     clone=$(mktemp -d "${root%/}/devflow-verify.XXXXXXXX") || fail "cannot create a clone directory under $root"
-    # HEAD は worktree の HEAD（<commit> の親）に戻し、<commit> の tree は index と作業ツリーにだけ置く。<commit> を HEAD に
-    # すると、`git diff HEAD` 等で変更対象を選ぶテストから未 commit の変更が見えず、何も走らせずに green になる
+    # HEAD は worktree の HEAD（<commit> の親）に戻し、<commit> の tree は作業ツリーに、index は worktree の index にする。
+    # <commit> を HEAD や index にすると、`git diff HEAD`・`git diff` 等で変更対象を選ぶテストから未 commit・未 stage の変更が
+    # 見えず、何も走らせずに green になる
     if ! git clone -q --shared --no-checkout "$wt" "$clone" >&2 \
         || ! git -C "$clone" checkout -q --detach "$commit" >&2 \
-        || ! git -C "$clone" reset -q --soft "$commit^" >&2; then
+        || ! git -C "$clone" reset -q --soft "$commit^" >&2 \
+        || ! copy_worktree_index "$wt" "$clone" "$commit"; then
         rm -rf "$clone"
         fail "cannot clone $commit from $wt"
     fi

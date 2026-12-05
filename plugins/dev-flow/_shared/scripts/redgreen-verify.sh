@@ -126,14 +126,23 @@ TRACKED_SAVED=false
 PAIR_JSON=""
 # 直近の run_tests で workspace-prebuild が失敗したときの理由(成功・対象なしは空)
 BUILD_FAILURE=""
+# ペアの red / green のテストの直前の照合で、ランナー・委譲先が base と違っていたときの理由(違わなければ空)
+RUNNER_FAILURE=""
 
 run_tests() {
-  local rc=0 pb_out w path argv
+  local rc=0 pb_out w path argv problem
   BUILD_FAILURE=""
   if ! pb_out="$(bash "$PREBUILD" "$PWD" 2>/dev/null)"; then
     BUILD_FAILURE="$(jq -r '.reason // empty' <<< "$pb_out" 2>/dev/null)"
     [ -n "$BUILD_FAILURE" ] || BUILD_FAILURE="workspace build failed"
     return 1
+  fi
+  # 起動するランナー・委譲先が base と同じかを、テストの直前(prebuild の後)にもう一度確かめる。prebuild と前の phase の
+  # テストは PR の tree のコードで、照合を済ませたランナーを書き換えられる
+  if [ "$RUN_MODE" = runners ]; then
+    problem="$(check_base_runners)" || { RUNNER_FAILURE="$problem"; return 1; }
+  else
+    problem="$(check_base_command)" || { RUNNER_FAILURE="$problem"; return 1; }
   fi
   if [ "$RUN_MODE" = runners ]; then
     printf '%s\n' "${TESTS[@]}" > "$TEST_FILES_LIST" || return 1
@@ -193,7 +202,7 @@ check_base_runners() {
   local path blob
   for path in "${BASE_RUNNERS[@]}"; do
     blob=""
-    [ -f "$path" ] && blob="$(git hash-object -- "$path" 2>/dev/null)"
+    [ -f "$path" ] && blob="$(git hash-object --no-filters -- "$path" 2>/dev/null)"
     if [ -z "$blob" ] || [ "$blob" != "$(git rev-parse -q --verify "$BASE:$path" 2>/dev/null)" ]; then
       echo "test runner script changed vs base: $path"; return 1
     fi
@@ -203,7 +212,7 @@ check_base_runners() {
     if ! git cat-file -e "$BASE:$path" 2>/dev/null; then
       echo "test runner script not in base: $path"; return 1
     fi
-    if [ "$(git hash-object -- "$path" 2>/dev/null)" != "$(git rev-parse -q --verify "$BASE:$path" 2>/dev/null)" ]; then
+    if [ "$(git hash-object --no-filters -- "$path" 2>/dev/null)" != "$(git rev-parse -q --verify "$BASE:$path" 2>/dev/null)" ]; then
       echo "test runner script changed vs base: $path"; return 1
     fi
   done
@@ -215,7 +224,7 @@ check_base_runners() {
 # 違えばその理由を stdout に出して 1 を返す(runners の check_base_runners と同じ扱い。コマンドが名指さないランナーの設定ファイルは対象外)
 same_as_base() {
   local path="$1" blob=""
-  [ -f "$path" ] && blob="$(git hash-object -- "$path" 2>/dev/null)"
+  [ -f "$path" ] && blob="$(git hash-object --no-filters -- "$path" 2>/dev/null)"
   [ -n "$blob" ] && [ "$blob" = "$(git rev-parse -q --verify "$BASE:$path" 2>/dev/null)" ]
 }
 
@@ -323,6 +332,7 @@ verify_pair() {
   UNTRACKED_SAVED=false; TRACKED_SAVED=false
   FILES_WORDS=(); PAIR_DIR="."; PAIR_TESTS=()
   PAIR_JSON=""
+  RUNNER_FAILURE=""
 
   IFS=',' read -r -a TESTS <<< "$test_csv"
   IFS=',' read -r -a IMPLS <<< "$impl_csv"
@@ -439,6 +449,12 @@ verify_pair() {
   if [ -n "$build_failure" ]; then
     PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"$build_failure\""; return 2
   fi
+  # テストの直前にランナー・委譲先が base と違っていた phase がある(そのランナーの出力を red→green の根拠にしない)
+  if [ -n "$RUNNER_FAILURE" ]; then
+    PAIR_JSON="$(jq -nc --arg r "$RUNNER_FAILURE" '{red: false, green: false, reason: $r}')"
+    PAIR_JSON="${PAIR_JSON#\{}"; PAIR_JSON="${PAIR_JSON%\}}"
+    return 2
+  fi
 
   # headdiff: test_files を $BASE(既定 HEAD)基準で三分類する(拡張子非依存の fallback 信号。判定には使わない)。
   local headdiff_json="" hd_new=0 hd_mod=0 hd_unch=0
@@ -525,11 +541,11 @@ cmd_run() {
   if [ -z "$clone" ] || ! cd "$clone" 2>/dev/null; then
     RUN_ERROR="verify clone unavailable (検証用の commit か clone を作れない)"
   else
+    # clone の依存(node_modules 等の ignore 済みのものは clone に無い)。Setup の deps と同じ advisory で、失敗しても判定は止めない。
+    # lifecycle script・.pnpmfile.cjs は走らせない(PR の tree が決めるコードに、変えていない既存テストやランナーを書き換えさせない)。
+    # 起動の形を決めるのと base との照合(run_tests がテストの直前に行う)は install の後
+    detect-and-install --path "$PWD" --lockfile-only --skip-custom --ignore-scripts >/dev/null 2>&1 < /dev/null || true
     load_test_command
-  fi
-  # clone の依存(node_modules 等の ignore 済みのものは clone に無い)。Setup の deps と同じ advisory で、失敗しても判定は止めない
-  if [ -n "$RUN_MODE" ]; then
-    detect-and-install --path "$PWD" --lockfile-only --skip-custom >/dev/null 2>&1 < /dev/null || true
   fi
 
   local args=() a

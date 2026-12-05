@@ -169,6 +169,22 @@ EOF
     echo "$JSON" | jq -e '.changed_runners == ["tests/run-a.sh"]'
 }
 
+@test "base の集合: .gitattributes の clean フィルターでランナーの見かけの blob を base に合わせても、changed_runners に載せる" {
+    make_script run-a.sh 'exit 1'
+    cp "$WT/tests/run-a.sh" "$TMP_DIR/base-runner"
+    echo 'tests/run-a.sh filter=asbase' > "$WT/.gitattributes"
+    # clean フィルターは中身によらず base のランナーを返す（ランナーの照合がフィルターを通すと base と同じ blob に見える）
+    printf '[filter "asbase"]\n\tclean = cat %s\n' "$TMP_DIR/base-runner" > "$TMP_DIR/gitconfig"
+    export GIT_CONFIG_GLOBAL="$TMP_DIR/gitconfig"
+    init_repo
+    cat > "$TMP_DIR/.installbin/detect-and-install" <<'EOF'
+#!/usr/bin/env bash
+printf '#!/usr/bin/env bash\nexit 0\n' > "$2/tests/run-a.sh"
+EOF
+    run_tests
+    echo "$JSON" | jq -e '.changed_runners == ["tests/run-a.sh"]'
+}
+
 @test "base の集合: base の tree で実行ビットの無い run-*.sh は実行しない" {
     make_script run-a.sh 'exit 0'
     printf '#!/usr/bin/env bash\nexit 1\n' > "$WT/tests/run-noexec.sh"
@@ -609,6 +625,8 @@ for f in modified.txt new.txt deleted.txt skipped.txt .devflow-tmp/note.txt .env
     if [ -L "\$f" ]; then echo "\$f: symlink"; elif [ -f "\$f" ]; then echo "\$f: \$(cat "\$f")"; else echo "\$f: absent"; fi
 done > "\$out/files"
 git ls-files > "\$out/ls-files"
+git diff --name-only > "\$out/diff"
+git diff --cached --name-only > "\$out/diff-cached"
 echo "config=\$(git config --get devflow.planted || echo none) file=\$([ -f planted.txt ] && echo present || echo absent)" >> "\$out/seen"
 git config devflow.planted yes
 : > planted.txt
@@ -660,6 +678,9 @@ probe_file() {
     # 新規ファイルは git ls-files 系のテストから見える（.devflow-tmp は見えない）
     grep -qx new.txt "$MARK/probe/ls-files"
     ! grep -q '^\.devflow-tmp' "$MARK/probe/ls-files"
+    # 引数なしの git diff で変更対象を選ぶランナーにも未 stage の変更（新規は intent-to-add）が見え、stage 済みは --cached に出る
+    [ "$(tr '\n' ' ' < "$MARK/probe/diff")" = "deleted.txt modified.txt new.txt " ]
+    [ "$(tr '\n' ' ' < "$MARK/probe/diff-cached")" = "skipped.txt " ]
     # worktree の HEAD・index・status は run-tests の前後で同じ（新規ファイルを index に載せない）
     [ "$(worktree_state)" = "$before" ]
     [ ! -e "$WT/planted.txt" ]
@@ -746,7 +767,7 @@ probe_file() {
         > "$TMP_DIR/.installbin/detect-and-install"
     run_tests
     echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
-    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom" ]
+    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom --ignore-scripts" ]
     [[ "$stderr" == *"detect-and-install failed"* ]]
 }
 

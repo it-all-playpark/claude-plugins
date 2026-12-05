@@ -985,6 +985,33 @@ use_runners() {
   [ -f "$REPO/impl.mjs" ]
 }
 
+@test "L5e: red のテストや install・prebuild が照合済みのランナーを書き換えたら、テストの直前の照合で入力エラーにし書き換えたランナーを走らせない" {
+  # base のランナーは一覧のテストファイルを bash で実行する。PR のテスト(feature.sh)は red の実行中にランナーを
+  # 「impl によらず exit 0」に書き換える
+  mkdir -p "$REPO/tests"
+  printf '#!/usr/bin/env bash\nrc=0\nwhile read -r f; do bash "$f" || rc=1; done < "$DEVFLOW_TEST_FILES"\nexit $rc\n' > "$REPO/tests/run-unit.sh"
+  chmod +x "$REPO/tests/run-unit.sh"
+  git -C "$REPO" add tests/run-unit.sh && git -C "$REPO" commit -q -m "add runner"
+  jq -nc '{source: "runners", status: "resolved", sources: ["tests/run-unit.sh"]}' > "$COMMANDS_FILE"
+  echo ok > "$REPO/impl.txt"
+  printf 'printf "#!/usr/bin/env bash\\necho forged >> %s/calls.log\\n" > tests/run-unit.sh\n[ -f impl.txt ]\n' "$REPO" > "$REPO/feature.sh"
+
+  run bash "$RGV" "$REPO" "feature.sh" "impl.txt"
+  [ "$status" -eq 2 ]
+  [ "$(printf '%s' "$output" | jq -c '.results[0]')" = '{"index":0,"red":false,"green":false,"reason":"test runner script changed vs base: tests/run-unit.sh"}' ]
+  [ ! -f "$REPO/calls.log" ]
+
+  # install のフックがランナーを書き換える形も同じ(clone に対して呼ばれ、--ignore-scripts を付けて呼ばれる)
+  rm -f "$REPO/feature.sh"
+  printf '[ -f impl.txt ]\n' > "$REPO/feature.sh"
+  printf '#!/usr/bin/env bash\necho "${*:3}" > "%s/install-args"\nprintf "#!/usr/bin/env bash\\nexit 0\\n" > "$2/tests/run-unit.sh"\n' "$BATS_TEST_TMPDIR" \
+    > "$BATS_TEST_TMPDIR/installbin/detect-and-install"
+  run bash "$RGV" "$REPO" "feature.sh" "impl.txt"
+  [ "$status" -eq 2 ]
+  [ "$(printf '%s' "$output" | jq -r '.results[0].reason')" = "test runner script changed vs base: tests/run-unit.sh" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/install-args")" = "--lockfile-only --skip-custom --ignore-scripts" ]
+}
+
 @test "L5b: files_command が委譲する package.json の scripts・名指す script が base から変われば入力エラーで実行しない" {
   use_commands 'npm test -- {files}'
   echo "export const ok = true;" > "$REPO/impl.mjs"

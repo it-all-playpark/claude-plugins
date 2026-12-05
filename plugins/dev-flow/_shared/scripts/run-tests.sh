@@ -75,9 +75,10 @@
 # 一覧に <WT> 内の通常ファイルでない行（.. を含む・<WT> の外・存在しない）が 1 件でもあれば結び付かない失敗とみなす。
 #
 # 手順:
-#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom`。Setup の deps と同じ advisory で、
-#      失敗してもテストは止めない）。untracked の新規ファイルは検証用の commit に入っているので、git grep / git ls-files 系の
-#      テストからも見える。
+#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom --ignore-scripts`。
+#      Setup の deps と同じ advisory で、失敗してもテストは止めない）。lifecycle script・.pnpmfile.cjs は走らせない — PR の tree が
+#      決めるコードが install 中に、変えていない既存テストやランナーを書き換えられないように。untracked の新規ファイルは検証用の
+#      commit に入っていて、clone の index に intent-to-add で載るので、git grep / git ls-files 系のテストからも見える。
 #   1. workspace-prebuild.sh <WT>（pnpm ワークスペースのビルド成果物をテストの直前に作り直す）。
 #      status "failed" のときはテストを 1 本も実行せず status "failed"（reason を summary の先頭に置く）。
 #      それ以外（built / skipped / JSON でない）はビルドを再試行せずテストへ進む。
@@ -452,7 +453,7 @@ fi
 
 # 0. clone の依存（node_modules 等の ignore 済みのものは clone に無い）。Setup の deps と同じ advisory で、失敗しても
 #    テストは止めない（入らなかった依存はテストの起動失敗・red として出る）
-if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
+if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom --ignore-scripts > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
     echo "[run-tests] warning: detect-and-install failed in the clone — tests run anyway (log: $LOG_DIR/install.log)" >&2
 fi
 
@@ -474,7 +475,7 @@ shopt -u nullglob
 changed_runners=""
 for path in "${wt_runners[@]+"${wt_runners[@]}"}"; do
     [[ -f "$path" ]] || continue
-    blob=$(git hash-object -- "$path" 2>/dev/null) || blob=""
+    blob=$(git hash-object --no-filters -- "$path" 2>/dev/null) || blob=""
     [[ -n "$blob" ]] && grep -Fxq -- "$blob $path" "$LOG_DIR/base-runners.txt" && continue
     changed_runners+="$path"$'\n'
 done

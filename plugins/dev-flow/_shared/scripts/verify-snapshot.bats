@@ -127,20 +127,34 @@ worktree_state() {
     done
 }
 
-@test "clone: HEAD は worktree の HEAD のままで、commit の tree を index と作業ツリーに置く（未 commit の変更が git diff HEAD に出る）" {
-    echo changed > "$WT/tracked.txt"
+@test "clone: HEAD・index は worktree と同じ、作業ツリーは commit の tree（git diff・--cached・HEAD の各形で worktree と同じ差分が出る）" {
+    echo two > "$WT/other.txt"
+    echo hidden > "$WT/hidden.txt"
+    git -C "$WT" add -A
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m more
+    echo staged > "$WT/tracked.txt"
+    git -C "$WT" add tracked.txt
+    echo unstaged > "$WT/other.txt"
     echo new > "$WT/new.txt"
+    echo hidden-staged > "$WT/hidden.txt"
+    git -C "$WT" add hidden.txt
+    git -C "$WT" update-index --skip-worktree hidden.txt
+    rm "$WT/hidden.txt"
     run --separate-stderr bash "$SCRIPT" commit "$WT"
     [ "$status" -eq 0 ]
     sha="${output%% *}"
-    tree="${output##* }"
+    before="$(worktree_state)"
     run --separate-stderr env VERIFY_SNAPSHOT_CLONE_ROOT="$TMP_DIR" bash "$SCRIPT" clone "$WT" "$sha"
     [ "$status" -eq 0 ]
     clone="$output"
+    [ "$(worktree_state)" = "$before" ]
     [ "$(git -C "$clone" rev-parse HEAD)" = "$(git -C "$WT" rev-parse HEAD)" ]
-    [ "$(git -C "$clone" write-tree)" = "$tree" ]
-    [ "$(cat "$clone/tracked.txt")" = changed ]
-    [ "$(git -C "$clone" diff --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')" = "new.txt tracked.txt " ]
+    [ "$(cat "$clone/other.txt")" = unstaged ]
+    [ "$(cat "$clone/hidden.txt")" = hidden-staged ]
+    [ "$(git -C "$clone" diff --cached --name-only | LC_ALL=C sort | tr '\n' ' ')" = "hidden.txt tracked.txt " ]
+    [ "$(git -C "$clone" diff --name-only | LC_ALL=C sort | tr '\n' ' ')" = "new.txt other.txt " ]
+    [ "$(git -C "$clone" diff --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')" = "hidden.txt new.txt other.txt tracked.txt " ]
+    [ "$(git -C "$clone" ls-files new.txt)" = new.txt ]
 }
 
 @test "remove: clone が作った名前のディレクトリ（書き込み不可の中身も）だけを消し、他のパスは消さない" {

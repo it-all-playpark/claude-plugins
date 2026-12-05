@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # detect-and-install.sh - Auto-detect and install project dependencies
-# Usage: detect-and-install.sh [--path <dir>] [--dry-run] [--skip-custom] [--lockfile-only]
+# Usage: detect-and-install.sh [--path <dir>] [--dry-run] [--skip-custom] [--lockfile-only] [--ignore-scripts]
+#
+# --ignore-scripts: install without running code the project's tree controls
+# during the install: package lifecycle scripts (npm / yarn / bun / pnpm
+# --ignore-scripts), pnpm's .pnpmfile.cjs (--ignore-pnpmfile) and composer
+# scripts (--no-scripts). A tree installed this way never populates the
+# cross-worktree shared cache (it may lack what those scripts would build,
+# and Setup restores from that cache). Used by run-tests / redgreen-verify on
+# their verify clone: a hook run by the install could rewrite unchanged tests
+# or the base-checked runner there before they run. Setup
+# (ensure-worktree-deps.sh) does not pass it.
 #
 # --lockfile-only: restrict detection to ecosystems that already have a
 # lockfile present (package-lock.json / pnpm-lock.yaml / yarn.lock /
@@ -78,6 +88,7 @@ TARGET_PATH=""
 DRY_RUN=false
 SKIP_CUSTOM=false
 LOCKFILE_ONLY=false
+IGNORE_SCRIPTS=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -85,6 +96,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=true; shift ;;
         --skip-custom) SKIP_CUSTOM=true; shift ;;
         --lockfile-only) LOCKFILE_ONLY=true; shift ;;
+        --ignore-scripts) IGNORE_SCRIPTS=true; shift ;;
         *) die_json "Unknown option: $1" 1 ;;
     esac
 done
@@ -436,6 +448,12 @@ install_node() {
         npm)    cmd="npm ci" ;;
         npm-no-lock) cmd="npm install" ;;
     esac
+    if [[ "$IGNORE_SCRIPTS" == true ]]; then
+        case "$pm" in
+            pnpm) cmd="$cmd --ignore-scripts --ignore-pnpmfile" ;;
+            *)    cmd="$cmd --ignore-scripts" ;;
+        esac
+    fi
 
     # Lockfile-hash skip cache (issue #375): if node_modules already exists
     # and the lockfile's hash matches the hash recorded from the last
@@ -516,7 +534,7 @@ install_node() {
         if [[ -n "$lockfile" && -n "$current_hash" ]]; then
             { mkdir -p "$TARGET_PATH/.devflow-tmp" && printf '%s\n' "${pm}:${current_hash}" > "$cache_file"; } 2>/dev/null || true
         fi
-        if [[ "$LOCKFILE_ONLY" == true && -n "$lockfile" && -n "$current_hash" && -n "$SHARED_CACHE_ROOT" && -d "$TARGET_PATH/node_modules" ]]; then
+        if [[ "$LOCKFILE_ONLY" == true && "$IGNORE_SCRIPTS" != true && -n "$lockfile" && -n "$current_hash" && -n "$SHARED_CACHE_ROOT" && -d "$TARGET_PATH/node_modules" ]]; then
             populate_shared_cache "$pm" "$current_hash" || true
         fi
         echo "{\"ecosystem\":\"node\",\"pm\":\"$pm\",\"status\":\"installed\",\"command\":\"$cmd\"}"
@@ -568,6 +586,7 @@ install_other() {
         cargo)    cmd="cargo fetch" ;;
         composer) cmd="composer install" ;;
     esac
+    [[ "$IGNORE_SCRIPTS" == true && "$pm" == composer ]] && cmd="$cmd --no-scripts"
 
     local bin
     bin=$(resolve_bin "$pm")

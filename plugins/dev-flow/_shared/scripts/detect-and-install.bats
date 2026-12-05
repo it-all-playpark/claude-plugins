@@ -609,6 +609,26 @@ make_pnpm_project() {
     [ -f "$WT_A/node_modules/vitest/package.json" ]
 }
 
+@test "(ab-2) --ignore-scripts は lifecycle script と .pnpmfile.cjs を止めて install し、共有キャッシュへ populate しない" {
+    WT_A="$TMP_DIR/wt-a"
+    make_pnpm_project "$WT_A"
+    make_stub_pnpm_gvs
+    export DEVFLOW_DEPS_CACHE_DIR="$TMP_DIR/shared-cache"
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --lockfile-only --skip-custom --ignore-scripts
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "pnpm" and .status == "installed")'
+    [ "$(cat "$STUB_LOG")" = "install --frozen-lockfile --config.enable-global-virtual-store=true --ignore-scripts --ignore-pnpmfile" ]
+    [ -z "$(ls -A "$TMP_DIR/shared-cache" 2>/dev/null)" ]
+
+    rm -f "$WT_A/pnpm-lock.yaml"
+    echo '{}' > "$WT_A/package-lock.json"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_DIR/npm"
+    chmod +x "$STUB_DIR/npm"
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --dry-run --lockfile-only --ignore-scripts
+    printf '%s\n' "$output" | jq -e '.results | any(.pm == "npm" and .command == "npm ci --ignore-scripts")'
+}
+
 @test "(ac) 共有キャッシュから深さの違う worktree へ復元して symlink が解決しなければ、復元せず install する (issue #1118)" {
     WT_A="$TMP_DIR/wt-a"
     WT_SAME="$TMP_DIR/wt-same"
