@@ -157,6 +157,18 @@ run_tests_raw() {
     echo "$JSON" | jq -e '.status == "failed" and .changed_runners == ["tests/run-a.sh"]'
 }
 
+@test "base の集合: 依存 install が clone のランナーを書き換えたら（PR に差分が無くても）changed_runners に載せる" {
+    make_script run-a.sh 'exit 1'
+    init_repo
+    # PR の lifecycle script・pnpmfile が install 中にランナーを書き換える形
+    cat > "$TMP_DIR/.installbin/detect-and-install" <<'EOF'
+#!/usr/bin/env bash
+printf '#!/usr/bin/env bash\nexit 0\n' > "$2/tests/run-a.sh"
+EOF
+    run_tests
+    echo "$JSON" | jq -e '.changed_runners == ["tests/run-a.sh"]'
+}
+
 @test "base の集合: base の tree で実行ビットの無い run-*.sh は実行しない" {
     make_script run-a.sh 'exit 0'
     printf '#!/usr/bin/env bash\nexit 1\n' > "$WT/tests/run-noexec.sh"
@@ -835,6 +847,16 @@ probe_file() {
     run bash "$SCRIPT" stop "$WT"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == true and .was_running == false'
+}
+
+@test "wait / stop: worktree の state dir に置かれた clone の記録は読まない（指す先の devflow-verify.* を消さない）" {
+    mkdir -p "$TMP_DIR/devflow-verify.victim" "$WT/.devflow-tmp/run-tests"
+    : > "$TMP_DIR/devflow-verify.victim/keep"
+    printf '%s\n' "$TMP_DIR/devflow-verify.victim" > "$WT/.devflow-tmp/run-tests/verify-clone"
+    run bash "$SCRIPT" wait "$WT" --wait-sec 0
+    echo "$output" | jq -e '.status == "error"'
+    run bash "$SCRIPT" stop "$WT"
+    [ -f "$TMP_DIR/devflow-verify.victim/keep" ]
 }
 
 @test "切り離したテストの上限を超えると止めて tests error" {

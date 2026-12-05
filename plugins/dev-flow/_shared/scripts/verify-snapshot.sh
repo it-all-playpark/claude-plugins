@@ -21,6 +21,7 @@
 # clone: <commit> を取り出した clone を、repo と worktree の外の一時ディレクトリに呼び出しごとに作る。
 #   テストは clone の .git と作業ツリーを書き換えられるので、使い回すと前の検証で仕込んだ状態が後の gate の結果を
 #   左右する。消すのは呼び出し側（.worktreeinclude から写したファイルも clone と一緒に消える）。
+#   clone の HEAD は worktree の HEAD で、<commit> の tree は index と作業ツリーにある（未 commit の変更は staged に見える）。
 #   object は worktree の repo を alternates で参照する（--shared。写さないので速く、どの ref にも繋がらない
 #   <commit> も取り出せる）。
 #   <include-base> を渡すと、その commit の tree の .worktreeinclude（gitignore 書式）に合い、worktree にあって
@@ -92,8 +93,11 @@ cmd_clone() {
     wt=$(cd "$wt" 2>/dev/null && pwd) || fail "cd failed: $1"
     # macOS の TMPDIR は末尾が /（そのままだと // を含むパスになる）
     clone=$(mktemp -d "${root%/}/devflow-verify.XXXXXXXX") || fail "cannot create a clone directory under $root"
+    # HEAD は worktree の HEAD（<commit> の親）に戻し、<commit> の tree は index と作業ツリーにだけ置く。<commit> を HEAD に
+    # すると、`git diff HEAD` 等で変更対象を選ぶテストから未 commit の変更が見えず、何も走らせずに green になる
     if ! git clone -q --shared --no-checkout "$wt" "$clone" >&2 \
-        || ! git -C "$clone" checkout -q --detach "$commit" >&2; then
+        || ! git -C "$clone" checkout -q --detach "$commit" >&2 \
+        || ! git -C "$clone" reset -q --soft "$commit^" >&2; then
         rm -rf "$clone"
         fail "cannot clone $commit from $wt"
     fi

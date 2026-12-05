@@ -139,17 +139,27 @@ BG_JOB_SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 VERIFY_SNAPSHOT="$SCRIPT_DIR/verify-snapshot.sh"
 VERIFY_CLONE=""
 VERIFY_COMMIT=""
+# clone の場所の記録（supervisor が trap を走らせずに消えたときに stop / wait が消せるよう残す）。state dir は <WT> の中で
+# PR が前もってファイルを置けるので、記録は <WT> の外に <WT> の実パスから決めた名前で置き、supervisor だけが書く
+VERIFY_RECORD=""
+
+verify_clone_record() {
+    local phys key
+    phys=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+    key=$(printf '%s' "$phys" | git hash-object --stdin) || return 1
+    printf '%s/devflow-run-tests-clone.%s\n' "${TMPDIR:-/tmp}" "$key" | sed 's|//*|/|g'
+}
 
 bg_job_hook_prepare() {
     local wt base snap merge_base clone
     wt="$(bg_job_read_field "$BG_JOB_SPEC" .cwd)"
     base="$(bg_job_read_field "$BG_JOB_SPEC" .base)"
+    VERIFY_RECORD=$(verify_clone_record "$wt") || return 0
     snap=$(bash "$VERIFY_SNAPSHOT" commit "$wt" 2>>"$BG_JOB_CMD_LOG") || return 0
     # .worktreeinclude は base の tree から読む（解決できなければ写さない。その run は merge-base の error で終わる）
     merge_base=$(git -C "$wt" merge-base "$base" HEAD 2>/dev/null) || merge_base=""
     clone=$(bash "$VERIFY_SNAPSHOT" clone "$wt" "${snap%% *}" ${merge_base:+"$merge_base"} 2>>"$BG_JOB_CMD_LOG") || return 0
-    # supervisor が trap を走らせずに消えたときに stop / wait が消せるよう、場所を state dir に残す
-    printf '%s\n' "$clone" > "$BG_JOB_STATE_DIR/verify-clone"
+    printf '%s\n' "$clone" > "$VERIFY_RECORD"
     VERIFY_CLONE="$clone"
     VERIFY_COMMIT="${snap%% *}"
 }
@@ -159,8 +169,8 @@ bg_job_hook_command_env() {
 }
 
 remove_verify_clone() {
-    local f="$BG_JOB_STATE_DIR/verify-clone"
-    [[ -f "$f" ]] || return 0
+    local f="$VERIFY_RECORD"
+    [[ -n "$f" && -f "$f" ]] || return 0
     bash "$VERIFY_SNAPSHOT" remove "$(cat "$f")"
     rm -f "$f"
 }
@@ -220,6 +230,7 @@ parse_run_args() {
 job_paths() {
     bg_job_paths "$WT/.devflow-tmp/run-tests"
     TESTS_RESULT="$BG_JOB_STATE_DIR/tests-result.json"
+    VERIFY_RECORD=$(verify_clone_record "$WT") || VERIFY_RECORD=""
 }
 
 # bg-job の応答を run-tests の JSON に写す。終わっていれば `run` が残した結果をそのまま返し、結果が無ければ tests "error"
@@ -425,22 +436,6 @@ while IFS= read -r -d '' entry; do
     [[ "${meta%% *}" == 100755 ]] && BASE_RUNNERS+=("$path")
 done < "$LOG_DIR/base-tree.raw"
 
-# 中身が base と違う・base に無い clone の tests/run-*.sh（git hash-object は書き込まない。失敗は違うものとして数える）
-shopt -s nullglob
-wt_runners=(tests/run-*.sh)
-shopt -u nullglob
-changed_runners=""
-for path in "${wt_runners[@]+"${wt_runners[@]}"}"; do
-    [[ -f "$path" ]] || continue
-    blob=$(git hash-object -- "$path" 2>/dev/null) || blob=""
-    [[ -n "$blob" ]] && grep -Fxq -- "$blob $path" "$LOG_DIR/base-runners.txt" && continue
-    changed_runners+="$path"$'\n'
-done
-if [[ -n "$changed_runners" ]]; then
-    CHANGED_RUNNERS_JSON=$(printf '%s' "$changed_runners" | jq -R . | jq -sc .)
-    echo "[run-tests] tests/run-*.sh differing from or absent in the base tree: $(printf '%s' "$changed_runners" | tr '\n' ' ')" >&2
-fi
-
 # 変更ファイルの一覧（--files でない run だけ）。merge-base から検証用の commit への差分で、新規ファイルも commit に入っている。
 # rename は旧パス・新パスの両方を載せる（--no-renames）。-z で取り、パスを quote させない
 CHANGED_FILES=""
@@ -468,6 +463,24 @@ if [[ "$(jq -r '.status? // empty' <<< "$PREBUILD_OUT" 2>/dev/null)" == "failed"
     echo "[run-tests] workspace-prebuild failed — tests not run (log: $LOG_DIR/prebuild.log)" >&2
     emit failed failed false "$reason"$'\n'"$(tail -n "$LINES_MAX" "$LOG_DIR/prebuild.log")" '[]' '[]'
     exit 0
+fi
+
+# 中身が base と違う・base に無い clone の tests/run-*.sh（git hash-object は書き込まない。失敗は違うものとして数える）。
+# 依存 install と workspace-prebuild の後に見る — どちらも PR の tree のコード（lifecycle script・pnpmfile・build）を走らせ、
+# ランナーを書き換えられる。テストの直前の中身と比べ、書き換えも changed_runners に出す
+shopt -s nullglob
+wt_runners=(tests/run-*.sh)
+shopt -u nullglob
+changed_runners=""
+for path in "${wt_runners[@]+"${wt_runners[@]}"}"; do
+    [[ -f "$path" ]] || continue
+    blob=$(git hash-object -- "$path" 2>/dev/null) || blob=""
+    [[ -n "$blob" ]] && grep -Fxq -- "$blob $path" "$LOG_DIR/base-runners.txt" && continue
+    changed_runners+="$path"$'\n'
+done
+if [[ -n "$changed_runners" ]]; then
+    CHANGED_RUNNERS_JSON=$(printf '%s' "$changed_runners" | jq -R . | jq -sc .)
+    echo "[run-tests] tests/run-*.sh differing from or absent in the base tree: $(printf '%s' "$changed_runners" | tr '\n' ' ')" >&2
 fi
 
 # 2. 実行対象: 解決したテストコマンド、無ければ base の tree の tests/run-*.sh（clone に無い・実行ビットが無いものも実行して

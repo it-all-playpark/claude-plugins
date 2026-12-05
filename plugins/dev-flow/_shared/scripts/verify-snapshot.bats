@@ -127,6 +127,22 @@ worktree_state() {
     done
 }
 
+@test "clone: HEAD は worktree の HEAD のままで、commit の tree を index と作業ツリーに置く（未 commit の変更が git diff HEAD に出る）" {
+    echo changed > "$WT/tracked.txt"
+    echo new > "$WT/new.txt"
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 0 ]
+    sha="${output%% *}"
+    tree="${output##* }"
+    run --separate-stderr env VERIFY_SNAPSHOT_CLONE_ROOT="$TMP_DIR" bash "$SCRIPT" clone "$WT" "$sha"
+    [ "$status" -eq 0 ]
+    clone="$output"
+    [ "$(git -C "$clone" rev-parse HEAD)" = "$(git -C "$WT" rev-parse HEAD)" ]
+    [ "$(git -C "$clone" write-tree)" = "$tree" ]
+    [ "$(cat "$clone/tracked.txt")" = changed ]
+    [ "$(git -C "$clone" diff --name-only HEAD | LC_ALL=C sort | tr '\n' ' ')" = "new.txt tracked.txt " ]
+}
+
 @test "remove: clone が作った名前のディレクトリ（書き込み不可の中身も）だけを消し、他のパスは消さない" {
     mkdir -p "$TMP_DIR/devflow-verify.abcd1234/cache" "$TMP_DIR/other"
     : > "$TMP_DIR/devflow-verify.abcd1234/cache/x"
