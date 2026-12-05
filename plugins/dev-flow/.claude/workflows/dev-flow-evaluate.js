@@ -1979,7 +1979,7 @@ function isPreCommitHookLogPath(p) {
 }
 
 function preCommitHookFixNote(failure) {
-  return `pre-commit hook が exit ${failure.exit ?? '?'} で失敗した（PR phase の commit と同じ stage 内容 = \`git add -A\` のあと .devflow-tmp を外したもの、に対して実行）。`
+  return `pre-commit hook が exit ${failure.exit ?? '?'} で失敗した（PR phase の commit と同じ stage 内容 = \`devflow-stage\` が stage するもの、に対して実行）。`
     + `hook は stage したファイル全体を検査する — 指摘が今回変更していない既存行にあっても、そのファイルを変更に含める限り直せ。`
     + `hook のスクリプト・hook が読む設定を緩めて通すこと、hook を飛ばす・無効化することは禁止（テスト弱体化と同じ扱い）。\n`
     + (failure.log

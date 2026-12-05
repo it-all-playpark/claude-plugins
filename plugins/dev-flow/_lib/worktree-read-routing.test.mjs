@@ -2,7 +2,8 @@
 // 作業ツリーを読むのは `verify-snapshot` だけにする（issue #1458）。変更の判定（diff-hash・Diff triage・danger・security scope・
 // dirty 判定・Validate の差分一覧・evaluator）は verify-snapshot が worktree の今の状態から作る検証用の commit を読む。
 // worktree は HEAD と同じ tree にならないことがあり（取り出せないパスの残骸）、作業ツリーを直接読む判定は commit される
-// tree と違うものを見る。
+// tree と違うものを見る。作業ツリー全体の stage は `devflow-stage` だけが行い（issue #1459）、検証用の commit・pre-commit hook に
+// 渡す stage 内容・PR phase の commit・prerun の dirty 判定は同じ規則の tree を見る。
 //
 // plugins/dev-flow/ のテスト以外のファイルを走査し、作業ツリーを直接読む git の形（文字列と argv 配列）が verify-snapshot と
 // 下の許可リストの外にあれば落とす。新しく作業ツリーを読む箇所を足すときは、検証用の commit から読めないかを先に確かめ、
@@ -118,39 +119,28 @@ function violations(files, allowlist) {
 
 // ---- 許可リスト（作業ツリーを直接読んでよい箇所と、検証用の commit から読まない理由） ----
 
-const STAGE = 'PR に入れる変更を実 index に stage する（判定ではない。検証用の commit はこの stage と同じ規則で作る）';
-const STAGE_TEXT = 'stage のコマンド（PR_STAGE_COMMANDS・回収コマンド）を prompt・文書に書く（判定ではない）';
+const STAGE = '作業ツリー全体を index に stage する唯一の場所（判定ではない）。PR phase の commit・回収コマンド・pr-fixer は実 index に、verify-snapshot と pre-commit-hook は GIT_INDEX_FILE の写しにこれを掛けるので、検証用の commit と commit される tree が同じ規則になる';
 const CLONE = '検証用の commit を取り出した clone の中で走る（clone の作業ツリーは検証用の commit の tree）';
 const VISUAL = '基準画像の PNG の判定。撮影コマンドが書いた PNG を、stage する前に作業ツリーから列挙する';
-const PRERUN = 'prerun の dirty 判定。run の開始前に、利用者の未コミットの変更を上書きしないかを作業ツリーで確かめる';
-const CHECKOUT = 'worktree_switch。ブランチの付け替えで作業中の変更・削除を失わないかを作業ツリーで確かめる';
+const CHECKOUT = 'worktree_switch と partial_checkout_error。付け替えで取り出し直すパス（index と食い違うパス）と、取り出していないパス（未ステージの削除）を作業ツリーで確かめる。検証用の commit は skip-worktree と未ステージの削除を区別しない';
 const DELTA = 'fix delta の `git diff ${range}`。range は `<A>..<B>`（commit 済みの 2 つの rev）で、作業ツリーを読まない';
 const SUMMARY = '終端サマリーに載せる手動確認のコマンド文。2 つの tree（Evaluate 時点と PR 時点の diff-hash）を文字列の連結で渡す';
 const MENTION = '引数の無い `git diff` は文中の言及（実行するコマンドは 2 つの rev を渡す形で書いてある）';
 const inline = (reason, lib) => `${reason}（${lib} の inline）`;
 
 const ALLOWLIST = {
-  '_shared/scripts/pre-commit-hook.sh': { forms: ['add-all'], reason: 'pre-commit hook に渡す stage 内容を PR phase と同じ規則で一時 index に作る。hook は作業ツリーを書き換えうるので、検証用の commit ではなく hook が走る worktree の stage が要る' },
+  '_shared/scripts/devflow-stage.sh': { forms: ['add-all'], reason: STAGE },
   '_shared/scripts/run-tests.sh': { forms: ['diff-worktree'], reason: CLONE },
   '_shared/scripts/redgreen-verify.sh': { forms: ['diff-worktree', 'ls-files'], reason: CLONE },
   '_shared/scripts/cross-repo-artifacts.sh': { forms: ['status-porcelain'], reason: '別 repo の成果物の dirty 検証。その repo には検証用の commit を作らない（refs・object を書かない）' },
-  '_shared/scripts/pr-iterate-prerun.sh': { forms: ['status-porcelain'], reason: PRERUN },
-  'dev-flow/scripts/prerun.sh': { forms: ['status-porcelain'], reason: PRERUN },
-  '_shared/scripts/worktree-checkout.sh': { forms: ['add-all', 'ls-files'], reason: CHECKOUT },
+  '_shared/scripts/worktree-checkout.sh': { forms: ['ls-files'], reason: CHECKOUT },
   '_lib/visual-snapshots.mjs': { forms: ['ls-files'], reason: VISUAL },
-  '_lib/pr-artifacts.mjs': { forms: ['add-all'], reason: STAGE },
-  '_lib/pre-commit-hook.mjs': { forms: ['add-all'], reason: STAGE_TEXT },
-  '_lib/cross-repo-gate.mjs': { forms: ['add-all'], reason: STAGE_TEXT },
   '_lib/review-delta.mjs': { forms: ['diff-worktree'], reason: DELTA },
   '_lib/devflow-summary-format.mjs': { forms: ['diff-worktree'], reason: SUMMARY },
-  '.claude/workflows/dev-flow.js': { forms: ['add-all'], reason: inline(STAGE, '_lib/pr-artifacts.mjs・_lib/pre-commit-hook.mjs・_lib/cross-repo-gate.mjs') },
-  '.claude/workflows/dev-flow-evaluate.js': { forms: ['add-all'], reason: inline(STAGE_TEXT, '_lib/pre-commit-hook.mjs') },
   '.claude/workflows/dev-flow-finalize.js': { forms: ['diff-worktree'], reason: inline(SUMMARY, '_lib/devflow-summary-format.mjs') },
   '.claude/workflows/pr-iterate.js': { forms: ['diff-worktree', 'ls-files'], reason: inline(`${DELTA} / ${VISUAL}`, '_lib/review-delta.mjs・_lib/visual-snapshots.mjs') },
   'agents/pr-reviewer.md': { forms: ['diff-worktree'], reason: MENTION },
   'pr-iterate/SKILL.md': { forms: ['diff-worktree'], reason: MENTION },
-  'agents/dev-runner-haiku.md': { forms: ['add-all'], reason: STAGE_TEXT },
-  'dev-flow/SKILL.md': { forms: ['add-all'], reason: STAGE_TEXT },
 };
 
 function listFiles(dir, out = new Map()) {

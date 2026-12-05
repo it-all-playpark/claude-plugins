@@ -2,7 +2,8 @@
 bats_require_minimum_version 1.5.0
 
 # Tests for _shared/scripts/worktree-checkout.sh の worktree_switch（Claude Code が作った直後の worktree を作業ブランチへ
-# 付け替える。git switch が失敗したら部分 checkout）と hooks_not_running_json（worktree で動かない追跡 hook の列挙）。
+# 付け替える。git switch が失敗したら部分 checkout。消せない残骸は一覧に書き、HEAD を動かした後の失敗は巻き戻す）と
+# hooks_not_running_json（worktree で動かない追跡 hook の列挙）。
 # prerun を通した部分 checkout は dev-flow/scripts/prerun.bats の (9e-f) が見る。
 # fixture は husky の形: 追跡するのは .husky/<event> で、core.hooksPath の先の生成物 .husky/_ はメイン checkout にだけある。
 
@@ -40,6 +41,28 @@ deny_husky_checkout() {
     git -C "$ROOT" config filter.deny.smudge false
     git -C "$ROOT" config filter.deny.clean cat
     git -C "$ROOT" config filter.deny.required true
+}
+
+# 消せない残骸の一覧（worktree 専用の git dir の下・NUL 区切り）を 1 行 1 パスで出す。無ければ空
+leftover_paths() {
+    local f
+    f="$(worktree_leftover_list "$WT")"
+    [[ -f "$f" ]] || return 0
+    tr '\0' '\n' <"$f"
+}
+
+# 付け替え前の commit（INIT）にだけ .husky/<名前>... を持たせる（main では消す）
+track_old_husky_files() {
+    local name
+    mkdir -p "$ROOT/.husky"
+    for name in "$@"; do
+        echo "old" >"$ROOT/.husky/$name"
+    done
+    git -C "$ROOT" add .husky
+    git -C "$ROOT" commit -q -m "old husky files"
+    INIT="$(git -C "$ROOT" rev-parse HEAD)"
+    git -C "$ROOT" rm -q -r .husky
+    git -C "$ROOT" commit -q -m "drop old husky files"
 }
 
 # ---- worktree_switch ----
@@ -142,6 +165,93 @@ deny_husky_checkout() {
     [ "$(cat "$WT/README.md")" = "$(cat "$ROOT/README.md")" ]
     [ -z "$status_out" ]
     [ -z "$add_out" ]
+}
+
+# sandbox は書き換えを拒否するパス（.husky 等）の unlink も拒否する。親ディレクトリを書けなくして同じ状態にする
+@test "worktree_switch: 付け替え前の commit にだけあるファイルを消せない -> 付け替えを終えて 0 を返し、そのファイルのパスを一覧に書き、共有の info/exclude を変えない" {
+    track_old_husky_files old
+    enter_fresh_worktree
+    printf '# shared\n/scratch/\n' >"$ROOT/.git/info/exclude"
+    cp "$ROOT/.git/info/exclude" "$BATS_TEST_TMPDIR/exclude.before"
+    chmod a-w "$WT/.husky"
+
+    rc=0
+    worktree_switch "$WT" feature/issue-1 main || rc=$?
+    chmod u+w "$WT/.husky"
+
+    [ "$rc" -eq 0 ] || { echo "WT_SWITCH_ERR: $WT_SWITCH_ERR" >&2; return 1; }
+    [ "${#WT_SKIP_WORKTREE[@]}" -eq 0 ]
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "feature/issue-1" ]
+    [ "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$ROOT" rev-parse main)" ]
+    [ -f "$WT/.husky/old" ]
+    # ディレクトリ（.husky）ではなくファイルのパスを、worktree 専用の git dir の下に書く
+    [ "$(leftover_paths)" = ".husky/old" ]
+    [ "$(worktree_leftover_list "$WT")" = "$(git -C "$WT" rev-parse --path-format=absolute --git-dir)/devflow-leftover-paths" ]
+    [ "$(git -C "$WT" rev-parse --path-format=absolute --git-dir)" != "$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)" ]
+    cmp "$ROOT/.git/info/exclude" "$BATS_TEST_TMPDIR/exclude.before"
+    [ -z "$(partial_checkout_error "$WT")" ]
+}
+
+@test "worktree_switch: 取り出せないパスは skip-worktree が付いて一覧に載らず、一覧のパスは後の付け替えで消せた・無くなったときに一覧から消える" {
+    track_old_husky_files old gone
+    track_husky_hooks
+    enter_fresh_worktree
+    deny_husky_checkout
+    chmod a-w "$WT/.husky"
+
+    rc=0
+    worktree_switch "$WT" feature/issue-1 main || rc=$?
+    chmod u+w "$WT/.husky"
+
+    [ "$rc" -eq 0 ] || { echo "WT_SWITCH_ERR: $WT_SWITCH_ERR" >&2; return 1; }
+    [ "$(printf '%s\n' "${WT_SKIP_WORKTREE[@]}" | sort | paste -sd ',' -)" = ".husky/commit-msg,.husky/helper.sh,.husky/pre-commit,.husky/pre-push" ]
+    [ "$(git -C "$WT" ls-files -v | grep -c '^S')" -eq 4 ]
+    [ "$(leftover_paths | paste -sd ',' -)" = ".husky/gone,.husky/old" ]
+
+    # .husky/gone は付け替えの外で無くなり、.husky/old は次の付け替えで消せる
+    rm "$WT/.husky/gone"
+    worktree_switch "$WT" feature/issue-2 main
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "feature/issue-2" ]
+    [ ! -e "$WT/.husky/old" ]
+    [ -z "$(leftover_paths)" ]
+    [ "$(git -C "$WT" ls-files -v | grep -c '^S')" -eq 4 ]
+    [ -z "$(git -C "$WT" status --porcelain)" ]
+}
+
+@test "worktree_switch: HEAD を動かした後の失敗（skip-worktree を付けられない）-> 同じ揃える手順で HEAD・index・作業ツリーを付け替え前の commit に戻して 1 を返す" {
+    git -C "$ROOT" mv README.md OLD.md
+    echo "new" >"$ROOT/NEW.md"
+    git -C "$ROOT" add NEW.md
+    git -C "$ROOT" commit -q -m "rename"
+    track_husky_hooks
+    deny_husky_checkout
+    enter_fresh_worktree
+    deleted_before="$(git -C "$WT" ls-files --deleted)"
+    status_before="$(git -C "$WT" status --porcelain)"
+    index_before="$(git -C "$WT" ls-files --stage)"
+
+    # skip-worktree の付与だけを失敗させる
+    git() {
+        case " $* " in
+            *" --skip-worktree "*) echo "fatal: Unable to write new index file" >&2; return 1 ;;
+        esac
+        command git "$@"
+    }
+    rc=0
+    worktree_switch "$WT" feature/issue-1 main || rc=$?
+    unset -f git
+
+    [ "$rc" -eq 1 ]
+    [[ "$WT_SWITCH_ERR" == *"skip-worktree を付けられなかった"* ]]
+    [ "${#WT_SKIP_WORKTREE[@]}" -eq 0 ]
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "worktree-df-1" ]
+    [ "$(git -C "$WT" rev-parse HEAD)" = "$INIT" ]
+    [ "$(git -C "$WT" ls-files --stage)" = "$index_before" ]
+    [ "$(git -C "$WT" ls-files --deleted)" = "$deleted_before" ]
+    [ "$(git -C "$WT" status --porcelain)" = "$status_before" ]
+    [ "$(cat "$WT/README.md")" = "# seed" ]
+    [ ! -e "$WT/OLD.md" ] && [ ! -e "$WT/NEW.md" ]
+    [ -z "$(leftover_paths)" ]
 }
 
 @test "worktree_switch: branch が別の worktree で checkout 済み -> 部分 checkout にせず git switch のエラーを返し、HEAD を動かさない" {

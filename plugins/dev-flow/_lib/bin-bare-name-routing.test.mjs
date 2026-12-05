@@ -60,6 +60,7 @@ const BARE = [
   'porcelain-verdict',
   'test-commands-prepare',
   'verify-snapshot',
+  'devflow-stage',
 ];
 
 function listFiles(dir, ext) {

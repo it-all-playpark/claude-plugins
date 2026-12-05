@@ -18,8 +18,9 @@
 # （対象 repo が ignore していなければ）→ .devflow-tmp の git clean -fdx → analyze
 # （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + Jev 有界判定。prerun-analyze.sh。detect-stack と並列）‖
 # detect-stack。各段は独立に ok/error を報告し、後続段を巻き込まない。
-# 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、未ステージの削除が残る再利用 worktree は
-# ok:false で止める（_shared/scripts/worktree-checkout.sh）。repo が追跡している hook のうち worktree で動かない event を
+# 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、付け替え前の commit にだけあって消せない
+# ファイルは一覧に書いて付け替えを終え、未ステージの削除が残る再利用 worktree は ok:false で止める
+# （_shared/scripts/worktree-checkout.sh）。未コミットの変更の判定は検証用の commit で行う（worktree_dirty）。repo が追跡している hook のうち worktree で動かない event を
 # 出力の hooks_not_running に載せる（終端サマリーへの開示だけで、run を止めず gate の入力にもしない。deps 段が install 後の状態で上書きする）。
 #
 # deps install はここで行わない（issue #868）。install は対象 repo の依存の postinstall（任意コード）を走らせる。
@@ -283,7 +284,7 @@ judge_existing_branch() {
         return 1
     }
     if [[ -n "$wt" ]]; then
-        dirty="$(git -C "$wt" status --porcelain --untracked-files=all -- . ':(exclude).devflow-tmp' 2>&1)" || {
+        dirty="$(worktree_dirty "$wt")" || {
             worktree_error="再利用 worktree の未コミット変更を判定できなかった: ${dirty}"
             return 1
         }
@@ -447,7 +448,7 @@ elif [[ "$BASE_OK" == true ]]; then
             # (b) Claude Code が作った直後の branch。未コミットの変更が無いときだけ作業ブランチへ付け替える
             # （付け替えは作業ツリーを書き換える。変更があれば誰かの作業中とみなして触らない）
             worktree_status="error"
-            if ! FRESH_DIRTY="$(git -C "$WT" status --porcelain --untracked-files=all -- . ':(exclude).devflow-tmp' 2>&1)"; then
+            if ! FRESH_DIRTY="$(worktree_dirty "$WT")"; then
                 worktree_error="worktree ${WT} の未コミット変更を判定できなかった: ${FRESH_DIRTY}"
             elif [[ -n "$FRESH_DIRTY" ]]; then
                 worktree_error="worktree ${WT} の branch ${FRESH_BRANCH}（Claude Code が作った直後の branch）に未コミットの変更があるため、作業ブランチへ付け替えずに止めた。変更を commit するか退避してから dev-flow を再実行せよ。"

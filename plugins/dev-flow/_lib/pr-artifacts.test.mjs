@@ -1111,7 +1111,8 @@ test('[pr-artifacts] prompt: 本文を verbatim 転写させ bare 単文の git 
   assert.ok(p.includes('<<<PR_BODY_BEGIN>>>') && p.includes('<<<PR_BODY_END>>>'));
   assert.ok(p.includes('/tmp/wt/.devflow-tmp/commit-msg.txt') && p.includes('/tmp/wt/.devflow-tmp/pr-body.md'));
   // git は cwd（worktree）で実行する bare 単文
-  assert.ok(p.includes('1. `git add -A` → `git reset -q -- .devflow-tmp`'), '手順 1 の add が bare 形でない');
+  assert.ok(p.includes('1. `devflow-stage`（'), '手順 1 の stage が bare 形の devflow-stage でない');
+  assert.doesNotMatch(p, /`git (?:[^\s`]+ )*add\b/, 'prompt に git の add を直接実行させる手順が残っている');
   assert.ok(p.includes('`git commit -F /tmp/wt/.devflow-tmp/commit-msg.txt`'), '手順 2 の commit が bare 形でない');
   assert.ok(p.includes(`3. \`pr-push start /tmp/wt/.devflow-tmp/push-output.log\` → \`pr-push wait /tmp/wt/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), '手順 3 の push が bare 名 pr-push の start → wait でない');
   assert.ok(p.includes('`git rev-parse HEAD`'), '手順 6 の rev-parse が bare 形でない');
@@ -1250,7 +1251,7 @@ test('[pr-artifacts] prompt: 手順 0 で git rev-parse --abbrev-ref HEAD を br
   assert.ok(p.includes('cwd branch mismatch: expected feature/issue-642'), 'failure_reason に cwd branch mismatch の内容が無い');
   assert.ok(p.includes('（pr_url は空文字、pr_number は 0、committed は false、head_sha は空文字）'), '不一致中断時の戻り値が明示されていない');
   // 手順 0 の branch 確認は手順 1（git add）より前に置かれる
-  assert.ok(p.indexOf('git rev-parse --abbrev-ref HEAD') < p.indexOf('`git add -A`'), '手順 0 は手順 1（git add）より前に無ければならない');
+  assert.ok(p.indexOf('git rev-parse --abbrev-ref HEAD') < p.indexOf('`devflow-stage`'), '手順 0 は手順 1（stage）より前に無ければならない');
 });
 
 test('[pr-artifacts] prPhaseFailure: 成功応答（committed:true・pr_url 非空・pr_number 正）は null', () => {
@@ -1303,7 +1304,7 @@ test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて
   const common = { base: 'main', branch: 'feature/issue-9', repo: 'o/r', commitMessage: 'fix(x): "q" (#9)\n\nbody' };
   const create = 'gh pr create --draft --body-file .devflow-tmp/pr-body.md --repo o/r --base main --head feature/issue-9 --title "fix(x): \\"q\\" (#9)"';
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: false, failedStep: 'commit' }),
-    ['git add -A', 'git reset -q -- .devflow-tmp', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD', create, '/pr-iterate <N>']);
+    ['devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD', create, '/pr-iterate <N>']);
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'push' }),
     ['git push origin HEAD', create, '/pr-iterate <N>']);
   // pr-create で落ちた run は push 済み
@@ -1319,9 +1320,10 @@ test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて
 // 回収コマンドの stage → commit を実 git で走らせる。commit に scratch が入らず、実装の変更（untracked の新規ファイル・
 // 変更・削除）は従来どおり入ることを確かめる。`.devflow-tmp/` を ignore 済みの repo（prerun が info/exclude に足した後を
 // 含む）でも同じコマンド列がどれも exit 0 で通ることを ignored:true で確かめる（sh は exit 非0 で throw する）。
+// stage の `devflow-stage` は subagent と同じく PATH 上の plugin bin/ から bare 名で解決させる。
 function withScratchFixture({ ignored }, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'pr-stage-'));
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...process.env, PATH: `${join(here, '..', 'bin')}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const sh = (cmd) => execFileSync('sh', ['-c', cmd], { cwd: dir, env, encoding: 'utf8' });
   try {
     sh('git init -q && git config user.name t && git config user.email t@example.com');
@@ -1355,8 +1357,8 @@ for (const ignored of [false, true]) {
   test(`[pr-artifacts][#1178 AC-1/AC-4] .devflow-tmp/ を${repoKind} repo で PR phase の手順 1〜2 は scratch を commit せず、実装の新規ファイルは commit する`, () => {
     withScratchFixture({ ignored }, ({ dir, sh }) => {
       const p = prPhasePrompt({ wt: dir, base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'feat(x): add feature (#1)\n', prBody: 'Closes #1' });
-      const cmds = ['1', '2'].flatMap((n) => [...(p.split('\n').find((l) => l.startsWith(`${n}. \``)) ?? '').matchAll(/`(git [^`]+)`/g)].map((m) => m[1]));
-      assert.ok(cmds[0]?.startsWith('git add') && cmds.at(-1)?.startsWith('git commit -F'), `手順 1〜2 が stage → commit でない: ${cmds.join(' | ')}`);
+      const cmds = ['1', '2'].flatMap((n) => [...(p.split('\n').find((l) => l.startsWith(`${n}. \``)) ?? '').matchAll(/`((?:git |devflow-stage)[^`]*)`/g)].map((m) => m[1]));
+      assert.ok(cmds[0] === 'devflow-stage' && cmds.at(-1)?.startsWith('git commit -F'), `手順 1〜2 が stage → commit でない: ${cmds.join(' | ')}`);
       for (const cmd of cmds) sh(cmd);
     });
   });
@@ -1365,7 +1367,7 @@ for (const ignored of [false, true]) {
     withScratchFixture({ ignored }, ({ sh }) => {
       const all = prPhaseRecoveryCommands({ committed: false, failedStep: 'commit', base: 'main', branch: 'b', repo: 'o/r', commitMessage: 'feat(x): add feature (#1)' });
       const cmds = all.slice(0, all.findIndex((c) => c.startsWith('git commit -F')) + 1);
-      assert.ok(cmds[0]?.startsWith('git add') && cmds.at(-1)?.startsWith('git commit -F'), `回収コマンドの先頭が stage → commit でない: ${all.join(' | ')}`);
+      assert.ok(cmds[0] === 'devflow-stage' && cmds.at(-1)?.startsWith('git commit -F'), `回収コマンドの先頭が stage → commit でない: ${all.join(' | ')}`);
       for (const cmd of cmds) sh(cmd);
     });
   });

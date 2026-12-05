@@ -562,6 +562,42 @@ advance_origin_dev() {
     [ -f "$WT/wip.txt" ]
 }
 
+@test "(9d2) 消せない残骸の一覧のパスだけが残る再利用worktree -> 未コミット変更ありとせず origin/devへfast-forward" {
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    old_head="$(echo "$output" | jq -r '.head')"
+
+    # 付け替えで消せなかったファイル（付け替え前の commit にだけある）と、それを載せた一覧
+    mkdir -p "$WT/.husky"
+    echo "old" > "$WT/.husky/old"
+    bash "$(dirname "$SCRIPT")/../../_lib/test-helpers/leftover-list.sh" write "$WT" .husky/old
+
+    advance_origin_dev
+
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and .worktree_status == "reused"'
+    new_base="$(git -C "$ROOT" rev-parse origin/dev)"
+    [ "$new_base" != "$old_head" ]
+    [ "$(git -C "$WT" rev-parse HEAD)" = "$new_base" ]
+    [ -f "$WT/.husky/old" ]
+}
+
+@test "(9d3) 消せない残骸の一覧のパスだけが残る worktree-<ディレクトリ名> の worktree -> 未コミットの変更ありとして止めずに付け替える" {
+    cd "$ROOT"
+    git worktree add -q -b worktree-df-1 "$WT" HEAD
+    mkdir -p "$WT/.husky"
+    echo "old" > "$WT/.husky/old"
+    bash "$(dirname "$SCRIPT")/../../_lib/test-helpers/leftover-list.sh" write "$WT" .husky/old
+
+    cd "$WT"
+    run --separate-stderr bash "$SCRIPT" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and .worktree_status == "created"'
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "feature/issue-1" ]
+}
+
 # ---- (9e-f) 書けないパスを追跡する repo（issue #875）----
 # sandbox は `.githooks` の作成を EPERM で拒み、git は取り出し（git switch）を fatal で中断する。
 # テストでは同じ「git が .githooks 配下を取り出せない」状態を、失敗する required smudge filter で作る

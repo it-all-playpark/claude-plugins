@@ -203,6 +203,36 @@ STUB
 }
 
 # ---------------------------------------------------------------------------
+# (c4) PR が消した追跡ファイルの消せない残骸 (issue #1459): 作業ツリーに残っていても、一覧に載っていれば
+# 追加として数えず、base との差分は削除のまま
+# ---------------------------------------------------------------------------
+@test "HEAD が base の .husky/x を消していて作業ツリーに残骸が残り一覧に載っている -> files は残骸を追加に数えず、diffhash は .husky/x を消した tree (base と違う)" {
+    mkdir -p "$REPO/.husky"
+    printf '#!/bin/sh\n' > "$REPO/.husky/x"
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -q -m "base hook"
+    HOOK_BASE="$(git -C "$REPO" rev-parse HEAD)"
+    git -C "$REPO" rm -q .husky/x
+    git -C "$REPO" commit -q -m "drop hook"
+    mkdir -p "$REPO/.husky"
+    printf '#!/bin/sh\n' > "$REPO/.husky/x"
+    bash "$PLUGIN_ROOT/_lib/test-helpers/leftover-list.sh" write "$REPO" .husky/x
+
+    run bash "$SCRIPT" "$REPO" "$HOOK_BASE"
+    [ "$status" -eq 0 ]
+    # files / lines は HEAD と検証用の commit の差分。残骸を数えると .husky/x が追加になり、HEAD の削除を打ち消す
+    printf '%s\n' "$output" | jq -e --arg tree "$(git -C "$REPO" rev-parse 'HEAD^{tree}')" '
+        .files == []
+        and .lines == []
+        and .risk.ok == true
+        and .diffhash.hash == $tree
+        and .diffhash.empty == false
+    '
+    hash="$(printf '%s\n' "$output" | jq -r '.diffhash.hash')"
+    [ "$(git -C "$REPO" diff --no-renames --name-status "$HOOK_BASE" "$hash")" = "D	.husky/x" ]
+}
+
+# ---------------------------------------------------------------------------
 # (d) base-ref 不正 -> risk.ok==false (fail-closed) かつ exit 0
 # ---------------------------------------------------------------------------
 @test "base-ref 不正 -> risk.ok==false (fail-closed) かつ exit 0" {

@@ -79,5 +79,5 @@ export function crossRepoReturnNote(artifacts) {
     const p = typeof a.path === 'string' && a.path !== '' ? a.path : '(path 不明)';
     return `- ${p} (repo_root: ${a.repo_root})`;
   });
-  return `${header}\n${lines.join('\n')}\n列挙されたファイルのみを stage すること（git add -A は使わない）。`;
+  return `${header}\n${lines.join('\n')}\n列挙されたファイルのみを stage すること（その repo の作業ツリー全体を stage しない）。`;
 }

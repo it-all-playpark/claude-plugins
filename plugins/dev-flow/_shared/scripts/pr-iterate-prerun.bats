@@ -452,6 +452,24 @@ advance_origin_head() {
     [ "$(git -C "$wt" rev-parse HEAD)" = "$old_head" ]
 }
 
+@test "(3c2) 再利用 worktree が遅れていて消せない残骸の一覧のパスだけが残る -> 未コミット変更ありとして止めず、PR head へ fast-forward する" {
+    cd "$ROOT"
+    run bash "$FLOW" 5
+    [ "$status" -eq 0 ]
+    wt="$(echo "$output" | jq -r '.worktree')"
+    # 付け替えで消せなかったファイル（付け替え前の commit にだけある）と、それを載せた一覧
+    mkdir -p "$wt/.husky"
+    echo "old" > "$wt/.husky/old"
+    bash "$(dirname "$SCRIPT")/../../_lib/test-helpers/leftover-list.sh" write "$wt" .husky/old
+    advance_origin_head
+
+    run bash "$FLOW" 5
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and .worktree_status == "reused"'
+    [ "$(git -C "$wt" rev-parse HEAD)" = "$HEAD_SHA" ]
+    [ -f "$wt/.husky/old" ]
+}
+
 @test "(3d) PR head と一致する再利用 worktree の未コミット変更は残したまま ok:true（fix_failed 回収）" {
     cd "$ROOT"
     run bash "$FLOW" 5

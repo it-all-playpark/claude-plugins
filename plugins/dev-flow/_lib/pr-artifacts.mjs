@@ -753,7 +753,7 @@ export function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
 // 手順 1〜4 のどれかが失敗したらそこで中断し、`failed_step`（commit / push / pr-create）と
 // `failure_reason`（失敗コマンドの stderr 末尾 1〜3 行 verbatim）を埋めて返す — どこで何に失敗したかは
 // proxy しか観測できず、workflow 側はこの 2 値を failure 終端の返り値と journal に載せて人間に見せる（prPhaseFailure）。
-// git は cwd（EnterWorktree 済みの worktree）で実行するので、add -A / commit / push の対象は subagent の
+// git は cwd（EnterWorktree 済みの worktree）で実行するので、stage / commit / push の対象は subagent の
 // cwd で決まる。dev-flow-run は cwd がその worktree であることを検証しない（isolation probe は worktree
 // 絶対パスへの Write 可否しか見ない）ため、resume や直接起動で cwd が共有 checkout のまま渡ってくると
 // 無関係な変更を commit・push しうる（issue #700）。よって手順 0 として `git rev-parse --abbrev-ref HEAD` を
@@ -769,12 +769,11 @@ export function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
 // 手順 3 には push を行う git コマンドを literal で書かない: 括弧書きの説明に実行可能な形で書くと、haiku が
 // pr-push の代わりにそれを叩き、log も結果の JSON も残らない（issue #852）。
 // 最初の wait で終わらない push（status:"running"）は proxy がそこで返し、workflow が wait の spawn を繰り返す（prPhaseJob）。
-// PR 作成の stage（手順 1 と回収コマンドで共有）。`git add -A` の後に run の scratch（`.devflow-tmp/`）を index から外す:
-// 対象 repo が `.gitignore` に `.devflow-tmp/` を持たないと `git add -A` が prerun-setup.json（作者マシンの絶対パスと
-// issue 本文）・commit-msg.txt・pr-body.md・isolation probe を commit し、PR 履歴に残る。
-// `:(exclude).devflow-tmp` の pathspec は使わない — `.devflow-tmp/` が ignore 済みの repo（prerun が info/exclude に
-// 足した後を含む）では「ignore されたパスを指定した」として exit 1 になり、手順 1 が commit 失敗で中断する。
-export const PR_STAGE_COMMANDS = ['git add -A', 'git reset -q -- .devflow-tmp'];
+// PR 作成の stage（手順 1 と回収コマンドで共有）。作業ツリー全体の stage は `devflow-stage`（plugin bin/。規則は
+// _shared/scripts/devflow-stage.sh）だけで行う: run の scratch（`.devflow-tmp/`）と、ブランチの付け替えで消せなかった残骸の
+// 一覧のパスを index から外す。検証用の commit（verify-snapshot commit）も同じスクリプトで作るので、判定が見た tree と
+// commit する tree が同じになる。git の add を直接書かない — 規則が 2 か所になり、残骸が PR に commit される。
+export const PR_STAGE_COMMANDS = ['devflow-stage'];
 export const PR_PUSH_LOG_NAME = 'push-output.log';
 // wait 1 回の待機秒数（1 回の Bash に収まる値）と、最初の wait を含む待機の累計の上限（秒）。上限まで待っても終わらない
 // push は止めて pr_phase_failed にする。lock の待ち上限（pr-push.sh の PR_PUSH_LOCK_WAIT_SECONDS）はこの半分で、残りを push 自体に充てる。
@@ -846,7 +845,7 @@ export function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, pr
     + `git add 等の後続手順を一切実行せず、failed_step:"commit"、failure_reason に \`"cwd branch mismatch: expected ${branch}, got <rev-parse の実際の出力>"\` を入れて中断する`
     + `（pr_url は空文字、pr_number は 0、committed は false、head_sha は空文字）。\n`
     + `一致したら以下を順に bare 単文で実行せよ${PR_BARE_NOTE}。手順 1〜4 のいずれかが失敗（exit 非0）したら**そこで中断**し、後続の手順を実行せず、failed_step にその手順名（1〜2 → "commit"、3 → "push"、4 → "pr-create"）、failure_reason に失敗したコマンドの stderr 末尾 1〜3 行を**一字一句そのまま**（要約・言い換え禁止。手順 3 は手順 3 の指示に従う）入れて返す。中断時は pr_url は空文字、pr_number は 0、committed は手順 2 が成功済みなら true・それ以外は false、head_sha は committed が true なら手順 6 の \`git rev-parse HEAD\` だけを実行してその stdout・それ以外は空文字:\n`
-    + `1. ${PR_STAGE_COMMANDS.map((c) => `\`${c}\``).join(' → ')}（run の一時ファイル置き場を stage から外す。どちらかの失敗は failed_step:"commit" で中断）\n`
+    + `1. ${PR_STAGE_COMMANDS.map((c) => `\`${c}\``).join(' → ')}（作業ツリーの変更を stage し、run の一時ファイル置き場を stage から外す。git の add を直接実行しない。失敗は failed_step:"commit" で中断）\n`
     + `2. \`git commit -F ${msgFile}\`（exit 非0 かつ stdout/stderr に "nothing to commit" があれば commit 済みとして続行。それ以外の失敗は failed_step:"commit" で中断）\n`
     + `3. \`pr-push start ${pushLog}\` → \`pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}\` の順に 1 回ずつ実行する（push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない。`
     + `どちらも stdout は JSON 1 行。どちらも Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない。`
