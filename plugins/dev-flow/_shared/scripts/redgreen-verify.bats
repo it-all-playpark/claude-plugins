@@ -7,6 +7,8 @@
 # (bats が子の終了を待って止まらないように)。
 # テストの起動の形は Setup が解決したコマンドファイル(--commands)で渡す。$RGV は $COMMANDS_FILE が空でなければ
 # --commands に付ける(既定は files_command が node --test {files}。use_commands / use_runners で差し替える)。
+# 判定は worktree($REPO)ではなく検証用の clone で走る(issue #1457)ので、stub のランナーは impl の有無を自分の cwd からの
+# 相対パスで見る(呼び出しの記録は $REPO/calls.log に絶対パスで残す)。
 
 setup() {
   SCRIPT="$BATS_TEST_DIRNAME/redgreen-verify.sh"
@@ -182,7 +184,7 @@ make_mock_pm() {
   cat > "$REPO/mockbin/$1" <<EOF
 #!/usr/bin/env bash
 echo "$1 \$*" >> "$REPO/calls.log"
-[ -f "$REPO/${2:-impl.ts}" ]
+[ -f "${2:-impl.ts}" ]
 EOF
   chmod +x "$REPO/mockbin/$1"
 }
@@ -387,7 +389,7 @@ make_feature_bats() {
   {
     printf '%s\n' '#!/usr/bin/env bats'
     printf '%s\n' '@test "impl exists" {'
-    printf '  [ -f "%s/impl.mjs" ]\n' "$REPO"
+    printf '%s\n' '  [ -f impl.mjs ]'
     printf '%s\n' '}'
   } > "$REPO/feature.bats"
   use_commands 'bats {files}'
@@ -452,7 +454,7 @@ make_feature_bats() {
 # reason に載せて続行し、exit 2 は全ペアが入力エラーのときだけ。
 # -----------------------------------------------------------------------
 
-# files_command を npx vitest run {files} にし、impl1 / impl2 が worktree 版の内容(a = 1 / b = 2)で存在するかを
+# files_command を npx vitest run {files} にし、impl1 / impl2 が clone に worktree 版の内容(a = 1 / b = 2)で存在するかを
 # 呼び出しごとに記録する npx stub を mockbin に置く(`npx vitest run <test>` の末尾引数で振り分ける。ペア間の退避分離を
 # 検証する。tracked-modified の base 化はファイルが残るので内容で判定する)
 make_mock_runner_pairs() {
@@ -462,8 +464,8 @@ make_mock_runner_pairs() {
 #!/usr/bin/env bash
 t="\${@: -1}"
 s1=absent; s2=absent
-grep -q "a = 1" "$REPO/impl1.mjs" 2>/dev/null && s1=present
-grep -q "b = 2" "$REPO/impl2.mjs" 2>/dev/null && s2=present
+grep -q "a = 1" impl1.mjs 2>/dev/null && s1=present
+grep -q "b = 2" impl2.mjs 2>/dev/null && s2=present
 echo "\$t impl1=\$s1 impl2=\$s2" >> "$REPO/calls.log"
 case "\$t" in
   t1.test.mjs) [ "\$s1" = present ] ;;
@@ -625,11 +627,12 @@ EOF
 
 # -----------------------------------------------------------------------
 # N: start / wait / stop(issue #1226)。red→green が Bash 1 回の上限を超えても結果を返せるように切り離して実行する。
-# 止めたときは impl が worktree に戻っていることを、止まり方(TERM・KILL・supervisor の消失)ごとに見る。
+# impl を外すのは clone の中だけなので、止めたときに worktree が元のままで clone が消えていることを、止まり方
+# (TERM・KILL・supervisor の消失)ごとに見る。
 # -----------------------------------------------------------------------
 
 # files_command を npx vitest run {files} にし、tracked-modified の impl.ts + untracked の new.ts を置く。npx stub は
-# started に印を残してから <本文> を実行し、new.ts があるときだけ pass する
+# 自分の cwd(clone)を $BATS_TEST_TMPDIR/started に残してから <本文> を実行し、new.ts があるときだけ pass する
 make_slow_runner() {
   use_commands 'npx vitest run {files}'
   echo "export const ok = false;" > "$REPO/impl.ts"
@@ -639,7 +642,7 @@ make_slow_runner() {
   echo "export const added = 1;" > "$REPO/new.ts"
   echo "// feature test" > "$REPO/feature.test.ts"
   mkdir -p "$REPO/mockbin"
-  printf '#!/usr/bin/env bash\n: > "%s/started"\n%s\n[ -f "%s/new.ts" ]\n' "$REPO" "$1" "$REPO" > "$REPO/mockbin/npx"
+  printf '#!/usr/bin/env bash\npwd > "%s/started"\n%s\n[ -f new.ts ]\n' "$BATS_TEST_TMPDIR" "$1" > "$REPO/mockbin/npx"
   chmod +x "$REPO/mockbin/npx"
 }
 
@@ -647,23 +650,24 @@ start_slow() {
   run env PATH="$REPO/mockbin:$PATH" bash "$SCRIPT" start --state-dir "$STATE_DIR" --commands "$COMMANDS_FILE" "$REPO" "feature.test.ts" "impl.ts,new.ts" 3>&-
 }
 
-# stub が red の実行に入るまで待つ(この時点で impl は退避済み)
+# stub が red の実行に入るまで待つ(この時点で impl は clone の中でだけ退避済み)。clone のパスを $CLONE_DIR に入れる
 wait_red_phase() {
   local i
   for i in $(seq 1 100); do
-    [ -f "$REPO/started" ] && break
+    [ -s "$BATS_TEST_TMPDIR/started" ] && break
     sleep 0.1
   done
-  [ -f "$REPO/started" ]
-  [ ! -f "$REPO/new.ts" ]
-  grep -q "ok = false" "$REPO/impl.ts"
+  CLONE_DIR="$(cat "$BATS_TEST_TMPDIR/started")"
+  [ -d "$CLONE_DIR" ]
+  [ ! -f "$CLONE_DIR/new.ts" ]
+  grep -q "ok = false" "$CLONE_DIR/impl.ts"
+  assert_worktree_untouched
 }
 
-assert_impl_restored() {
+assert_worktree_untouched() {
   grep -q "ok = true" "$REPO/impl.ts"
   [ -x "$REPO/impl.ts" ]
   grep -q "added = 1" "$REPO/new.ts"
-  [ ! -e "$STATE_DIR/impl-backup" ]
 }
 
 @test "N1: テストが --wait-sec より長く sleep するとき start はすぐ running を返し、1 回目の wait は running、2 回目に結果の JSON を返す" {
@@ -681,10 +685,10 @@ assert_impl_restored() {
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -c 'keys')" = '["results"]' ]
   [ "$(printf '%s' "$output" | jq -c '.results[0] | {index, red, green, reason}')" = '{"index":0,"red":true,"green":true,"reason":"ok"}' ]
-  assert_impl_restored
+  assert_worktree_untouched
 }
 
-@test "N2: stop は red の途中のテストを止めて impl(内容・実行ビット・untracked)を戻し、wait は空の results で exit 2 を返す" {
+@test "N2: stop は red の途中のテストを止めて clone を消し、worktree の impl(内容・実行ビット・untracked)は元のまま、wait は空の results で exit 2 を返す" {
   make_slow_runner 'sleep 300'
   start_slow
   wait_red_phase
@@ -692,14 +696,15 @@ assert_impl_restored() {
   run bash "$SCRIPT" stop --state-dir "$STATE_DIR" --timeout-sec 30
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -c '{ok, stopped}')" = '{"ok":true,"stopped":true}' ]
-  assert_impl_restored
+  assert_worktree_untouched
+  [ ! -e "$CLONE_DIR" ]
 
   run bash "$SCRIPT" wait --state-dir "$STATE_DIR" --wait-sec 1
   [ "$status" -eq 2 ]
   [ "${lines[${#lines[@]}-1]}" = '{"results":[]}' ]
 }
 
-@test "N3: TERM を無視するテストは KILL で止まり、KILL でも supervisor が impl を戻す" {
+@test "N3: TERM を無視するテストは KILL で止まり、KILL でも supervisor が clone を消す" {
   make_slow_runner $'trap \'\' TERM\nsleep 300'
   start_slow
   wait_red_phase
@@ -707,11 +712,12 @@ assert_impl_restored() {
   run bash "$SCRIPT" stop --state-dir "$STATE_DIR" --timeout-sec 30
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -r '.ok')" = "true" ]
-  assert_impl_restored
+  assert_worktree_untouched
+  [ ! -e "$CLONE_DIR" ]
 }
 
-@test "N4: supervisor が KILL で消えても、wait が結果の無いことを返すときに impl を戻す" {
-  make_slow_runner 'sleep 5'
+@test "N4: supervisor が KILL で消えても worktree の impl は元のままで、wait は結果の無いことを返す" {
+  make_slow_runner 'sleep 3'
   start_slow
   wait_red_phase
 
@@ -719,7 +725,16 @@ assert_impl_restored() {
   run bash "$SCRIPT" wait --state-dir "$STATE_DIR" --wait-sec 5
   [ "$status" -eq 2 ]
   [ "${lines[${#lines[@]}-1]}" = '{"results":[]}' ]
-  assert_impl_restored
+  assert_worktree_untouched
+
+  # supervisor を失った run は最後まで走る。teardown が stub を消す前に終わるのを待ち、消す者の居ない clone を片付ける
+  local i
+  for i in $(seq 1 200); do
+    [ -f "$STATE_DIR/results.json" ] && break
+    sleep 0.1
+  done
+  [ -f "$STATE_DIR/results.json" ]
+  rm -rf "$CLONE_DIR"
 }
 
 @test "N5: start の前の wait は空の results で exit 2" {
@@ -728,7 +743,7 @@ assert_impl_restored() {
   [ "${lines[${#lines[@]}-1]}" = '{"results":[]}' ]
 }
 
-@test "N6: テストが results.json を書いて run ごと落としても結果として読まず、空の results で exit 2 を返して impl を戻す" {
+@test "N6: テストが results.json を書いて run ごと落としても結果として読まず、空の results で exit 2 を返す(worktree の impl は元のまま)" {
   make_slow_runner "printf '%s\n' '{\"results\":[{\"index\":0,\"red\":true,\"green\":true,\"reason\":\"ok\"}]}' > '$STATE_DIR/results.json'; kill -9 0"
   start_slow
 
@@ -736,7 +751,7 @@ assert_impl_restored() {
   [ "$status" -eq 2 ]
   [ "${lines[${#lines[@]}-1]}" = '{"results":[]}' ]
   [ -f "$STATE_DIR/results.json" ]
-  assert_impl_restored
+  assert_worktree_untouched
 }
 
 @test "N7: テストが results.json を書いても、完走した run の結果が上書きする" {
@@ -776,13 +791,13 @@ assert_impl_restored() {
   run env PATH="$REPO/mockbin:$PATH" bash "$SCRIPT" start --state-dir "$REPO/.devflow-tmp/redgreen-verify" --commands "$COMMANDS_FILE" "$REPO" "feature.test.ts" "impl.ts,new.ts" 3>&-
   [ "$status" -eq 2 ]
   [ "${lines[${#lines[@]}-1]}" = '{"results":[]}' ]
-  [ ! -e "$REPO/started" ]
+  [ ! -e "$BATS_TEST_TMPDIR/started" ]
 }
 
 # -----------------------------------------------------------------------
 # K: pnpm ワークスペースのビルド成果物(issue #754)
 # packages/shared の exports は git 管理外の ./dist を指し、packages/backend が workspace:* で依存する。
-# impl は shared のソース(base: v1 → worktree: v2)。テストランナー(files_command は npx vitest run {files}。npx の stub)は
+# impl は shared のソース(base: v1 → worktree: v2)。stub は clone(cwd)の中を見る。テストランナー(files_command は npx vitest run {files}。npx の stub)は
 # dist の中身を calls.log に残し、dist が v2 のときだけ pass する。pnpm は stub(scripts.build を実行し呼び出し時点のソースを記録)。
 # -----------------------------------------------------------------------
 make_pnpm_workspace_pair() {
@@ -804,15 +819,15 @@ JSON
   mkdir -p "$STUB_DIR"
   cat > "$STUB_DIR/pnpm" <<EOF
 #!/usr/bin/env bash
-echo "pnpm \$* src=\$(grep -o 'hello v[0-9]' "$REPO/packages/shared/src/greet.js")" >> "$REPO/calls.log"
-cd "$REPO/packages/shared" && sh -c "\$(jq -r '.scripts.build' package.json)"
+echo "pnpm \$* src=\$(grep -o 'hello v[0-9]' packages/shared/src/greet.js)" >> "$REPO/calls.log"
+cd packages/shared && sh -c "\$(jq -r '.scripts.build' package.json)"
 EOF
   chmod +x "$STUB_DIR/pnpm"
 
   cat > "$STUB_DIR/npx" <<EOF
 #!/usr/bin/env bash
-echo "test \${@: -1} dist=\$(grep -o 'hello v[0-9]' "$REPO/packages/shared/dist/greet.js" 2>/dev/null || echo absent)" >> "$REPO/calls.log"
-grep -q 'hello v2' "$REPO/packages/shared/dist/greet.js" 2>/dev/null
+echo "test \${@: -1} dist=\$(grep -o 'hello v[0-9]' packages/shared/dist/greet.js 2>/dev/null || echo absent)" >> "$REPO/calls.log"
+grep -q 'hello v2' packages/shared/dist/greet.js 2>/dev/null
 EOF
   chmod +x "$STUB_DIR/npx"
 }
@@ -843,7 +858,7 @@ EOF
   [ "$(printf '%s' "$output" | jq -r '.results[0].green')" = "false" ]
   [ "$(printf '%s' "$output" | jq -r '.results[0].reason')" = "workspace build failed: @fx/shared (red)" ]
   ! grep -q '^test ' "$REPO/calls.log" 2>/dev/null
-  # 判定後も impl は worktree に復元されている
+  # worktree の impl は元のまま
   grep -q 'hello v2' "$REPO/packages/shared/src/greet.js"
 }
 
@@ -870,7 +885,7 @@ EOF
 # make_stub_runner <name> <impl の REPO 相対パス>: PATH 上(mockbin/)のランナー。argv を "<name> <argv>" で calls.log に残す
 make_stub_runner() {
   mkdir -p "$REPO/mockbin"
-  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls.log"\n[ -f "%s/%s" ]\n' "$1" "$REPO" "$REPO" "$2" > "$REPO/mockbin/$1"
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls.log"\n[ -f "%s" ]\n' "$1" "$REPO" "$2" > "$REPO/mockbin/$1"
   chmod +x "$REPO/mockbin/$1"
 }
 
@@ -878,7 +893,7 @@ make_stub_runner() {
 # script は DEVFLOW_TEST_FILES の一覧の中身を calls.log に残し、impl があるときだけ pass する
 use_runners() {
   mkdir -p "$REPO/tests"
-  printf '#!/usr/bin/env bash\necho "run-unit $(tr "\\n" " " < "$DEVFLOW_TEST_FILES")" >> "%s/calls.log"\n[ -f "%s/%s" ]\n' "$REPO" "$REPO" "$1" > "$REPO/tests/run-unit.sh"
+  printf '#!/usr/bin/env bash\necho "run-unit $(tr "\\n" " " < "$DEVFLOW_TEST_FILES")" >> "%s/calls.log"\n[ -f "%s" ]\n' "$REPO" "$1" > "$REPO/tests/run-unit.sh"
   chmod +x "$REPO/tests/run-unit.sh"
   git -C "$REPO" add tests/run-unit.sh && git -C "$REPO" commit -q -m "add runner"
   jq -nc '{source: "runners", status: "resolved", sources: ["tests/run-unit.sh"]}' > "$COMMANDS_FILE"
@@ -1000,10 +1015,14 @@ use_runners() {
 }
 
 @test "L5c: files_command が名指す未追跡のローカル実行ファイル(.venv/bin 等)は照合せずに実行する" {
+  # .venv は ignore 済みで検証用の commit に入らず、base の .worktreeinclude で clone に写る
+  echo '.venv/' > "$REPO/.gitignore"
+  echo '.venv/' > "$REPO/.worktreeinclude"
+  git -C "$REPO" add .gitignore .worktreeinclude && git -C "$REPO" commit -q -m "ignore .venv"
   echo "export const ok = true;" > "$REPO/impl.mjs"
   make_test
   mkdir -p "$REPO/.venv/bin"
-  printf '#!/usr/bin/env bash\necho "pytest $*" >> "%s/calls.log"\n[ -f "%s/impl.mjs" ]\n' "$REPO" "$REPO" > "$REPO/.venv/bin/pytest"
+  printf '#!/usr/bin/env bash\necho "pytest $*" >> "%s/calls.log"\n[ -f impl.mjs ]\n' "$REPO" > "$REPO/.venv/bin/pytest"
   chmod +x "$REPO/.venv/bin/pytest"
   use_commands '.venv/bin/pytest {files}'
 
@@ -1030,21 +1049,22 @@ use_runners() {
   echo "// t" > "$REPO/packages/a/src/x.test.ts"
   echo "# t" > "$REPO/tests/test_root.py"
   # cwd と引数を calls.log に残し、impl があるときだけ pass する pnpm
-  printf '#!/usr/bin/env bash\necho "$PWD pnpm $*" >> "%s/calls.log"\n[ -f "%s/packages/a/src/impl.ts" ]\n' "$REPO" "$REPO" > "$REPO/mockbin/pnpm"
+  printf '#!/usr/bin/env bash\necho "$PWD pnpm $*" >> "%s/calls.log"\n[ -f src/impl.ts ]\n' "$REPO" > "$REPO/mockbin/pnpm"
   chmod +x "$REPO/mockbin/pnpm"
-  local phys; phys="$(cd "$REPO" && pwd -P)"
+  # calls.log の cwd は clone の root を REPO に置き換えて比べる
+  local to_repo='s#^[^ ]*/devflow-verify-clone\.[A-Za-z0-9]+/#REPO/#'
 
   run env PATH="$REPO/mockbin:$PATH" bash "$RGV" "$REPO" "packages/a/src/x.test.ts" "packages/a/src/impl.ts"
   [ "$status" -eq 0 ]
   [ "$(printf '%s' "$output" | jq -c '.results[0] | {red, green, reason}')" = '{"red":true,"green":true,"reason":"ok"}' ]
-  [ "$(sed "s|^$phys/|REPO/|; s|^$REPO/|REPO/|" "$REPO/calls.log")" = "$(printf 'REPO/packages/a pnpm exec vitest run src/x.test.ts\nREPO/packages/a pnpm exec vitest run src/x.test.ts')" ]
+  [ "$(sed -E "$to_repo" "$REPO/calls.log")" = "$(printf 'REPO/packages/a pnpm exec vitest run src/x.test.ts\nREPO/packages/a pnpm exec vitest run src/x.test.ts')" ]
   rm "$REPO/calls.log"
 
   # dir からの相対パスが `-` で始まるときは ./ を付けてランナーの option にしない
   echo "// t" > "$REPO/packages/a/--help"
   run env PATH="$REPO/mockbin:$PATH" bash "$RGV" "$REPO" "packages/a/--help" "packages/a/src/impl.ts"
   [ "$status" -eq 0 ]
-  [ "$(sed "s|^$phys/|REPO/|; s|^$REPO/|REPO/|" "$REPO/calls.log")" = "$(printf 'REPO/packages/a pnpm exec vitest run ./--help\nREPO/packages/a pnpm exec vitest run ./--help')" ]
+  [ "$(sed -E "$to_repo" "$REPO/calls.log")" = "$(printf 'REPO/packages/a pnpm exec vitest run ./--help\nREPO/packages/a pnpm exec vitest run ./--help')" ]
   rm "$REPO/calls.log" "$REPO/packages/a/--help"
 
   # 1 ペアの test_files が複数の entry に分かれる
@@ -1052,7 +1072,7 @@ use_runners() {
   [ "$status" -eq 2 ]
   [ "$(printf '%s' "$output" | jq -r '.results[0].reason')" = "test command dir: test files belong to more than one commands dir: packages/a, ." ]
 
-  # dir が symlink(worktree の外で起動させない)
+  # dir が symlink(clone の外で起動させない)
   mkdir -p "$BATS_TEST_TMPDIR/outside/src"
   echo "// t" > "$BATS_TEST_TMPDIR/outside/src/y.test.ts"
   ln -s "$BATS_TEST_TMPDIR/outside" "$REPO/packages/link"
@@ -1103,4 +1123,166 @@ use_runners() {
 
   [ ! -f "$REPO/calls.log" ]
   [ -f "$REPO/impl1.mjs" ] && [ -f "$REPO/impl2.mjs" ]
+}
+
+# -----------------------------------------------------------------------
+# P: 検証用の commit を取り出した clone で判定する(issue #1457)
+# worktree に (a) 追跡ファイルの未コミットの変更(impl.mjs)、(b) untracked の新規ファイル(new-impl.mjs / t.test.mjs)、
+# (c) 追跡ファイルの未コミットの削除、(d) skip-worktree が付き作業ツリーに無い追跡ファイル、(e) .devflow-tmp/ の下のファイル
+# を置く。ランナー(npx の stub。$REPO の外に置く)は自分の cwd・そこから見えるファイル・その時点の worktree の状態を
+# $LOGS に残し、impl が worktree 版で揃っているときだけ pass する。
+# -----------------------------------------------------------------------
+
+make_snapshot_fixture() {
+  echo "export const ok = false;" > "$REPO/impl.mjs"
+  echo base > "$REPO/deleted.txt"
+  echo index > "$REPO/skipped.txt"
+  git -C "$REPO" add impl.mjs deleted.txt skipped.txt && git -C "$REPO" commit -q -m "add fixture base"
+  echo "export const ok = true;" > "$REPO/impl.mjs"
+  echo "export const added = 1;" > "$REPO/new-impl.mjs"
+  echo "// t" > "$REPO/t.test.mjs"
+  rm "$REPO/deleted.txt"
+  git -C "$REPO" update-index --skip-worktree skipped.txt
+  rm "$REPO/skipped.txt"
+  mkdir -p "$REPO/.devflow-tmp"
+  echo tmp > "$REPO/.devflow-tmp/scratch.txt"
+}
+
+# worktree の HEAD・index・status を 1 行で出す script(NUL 区切りの出力は hash にする)。bats と stub の両方が同じものを使う
+make_probe_runner() {
+  LOGS="$BATS_TEST_TMPDIR/logs"
+  PROBE_BIN="$BATS_TEST_TMPDIR/probebin"
+  # 検証用の clone の置き場を test ごとに分け、残った clone を数えられるようにする
+  CLONE_TMP="$BATS_TEST_TMPDIR/clones"
+  mkdir -p "$LOGS" "$PROBE_BIN" "$CLONE_TMP"
+  use_commands 'npx vitest run {files}'
+  cat > "$PROBE_BIN/wt-state" <<EOF
+#!/usr/bin/env bash
+echo "\$(git -C "$REPO" rev-parse HEAD) \$(git -C "$REPO" ls-files --stage -z | git hash-object --stdin) \$(git -C "$REPO" status --porcelain -z | git hash-object --stdin)"
+EOF
+  cat > "$PROBE_BIN/npx" <<EOF
+#!/usr/bin/env bash
+present() { if [ -e "\$1" ] || [ -L "\$1" ]; then echo present; else echo absent; fi; }
+pwd >> "$LOGS/cwd.log"
+echo "impl=\$(cat impl.mjs 2>/dev/null) new-impl=\$(present new-impl.mjs) deleted=\$(present deleted.txt) skipped=\$(cat skipped.txt 2>/dev/null) scratch=\$(present .devflow-tmp/scratch.txt) ls-files=\$(git ls-files t.test.mjs)" >> "$LOGS/seen.log"
+echo "config=\$(git config --get devflow.mark) file=\$(present mark.txt)" >> "$LOGS/marks.log"
+git config devflow.mark 1
+: > mark.txt
+"$PROBE_BIN/wt-state" >> "$LOGS/wt-state.log"
+if [ -f "$LOGS/behavior" ]; then . "$LOGS/behavior"; fi
+grep -q "ok = true" impl.mjs 2>/dev/null && [ -f new-impl.mjs ]
+EOF
+  chmod +x "$PROBE_BIN/wt-state" "$PROBE_BIN/npx"
+}
+
+# make_probe_runner の stub を PATH に、検証用の clone の置き場を $CLONE_TMP にして $RGV を回す
+run_probe() {
+  run env PATH="$PROBE_BIN:$PATH" TMPDIR="$CLONE_TMP" bash "$RGV" "$@"
+}
+
+clones_left() {
+  find "$CLONE_TMP" -maxdepth 1 -name 'devflow-verify-clone.*' | wc -l | tr -d ' '
+}
+
+is_inside() {
+  local a="$1" b="$2" ap bp
+  ap="$(cd "$a" 2>/dev/null && pwd -P || echo "$a")"
+  bp="$(cd "$b" 2>/dev/null && pwd -P || echo "$b")"
+  [[ "$a/" == "$b"/* || "$ap/" == "$bp"/* ]]
+}
+not_inside() { ! is_inside "$@"; }
+
+@test "P1: worktree の今の状態を clone で red→green 判定し、impl の退避と base 化は clone の中だけで、判定中・判定後の worktree の作業ツリーと index は変わらない(--base なしの base は worktree の HEAD)" {
+  make_snapshot_fixture
+  make_probe_runner
+  local before; before="$("$PROBE_BIN/wt-state")"
+
+  run_probe "$REPO" "t.test.mjs" "impl.mjs,new-impl.mjs"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '.results[0]')" = '{"index":0,"red":true,"green":true,"reason":"ok","headdiff":{"new":1,"modified":0,"unchanged":0,"total":1}}' ]
+  # red: impl.mjs は worktree の HEAD の中身に戻り、新規の impl は消えている。green: worktree 版に戻っている
+  [ "$(sed -n 1p "$LOGS/seen.log")" = "impl=export const ok = false; new-impl=absent deleted=absent skipped=index scratch=absent ls-files=t.test.mjs" ]
+  [ "$(sed -n 2p "$LOGS/seen.log")" = "impl=export const ok = true; new-impl=present deleted=absent skipped=index scratch=absent ls-files=t.test.mjs" ]
+  [ "$(wc -l < "$LOGS/seen.log" | tr -d ' ')" -eq 2 ]
+  # 判定中(red / green のテストの実行時点)と判定後の worktree
+  [ "$(cat "$LOGS/wt-state.log")" = "$(printf '%s\n%s' "$before" "$before")" ]
+  [ "$("$PROBE_BIN/wt-state")" = "$before" ]
+  grep -q "ok = true" "$REPO/impl.mjs"
+  [ -f "$REPO/new-impl.mjs" ] && [ ! -e "$REPO/deleted.txt" ] && [ ! -e "$REPO/skipped.txt" ]
+}
+
+@test "P2: clone は呼び出しごとに新しく作り(前のテストが .git/config と作業ツリーに書いた印は次から見えない)、判定完了・入力エラー・stop のどれで終わっても消す" {
+  make_snapshot_fixture
+  make_probe_runner
+
+  run_probe "$REPO" "t.test.mjs" "impl.mjs,new-impl.mjs"
+  [ "$status" -eq 0 ]
+  [ "$(clones_left)" -eq 0 ]
+  run_probe "$REPO" "t.test.mjs" "impl.mjs,new-impl.mjs"
+  [ "$status" -eq 0 ]
+  [ "$(clones_left)" -eq 0 ]
+  # 1 回の呼び出しの中では red と green が同じ clone で走る。呼び出しをまたぐと clone が変わり、印は見えない
+  [ "$(sed -n 1p "$LOGS/cwd.log")" = "$(sed -n 2p "$LOGS/cwd.log")" ]
+  [ "$(sed -n 1p "$LOGS/cwd.log")" != "$(sed -n 3p "$LOGS/cwd.log")" ]
+  [ "$(sed -n 1p "$LOGS/marks.log")" = "config= file=absent" ]
+  [ "$(sed -n 3p "$LOGS/marks.log")" = "config= file=absent" ]
+  [ ! -e "$(sed -n 3p "$LOGS/cwd.log")" ]
+
+  # 入力エラー(exit 2)で終わる呼び出し
+  run_probe "$REPO" "t.test.mjs" "nonexistent.mjs"
+  [ "$status" -eq 2 ]
+  [ "$(clones_left)" -eq 0 ]
+
+  # stop で止める呼び出し
+  echo 'sleep 300' > "$LOGS/behavior"
+  run env PATH="$PROBE_BIN:$PATH" TMPDIR="$CLONE_TMP" bash "$SCRIPT" start --state-dir "$STATE_DIR" --commands "$COMMANDS_FILE" "$REPO" "t.test.mjs" "impl.mjs,new-impl.mjs" 3>&-
+  local i
+  for i in $(seq 1 100); do
+    [ "$(wc -l < "$LOGS/cwd.log" | tr -d ' ')" -eq 5 ] && break
+    sleep 0.1
+  done
+  [ "$(clones_left)" -eq 1 ]
+  run bash "$SCRIPT" stop --state-dir "$STATE_DIR" --timeout-sec 30
+  [ "$(printf '%s' "$output" | jq -c '{ok, stopped}')" = '{"ok":true,"stopped":true}' ]
+  [ "$(clones_left)" -eq 0 ]
+}
+
+@test "P3: 検証用の clone を作れないとき(clone 先に書き込めない)はテストを走らせず worktree でも判定せず、全ペアが入力エラーで exit 2" {
+  make_snapshot_fixture
+  make_probe_runner
+  local before real_mktemp; before="$("$PROBE_BIN/wt-state")"
+  # 検証用の clone の置き場だけを書き込み不可で返す mktemp(他の一時ファイルは本物に渡す)
+  real_mktemp="$(command -v mktemp)"
+  cat > "$PROBE_BIN/mktemp" <<EOF
+#!/usr/bin/env bash
+case "\$*" in
+  *devflow-verify-clone*) d="\$("$real_mktemp" "\$@")" || exit 1; chmod 555 "\$d"; echo "\$d" ;;
+  *) exec "$real_mktemp" "\$@" ;;
+esac
+EOF
+  chmod +x "$PROBE_BIN/mktemp"
+
+  run_probe "$REPO" "t.test.mjs" "impl.mjs" "t.test.mjs" "new-impl.mjs"
+  [ "$status" -eq 2 ]
+  [ "$(printf '%s' "$output" | jq -c '[.results[] | {index, red, green, key: (.reason | startswith("verification clone not created"))}]')" \
+    = '[{"index":0,"red":false,"green":false,"key":true},{"index":1,"red":false,"green":false,"key":true}]' ]
+  [ ! -e "$LOGS/cwd.log" ]
+  [ "$("$PROBE_BIN/wt-state")" = "$before" ]
+  grep -q "ok = true" "$REPO/impl.mjs"
+  [ -f "$REPO/new-impl.mjs" ]
+}
+
+@test "P4: テストの cwd(clone)は worktree の外で、state dir と --commands のファイルは cwd の中に無く、cwd は state dir の中に無い" {
+  make_snapshot_fixture
+  make_probe_runner
+
+  run_probe "$REPO" "t.test.mjs" "impl.mjs,new-impl.mjs"
+  [ "$status" -eq 0 ]
+  local cwd; cwd="$(sed -n 1p "$LOGS/cwd.log")"
+  [[ "$cwd" == /* ]]
+  [ -d "$STATE_DIR" ]
+  not_inside "$cwd" "$REPO"
+  not_inside "$STATE_DIR" "$cwd"
+  not_inside "$(dirname "$COMMANDS_FILE")" "$cwd"
+  not_inside "$cwd" "$STATE_DIR"
 }
