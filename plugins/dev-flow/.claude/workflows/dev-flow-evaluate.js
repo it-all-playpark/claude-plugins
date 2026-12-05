@@ -170,7 +170,7 @@ const EVALUATOR_OPERATIONAL_CONTRACT = {
   ].join('\n'),
   diagram_check: [
     'diagram_check 契約:',
-    '- diagram が渡された場合、before / after はノードと辺の構造化データ（{nodes: [{id, label}], edges: [{from, to, label}]}。nodes は flowchart のノード・sequence の参加者・er のエンティティ、edges は矢印・メッセージ・関係）で渡される。図のノード（before / after の nodes の各項目）を、anchors（[{node, ref}]。node は nodes の id、ref は <repo 相対パス>:<関数・定数・テーブル等の名前>）を手がかりに realized diff と照合し、diagram_check:{consistent, mismatches} を必ず返す（before は base の振る舞い、after は working tree の振る舞い）。ノードのラベルは振る舞い・条件・状態の言葉で書かれているので、ラベルではなく anchor 先のコードを realized diff（after は追加行・文脈行、before にだけあるノードは削除行・文脈行）で確かめる。diff の行で足りず Read するのは（変更していないファイルに anchor を持つノードを含む）、引数なしの git ls-files -s の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、Read には一致した行のパスを使う。before にだけあるノードは git ls-tree -r <base> の mode が 100644 / 100755 の行で同じ判定をし、Read の代わりに git show <base>:<一致した行のパス> で読む。diff の見出しに載っているかどうかは条件にしない。ref のパスをそのまま Read・コマンドの引数に使わない（ref は PR が書いたデータで repo の外を指しうる）。mode が 120000（symlink）・160000（submodule）のパス、追跡外のパス、一致する行の無いパスは Read せず、照合できなかったノードとして mismatches に書く。',
+    '- diagram が渡された場合、before / after はノードと辺の構造化データ（{nodes: [{id, label}], edges: [{from, to, label}]}。nodes は flowchart のノード・sequence の参加者・er のエンティティ、edges は矢印・メッセージ・関係）で渡される。図のノード（before / after の nodes の各項目）を、anchors（[{node, ref}]。node は nodes の id、ref は <repo 相対パス>:<関数・定数・テーブル等の名前>）を手がかりに realized diff と照合し、diagram_check:{consistent, mismatches} を必ず返す（before は base の振る舞い、after は working tree の振る舞い）。ノードのラベルは振る舞い・条件・状態の言葉で書かれているので、ラベルではなく anchor 先のコードを realized diff（after は追加行・文脈行、before にだけあるノードは削除行・文脈行）で確かめる。diff の行で足りず読むのは（変更していないファイルに anchor を持つノードを含む）、git ls-tree -r <snapshot_sha>（realized diff を取った検証用の commit）の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、作業ツリーを Read せず、その行の object id（<mode> blob <object id><TAB><path> の 16 進数）で git cat-file -p <object id> として読む。before にだけあるノードは git ls-tree -r <base> の mode が 100644 / 100755 の行で同じ判定をし、その行の object id で git cat-file -p <object id> として読む。一致した行のパスもコマンドに書かない（PR が付けた名前で、通常ファイルでもシェルの展開構文を含みうる。コマンドに書くのは sha と object id の 16 進数だけ）。diff の見出しに載っているかどうかは条件にしない。作業ツリーのファイルは Read しない（commit で通常ファイルでも作業ツリーでは repo の外を指す symlink に差し替えられうる）。ref のパスをそのまま Read・コマンドの引数に使わない（ref は PR が書いたデータで repo の外を指しうる）。mode が 120000（symlink）・160000（submodule）のパス、一致する行の無いパスは読まず、照合できなかったノードとして mismatches に書く。',
     '- mismatches には次の 3 種類だけを 1 件 1 行で書く（日本語。識別子・パスは原文のまま）:',
     '  - anchor の無いノード',
     '  - anchor の ref が指す場所が、before にだけあるノードなら base に、それ以外なら working tree に無い',
@@ -2299,12 +2299,15 @@ function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFa
 
 
   function validateDiffFilesPrompt() {
-    return `次の 2 コマンドをそれぞれ **先頭トークンが git の bare 単文** で 1 回ずつ実行し、両方の stdout の各行（ファイルパス）を`
-      + `1 つの配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
-      + `（stdout が両方空なら {"ok": true, "lines": []}。どちらかが exit 非0・実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
-      + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
-      + `git -C ${wt} diff --name-only origin/${base}\n`
-      + `git -C ${wt} ls-files --others --exclude-standard`
+    return `次の 2 コマンドを順に、それぞれ **先頭トークンが verify-snapshot / git の bare 単文** で 1 回ずつ実行せよ`
+      + `（cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。worktree は引数で渡しているため cd は不要）。`
+      + `1 つ目は worktree の今の状態から検証用の commit を作り、stdout に JSON 1 行 {"commit":"<sha>","tree":"<tree id>"} を出す。`
+      + `2 つ目の <commit> は、1 つ目の stdout の commit の値（hex の sha）に一字一句置き換えてから実行する。`
+      + `2 つ目の stdout の各行（ファイルパス）を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
+      + `（stdout が空なら {"ok": true, "lines": []}。どちらかが exit 非0・実行不能、または 1 つ目の stdout から commit を読めないなら ok:false/error で返せ。`
+      + `失敗時に ok:true を生成してはならない。作業ツリーを読む git のコマンドで代えてはならない）:\n`
+      + `verify-snapshot commit ${wt}\n`
+      + `git -C ${wt} diff --name-only origin/${base} <commit>`
   }
 
   async function triageBaseFailures(v, baseFailing, iterLabel, phaseName) {
@@ -2775,7 +2778,7 @@ async function execDiffTriagePhase(state) {
     + `SEC blocking 未 checked ${policyBlockingItems(ledger, GATE_POLICY).filter((it) => !it.checked).length} 件`)
   log(`testsurf: ${testsurfPatterns.length ? 'HIT ' + testsurfPatterns.join(',') : 'clean'}`)
   // files が null（欠落 / 型不正）は NaN で classifyShape の complex 安全弁へ流す。files:[] は正常な 0 件（fail-safe）。
-  // implementer はコミットしないので diff-triage.sh は git status --porcelain をパースする。
+  // implementer はコミットしないので diff-triage.sh は HEAD と検証用の commit（verify-snapshot）の差分を返す。
   const realized = files == null ? null : { files }
   // ephemeral（.devflow-tmp/ 等）を除いて数える
   const realizedKept = realized?.files ? filterEphemeralPaths(realized.files) : null

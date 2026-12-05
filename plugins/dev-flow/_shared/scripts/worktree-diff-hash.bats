@@ -48,6 +48,37 @@ teardown() {
 }
 
 # ---------------------------------------------------------------------------
+# 1b. 作業ツリーではなく、PATH 上の verify-snapshot が返した commit の tree を hash にする (issue #1458)
+# ---------------------------------------------------------------------------
+@test "verify-snapshot を作業ツリーと違う tree の commit を返す stub に差し替える -> hash はその commit の tree" {
+    STUB_BIN="$(mktemp -d)"
+    snap="$(bash "$(dirname "$BATS_TEST_FILENAME")/../../_lib/test-helpers/verify-snapshot-stub.sh" "$WT" "$STUB_BIN" snap.txt 'snapshot only
+')"
+    snap_tree="${snap#* }"
+    # 作業ツリーは clean のまま (stub の commit にだけ snap.txt がある)
+    run bash -c "PATH='$STUB_BIN':\"\$PATH\" bash '$SCRIPT' '$WT' '$BASE_REF'"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e --arg tree "$snap_tree" '.hash == $tree and .empty == false'
+
+    # 作業ツリーを変えても、hash は stub の commit の tree のまま
+    printf 'worktree only\n' > "$WT/wt-only.txt"
+    run bash -c "PATH='$STUB_BIN':\"\$PATH\" bash '$SCRIPT' '$WT' '$BASE_REF'"
+    rm -rf "$STUB_BIN"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e --arg tree "$snap_tree" '.hash == $tree'
+}
+
+@test "verify-snapshot が失敗 -> JSON を出さず非 0 exit" {
+    STUB_BIN="$(mktemp -d)"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/verify-snapshot"
+    chmod +x "$STUB_BIN/verify-snapshot"
+    run bash -c "PATH='$STUB_BIN':\"\$PATH\" bash '$SCRIPT' '$WT' '$BASE_REF'"
+    rm -rf "$STUB_BIN"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *'"hash"'* ]]
+}
+
+# ---------------------------------------------------------------------------
 # 2. 未ステージ変更あり -> empty:false かつ hash が clean 時と異なる
 # ---------------------------------------------------------------------------
 @test "unstaged modification -> empty:false and different hash from clean" {

@@ -25,7 +25,7 @@ export const SECURITY_SCOPE_SCHEMA = {
 // hooks/pretool-codex-invocation-guard.sh が、中継の返り値を stdout の JSON かこの形のどちらかに限る。
 export const SECURITY_SCOPE_RELAY_FAILED = { ok: false, target: true, reasons: [], reviewer_context_changed: true, error: 'relay_failed' };
 
-// head が null なら作業ツリー（未コミット・untracked を含む）と merge-base の diff（dev-flow の Diff triage —
+// head が null なら merge-base と検証用の commit（verify-snapshot が worktree の今の状態から作る。未コミット・untracked を含む）の diff（dev-flow の Diff triage —
 // implementer は commit しない）、head があれば `<base>...<head>` の diff。saveDiff は diff 全文を worktree の外の
 // 新しい一時ディレクトリの pr.diff に書かせる（pr-iterate の security-reviewer・Codex 経路の prep が読む）。
 export function securityScopePrompt({ worktree, base, head = null, saveDiff = false }) {

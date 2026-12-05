@@ -359,7 +359,7 @@ assert_hit() {
 
 # ---------------------------------------------------------------------------
 # [WT-1] working-tree POSITIVE: 未コミット (git add なし) の export function が hit する
-# AC#1: --working-tree フラグが worktree の変更を三点 diff ではなく status ベースで分類する
+# AC#1: --working-tree フラグが worktree の変更 (検証用の commit と merge-base の差分) を分類する
 # ---------------------------------------------------------------------------
 @test "WT-1 working-tree POSITIVE: 未コミット export function -> class public-api / severity critical が hit" {
     mkdir -p "$REPO/src"
@@ -371,6 +371,35 @@ assert_hit() {
     [[ "$output" == *'"class":"public-api"'* ]]
     [[ "$output" == *'"severity":"critical"'* ]]
     printf '%s\n' "$output" | jq -e '[.hits[] | select(.class == "public-api")] | length > 0'
+}
+
+# ---------------------------------------------------------------------------
+# [WT-1b] working-tree は作業ツリーではなく、PATH 上の verify-snapshot が返した commit を読む (issue #1458)
+# ---------------------------------------------------------------------------
+@test "WT-1b working-tree: verify-snapshot を作業ツリーと違う tree の commit を返す stub に差し替える -> 対象ファイルと追加行はその commit と base の差分" {
+    STUB_BIN="$(mktemp -d)"
+    bash "$PLUGIN_ROOT/_lib/test-helpers/verify-snapshot-stub.sh" "$REPO" "$STUB_BIN" src/snap.ts 'export function fromSnapshot() {}
+'
+    # 作業ツリーにしかない変更 (stub の commit には無い)
+    mkdir -p "$REPO/src"
+    printf 'const x = eval(userInput);\n' > "$REPO/src/wt-only.ts"
+
+    run bash -c "cd '$REPO' && PATH='$STUB_BIN':\"\$PATH\" '$SCRIPT' --working-tree '$BASE'"
+    rm -rf "$STUB_BIN"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.ok == true and .hits == [{file: "src/snap.ts", class: "public-api", severity: "critical"}]'
+}
+
+@test "WT-1c working-tree: verify-snapshot が失敗 -> ok:false で非 0 exit (取得失敗を hit なしと読まない)" {
+    STUB_BIN="$(mktemp -d)"
+    printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/verify-snapshot"
+    chmod +x "$STUB_BIN/verify-snapshot"
+    printf 'const x = eval(userInput);\n' > "$REPO/danger.ts"
+
+    run bash -c "cd '$REPO' && PATH='$STUB_BIN':\"\$PATH\" '$SCRIPT' --working-tree '$BASE'"
+    rm -rf "$STUB_BIN"
+    [ "$status" -ne 0 ]
+    printf '%s\n' "$output" | jq -e '.ok == false and .hits == []'
 }
 
 # ---------------------------------------------------------------------------

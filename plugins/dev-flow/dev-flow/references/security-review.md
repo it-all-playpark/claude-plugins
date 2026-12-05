@@ -60,7 +60,7 @@
   ファイルでないもの、テストコードの拡張子の `*.test.*` / `*.spec.*`、`.bats`。ドット始まりの要素の配下と、下の import の
   閉包に当たるものは除く）に当たる」diff だけ。指示ファイルは大文字小文字を区別せず `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`SKILL.md` と
   `.claude/`・`references/`・`output-styles/`・`agents/`・`commands/` 配下。diff は
-  `git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --no-textconv --text --src-prefix=a/ --dst-prefix=b/`
+  `git -c core.quotePath=false diff --no-renames --no-color --no-ext-diff --no-textconv --text --src-prefix=a/ --dst-prefix=b/ <from> <to>`
   で取り、`--name-only -z` の一覧と件数・集合を照合する。取得失敗・空・読めない diff・binary・mode 120000 / 160000・mode の
   変更・`.gitattributes` / `.gitmodules` は対象（fail-closed）
 - import の閉包: base と head の両方の tree で、reviewer の session に自動で読み込まれる指示ファイル（`isReviewerContextPath`）
@@ -69,7 +69,7 @@
   README.md 等）。起点は `isReviewerContextPath` に当たるファイルだけ。symlink・ディレクトリを指す import 先は配下まで含める。
   たどれない場合（repo の外を指す symlink・たどりの上限 `MAX_IMPORT_STEPS` の超過・import 一覧が読めない `imports_unavailable`）は
   対象かつ `reviewer_context_changed` を true にする（fail-closed）。import の書き方の解釈は `_lib/security-review-scope.mjs` が持つ
-- dev-flow の Diff triage は security-scope（merge-base と作業ツリーの diff）で判定し、lite route の入口と Merge tier が読む。
+- dev-flow の Diff triage は security-scope（merge-base と検証用の commit の diff）で判定し、lite route の入口と Merge tier が読む。
   pr-iterate は判定を引数で受け取らず（`args.security_review` は明示 error）、round 1 の前（`security-scope#0`）と round ごと
   （`security-scope#i`）に、reviewer に関わらず `security-codex-relay` で取る: `security-pr-head#n`（`gh pr view <PR> --repo <repo>
   --json baseRefOid,headRefOid`）→ `security-pr-fetch#n`（`git fetch origin <base> refs/pull/<PR>/head`）→ `security-scope#n`

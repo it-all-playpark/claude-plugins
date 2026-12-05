@@ -2899,12 +2899,15 @@ function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFa
 
 
   function validateDiffFilesPrompt() {
-    return `次の 2 コマンドをそれぞれ **先頭トークンが git の bare 単文** で 1 回ずつ実行し、両方の stdout の各行（ファイルパス）を`
-      + `1 つの配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
-      + `（stdout が両方空なら {"ok": true, "lines": []}。どちらかが exit 非0・実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
-      + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
-      + `git -C ${wt} diff --name-only origin/${base}\n`
-      + `git -C ${wt} ls-files --others --exclude-standard`
+    return `次の 2 コマンドを順に、それぞれ **先頭トークンが verify-snapshot / git の bare 単文** で 1 回ずつ実行せよ`
+      + `（cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。worktree は引数で渡しているため cd は不要）。`
+      + `1 つ目は worktree の今の状態から検証用の commit を作り、stdout に JSON 1 行 {"commit":"<sha>","tree":"<tree id>"} を出す。`
+      + `2 つ目の <commit> は、1 つ目の stdout の commit の値（hex の sha）に一字一句置き換えてから実行する。`
+      + `2 つ目の stdout の各行（ファイルパス）を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
+      + `（stdout が空なら {"ok": true, "lines": []}。どちらかが exit 非0・実行不能、または 1 つ目の stdout から commit を読めないなら ok:false/error で返せ。`
+      + `失敗時に ok:true を生成してはならない。作業ツリーを読む git のコマンドで代えてはならない）:\n`
+      + `verify-snapshot commit ${wt}\n`
+      + `git -C ${wt} diff --name-only origin/${base} <commit>`
   }
 
   async function triageBaseFailures(v, baseFailing, iterLabel, phaseName) {
