@@ -337,14 +337,19 @@ test('security-review.md: 守る要件と境界（R1〜R3）と経路を持ち�
   for (const s of ['- R1 ', '- R2 ', '- R3 ', '**境界の外（塞がない。issue にもしない）**', '`SECURITY_REVIEW_BOUNDARY`', '`SECURITY_FIX_GUIDANCE`']) {
     assert.ok(boundary.includes(s), `security-review.md の守る要件と境界に ${s} が無い`);
   }
-  // テストの中身による偽装は境界の外（理由つき）、テストの起動経路は境界の内側。2 つは役割で分ける（理由つき）
-  for (const s of ['テストの中身は PR の主張そのもの', '委譲の層を追う検査が積み上がる', '品質の review と人間の merge が守る',
-    'ファイルの種類ではなく役割で分ける',
-    'テストの起動経路は、どのテストを実行し、結果をどう集計・報告するかを決めるもので、ファイルの種類・置き場所を問わない',
-    'ファイルの種類で列挙すると次の種類で同じ曖昧さが出る', 'テストの中身が偽れるのは自身の結果だけ',
-    'PR が書いていない既存のテストの結果を変える経路', '同じファイルの中でも実行対象の選択や他のテストの結果の集計・報告を変える部分',
-    '**検証中の実行による環境の書き換えは境界の外**', 'テストごとに環境を分けない限り塞げない', 'diff がファイルを変える経路を指す']) {
-    assert.ok(boundary.includes(s), `security-review.md の守る要件と境界に ${s} が無い`);
+  // 将来の PR の変更を要する経路は今の PR の欠陥にしない。gate の結果の偽装は 1 項目で境界の外に置き、理由と gate の結果の持ち主、
+  // 他の害・sandbox の外での実行が成り立つ場合は通常どおり判定することを書く
+  const bullets = boundary.split(/\n(?=- )/);
+  assert.ok(bullets.some((p) => p.startsWith('- **将来の PR の変更を要する経路は今の PR の欠陥にしない**')), 'security-review.md の守る要件と境界に将来の PR の項目が無い');
+  const gate = bullets.filter((p) => p.includes('gate（テストの実行・red→green・AC 判定）の結果を偽る・変える経路'));
+  assert.equal(gate.length, 1, 'security-review.md の守る要件と境界に gate の結果の偽装の項目が 1 つ無い');
+  const gateItem = gate[0].replace(/\n\s*/g, '');
+  for (const s of ['**gate の結果の偽装は境界の外**', 'テストの中身・fixture・ヘルパー、テストの起動経路の変更、検証中に実行された PR のコードによる実行環境の書き換え',
+    '除外を足すたびに次の層が major になって止まり続ける',
+    '`changed_runners`', 'Final reconcile', 'evaluator', 'pr-reviewer', '人間の merge が持つ',
+    'Threat model の他の害（任意コード実行・意図しない場所への書き込み・秘密情報の読み出しや外部送信・sandbox や権限の迂回・prompt injection）',
+    'PR のコードを sandbox の外で実行する経路（R3）が成り立つなら、通常どおり判定する']) {
+    assert.ok(gateItem.includes(s), `security-review.md の gate の結果の偽装の項目に ${s} が無い:\n${gate[0]}`);
   }
   // R2 の根拠は workflow / script の head 照合。reviewed_sha は渡した head_sha の写しかを見る出力の整合で、根拠にしない
   const r2 = boundary.slice(boundary.indexOf('- R2 '), boundary.indexOf('- R3 '));
