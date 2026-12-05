@@ -145,7 +145,7 @@ run_tests() {
   fi
   # clone の依存(node_modules 等の ignore 済みのものは clone に無い)。Setup の deps と同じ advisory で、失敗しても判定は止めない。
   # PR の tree が決めるコード・実行ファイル(lifecycle script・.pnpmfile.cjs・yarn-path 等)を走らせられない package manager では入れない
-  detect-and-install --path "$PWD" --lockfile-only --skip-custom --no-project-code >/dev/null 2>&1 < /dev/null || true
+  detect-and-install --path "$PWD" --lockfile-only --skip-custom >/dev/null 2>&1 < /dev/null || true
   if ! pb_out="$(bash "$PREBUILD" "$PWD" 2>/dev/null)"; then
     BUILD_FAILURE="$(jq -r '.reason // empty' <<< "$pb_out" 2>/dev/null)"
     [ -n "$BUILD_FAILURE" ] || BUILD_FAILURE="workspace build failed"

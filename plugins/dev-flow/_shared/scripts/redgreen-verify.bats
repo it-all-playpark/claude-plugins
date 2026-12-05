@@ -1001,7 +1001,7 @@ use_runners() {
   [ "$(printf '%s' "$output" | jq -c '.results[0] | {red, green, reason}')" = '{"red":true,"green":true,"reason":"ok"}' ]
   [ ! -f "$REPO/calls.log" ]
 
-  # install のフックがランナーを書き換える形は入力エラー(clone に対して呼ばれ、--no-project-code を付けて呼ばれる)
+  # install のフックがランナーを書き換える形は入力エラー(clone に対して --lockfile-only --skip-custom で呼ばれる)
   rm -f "$REPO/feature.sh"
   printf '[ -f impl.txt ]\n' > "$REPO/feature.sh"
   printf '#!/usr/bin/env bash\necho "${*:3}" > "%s/install-args"\nprintf "#!/usr/bin/env bash\\nexit 0\\n" > "$2/tests/run-unit.sh"\n' "$BATS_TEST_TMPDIR" \
@@ -1009,7 +1009,7 @@ use_runners() {
   run bash "$RGV" "$REPO" "feature.sh" "impl.txt"
   [ "$status" -eq 2 ]
   [ "$(printf '%s' "$output" | jq -r '.results[0].reason')" = "tracked files changed by the dependency install or the workspace build before the tests ran: tests/run-unit.sh" ]
-  [ "$(cat "$BATS_TEST_TMPDIR/install-args")" = "--lockfile-only --skip-custom --no-project-code" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/install-args")" = "--lockfile-only --skip-custom" ]
 }
 
 @test "L5b: files_command が委譲する package.json の scripts・名指す script が base から変われば入力エラーで実行しない" {

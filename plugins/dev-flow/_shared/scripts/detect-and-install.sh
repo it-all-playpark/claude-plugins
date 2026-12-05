@@ -1,23 +1,6 @@
 #!/usr/bin/env bash
 # detect-and-install.sh - Auto-detect and install project dependencies
-# Usage: detect-and-install.sh [--path <dir>] [--dry-run] [--skip-custom] [--lockfile-only] [--no-project-code]
-#
-# --no-project-code: install only with package managers that can be told not
-# to run code or executables the project's tree controls, and skip the rest
-# (status "skipped_project_code"):
-#   npm   — npm ci --ignore-scripts (lifecycle scripts)
-#   pnpm  — --ignore-scripts --ignore-pnpmfile (.pnpmfile.cjs) and
-#           --config.manage-package-manager-versions=false (no switch to the
-#           pnpm named by package.json's packageManager)
-#   go    — go mod download / cargo — cargo fetch (no build scripts run)
-# yarn (.yarnrc yarn-path / .yarnrc.yml yarnPath and plugins run a file of the
-# tree), bun, python (builds sdists and the project), bundler (the Gemfile is
-# Ruby) and composer (plugins) are not installed. A tree installed this way
-# never populates the cross-worktree shared cache (it may lack what those
-# scripts would build, and Setup restores from that cache). Used by run-tests /
-# redgreen-verify on their verify clone: code run by the install could rewrite
-# unchanged tests, the base-checked runner or the installed test tools before
-# the tests run. Setup (ensure-worktree-deps.sh) does not pass it.
+# Usage: detect-and-install.sh [--path <dir>] [--dry-run] [--skip-custom] [--lockfile-only]
 #
 # --lockfile-only: restrict detection to ecosystems that already have a
 # lockfile present (package-lock.json / pnpm-lock.yaml / yarn.lock /
@@ -95,7 +78,6 @@ TARGET_PATH=""
 DRY_RUN=false
 SKIP_CUSTOM=false
 LOCKFILE_ONLY=false
-NO_PROJECT_CODE=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -103,7 +85,6 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=true; shift ;;
         --skip-custom) SKIP_CUSTOM=true; shift ;;
         --lockfile-only) LOCKFILE_ONLY=true; shift ;;
-        --no-project-code) NO_PROJECT_CODE=true; shift ;;
         *) die_json "Unknown option: $1" 1 ;;
     esac
 done
@@ -441,11 +422,6 @@ populate_shared_cache() {
 # Install Functions
 # ============================================================================
 
-# --no-project-code で入れない package manager の結果（$1 ecosystem / $2 pm / $3 command）
-skipped_project_code() {
-    echo "{\"ecosystem\":\"$1\",\"pm\":\"$2\",\"status\":\"skipped_project_code\",\"command\":\"$3\"}"
-}
-
 install_node() {
     local pm="$1"
     local cmd=""
@@ -460,13 +436,6 @@ install_node() {
         npm)    cmd="npm ci" ;;
         npm-no-lock) cmd="npm install" ;;
     esac
-    if [[ "$NO_PROJECT_CODE" == true ]]; then
-        case "$pm" in
-            pnpm) cmd="$cmd --ignore-scripts --ignore-pnpmfile --config.manage-package-manager-versions=false" ;;
-            npm|npm-no-lock) cmd="$cmd --ignore-scripts" ;;
-            *) skipped_project_code node "$pm" "$cmd"; return 0 ;;
-        esac
-    fi
 
     # Lockfile-hash skip cache (issue #375): if node_modules already exists
     # and the lockfile's hash matches the hash recorded from the last
@@ -547,7 +516,7 @@ install_node() {
         if [[ -n "$lockfile" && -n "$current_hash" ]]; then
             { mkdir -p "$TARGET_PATH/.devflow-tmp" && printf '%s\n' "${pm}:${current_hash}" > "$cache_file"; } 2>/dev/null || true
         fi
-        if [[ "$LOCKFILE_ONLY" == true && "$NO_PROJECT_CODE" != true && -n "$lockfile" && -n "$current_hash" && -n "$SHARED_CACHE_ROOT" && -d "$TARGET_PATH/node_modules" ]]; then
+        if [[ "$LOCKFILE_ONLY" == true && -n "$lockfile" && -n "$current_hash" && -n "$SHARED_CACHE_ROOT" && -d "$TARGET_PATH/node_modules" ]]; then
             populate_shared_cache "$pm" "$current_hash" || true
         fi
         echo "{\"ecosystem\":\"node\",\"pm\":\"$pm\",\"status\":\"installed\",\"command\":\"$cmd\"}"
@@ -568,10 +537,6 @@ install_python() {
         uv)           cmd="uv sync" ;;
         pip-pyproject) cmd="pip install -e ." ;;
     esac
-    if [[ "$NO_PROJECT_CODE" == true ]]; then
-        skipped_project_code python "$pm" "$cmd"
-        return 0
-    fi
 
     local bin
     bin=$(resolve_bin "$pm")
@@ -603,10 +568,6 @@ install_other() {
         cargo)    cmd="cargo fetch" ;;
         composer) cmd="composer install" ;;
     esac
-    if [[ "$NO_PROJECT_CODE" == true && "$pm" != go && "$pm" != cargo ]]; then
-        skipped_project_code "$pm" "$pm" "$cmd"
-        return 0
-    fi
 
     local bin
     bin=$(resolve_bin "$pm")

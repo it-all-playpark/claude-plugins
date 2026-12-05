@@ -75,10 +75,10 @@
 # 一覧に <WT> 内の通常ファイルでない行（.. を含む・<WT> の外・存在しない）が 1 件でもあれば結び付かない失敗とみなす。
 #
 # 手順:
-#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom --no-project-code`。
-#      Setup の deps と同じ advisory で、失敗してもテストは止めない）。PR の tree が決めるコード・実行ファイル（lifecycle script・
-#      .pnpmfile.cjs・yarn-path 等）を走らせられない package manager では入れない — install 中に、変えていない既存テストや
-#      ランナー・テストの道具を書き換えられないように。untracked の新規ファイルは検証用の commit に入っていて、clone の index に
+#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom`。
+#      Setup の deps と同じ advisory で、失敗してもテストは止めない）。lifecycle script 等を止めない — 止めると postinstall の
+#      成果物に頼る repo のテストが偽の red になる。install・ビルド・PR のテストが実行環境を書き換える経路は security review の
+#      境界の外（references/security-review.md）で、追跡ファイルの書き換えだけを下の recheck で拾う。untracked の新規ファイルは検証用の commit に入っていて、clone の index に
 #      intent-to-add で載るので、git grep / git ls-files 系のテストからも見える。
 #      install の前に clone の追跡ファイルの中身を控え（verify-snapshot digest）、各 script・entry を起動する直前に同じかを確かめる
 #      （recheck）。違えば（install・workspace-prebuild・前の script が書き換えた）その script を起動せず status "error"。
@@ -466,7 +466,7 @@ ABSENT_RUNNERS=""
 for path in "${BASE_RUNNERS[@]+"${BASE_RUNNERS[@]}"}"; do
     [[ -e "$path" || -L "$path" ]] || ABSENT_RUNNERS+="$path"$'\n'
 done
-if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom --no-project-code > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
+if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
     echo "[run-tests] warning: detect-and-install failed in the clone — tests run anyway (log: $LOG_DIR/install.log)" >&2
 fi
 

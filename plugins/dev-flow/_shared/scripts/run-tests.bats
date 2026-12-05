@@ -832,7 +832,7 @@ probe_file() {
         > "$TMP_DIR/.installbin/detect-and-install"
     run_tests
     echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
-    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom --no-project-code" ]
+    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom" ]
     [[ "$stderr" == *"detect-and-install failed"* ]]
 }
 
