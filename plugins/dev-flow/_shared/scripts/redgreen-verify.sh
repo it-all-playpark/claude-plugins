@@ -22,7 +22,7 @@
 #   stop は実行を止める。impl を退避しているのは clone の中だけなので、どこで止めても worktree は元のまま。
 #   (test_files, impl_files) ペアを複数受け、引数順に 1 ペアずつ退避→red→復元→green を実行する。
 #   退避先の base は既定で worktree の HEAD(implementer は commit しないので、Evaluate の変更は HEAD との差分にある。
-#   clone の HEAD は検証用の commit なので、worktree の HEAD の sha に固定して比べる)。
+#   比べる先は clone に移る前に worktree の HEAD の sha に固定する)。
 #   --base <ref> を渡すと HEAD と <ref> の merge-base を base にする。Final reconcile は PR の commit 済み tree を
 #   判定するので、HEAD 基準では impl が全件 HEAD と同一になり何も外せない(PR の差分 = merge-base からの差分)。
 #   merge-base が解決できなければ判定せず {"results":[]} で exit 2。

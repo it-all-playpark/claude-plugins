@@ -16,6 +16,8 @@
 #
 # clone: <dir>（呼び出し側が worktree と repo の外に作った空のディレクトリ）に <commit> を取り出し、stdout に
 #   {"clone":"<dir>"} を 1 行出す。object は複製せず worktree の repo を alternates で参照する（--shared）。
+#   clone の HEAD は worktree の HEAD（<commit> の親）、index と作業ツリーは <commit> の tree（worktree からの変更は
+#   staged）にする — worktree と同じく HEAD との差分が PR の未コミットの変更になる。
 #   - <base>（commit）の tree の .worktreeinclude に合い、worktree で ignore 済みの通常ファイルを同じ相対パスに写す
 #     （.env 等、追跡されないがテストに要るもの）。パターンは base の tree から読む — PR が書き換えた一覧で写す対象を
 #     選ばせない。symlink は写さない（リンク先が worktree の外でも中身を clone に持ち込まない）。
@@ -77,6 +79,11 @@ cmd_clone() {
     log=$(git clone -q --shared --no-checkout "$wt" "$dir" 2>&1) || fail "git clone failed: $(tail -n 1 <<< "$log")"
     log=$(git -C "$dir" -c advice.detachedHead=false checkout -q --detach "$commit" 2>&1) \
         || fail "checkout of $commit in the clone failed: $(tail -n 1 <<< "$log")"
+    # HEAD は worktree の HEAD（<commit> の親）に戻し、未コミットの変更は index と作業ツリーに staged で残す。
+    # <commit> を HEAD のままにすると、`git diff HEAD` 等で未コミットの変更を拾うランナーから PR の変更が消え、
+    # 差分なしでテストを選ばずに exit 0 する
+    log=$(git -C "$dir" reset -q --soft "$commit^" 2>&1) \
+        || fail "cannot move HEAD of the clone to the parent of $commit: $(tail -n 1 <<< "$log")"
     copy_worktree_includes "$base" "$dir" || fail "cannot copy the .worktreeinclude files into the clone"
     detect-and-install --path "$dir" --lockfile-only >/dev/null 2>&1 < /dev/null \
         || echo "verify-snapshot: warning: detect-and-install failed in the clone — tests run without a fresh install" >&2

@@ -605,6 +605,18 @@ make_grep_invariant() {
     [ -z "$output" ]
 }
 
+@test "検証用の clone: HEAD は worktree の HEAD で、git diff HEAD に未コミットの変更（変更・新規）が出る" {
+    make_script run-a.sh 'git rev-parse HEAD > "$MARK/head"; git diff --name-only HEAD > "$MARK/diff"'
+    echo base > "$WT/tracked.txt"
+    init_repo
+    echo changed > "$WT/tracked.txt"
+    echo new > "$WT/new.txt"
+    run_tests
+    echo "$JSON" | jq -e '.status == "passed"'
+    [ "$(cat "$MARK/head")" = "$(git -C "$WT" rev-parse HEAD)" ]
+    [ "$(cat "$MARK/diff")" = "$(printf '%s\n' new.txt tracked.txt)" ]
+}
+
 @test "検証用の commit: .devflow-tmp/ 配下と ignore 対象のファイルはテストから見えず、worktree の index にも載らない" {
     make_grep_invariant
     printf 'ignored/\n' > "$WT/.gitignore"
