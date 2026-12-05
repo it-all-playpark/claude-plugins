@@ -56,20 +56,61 @@ worktree_state() {
     [ "$(worktree_state)" = "$before" ]
 }
 
-@test "commit: ignore していない .devflow-tmp も tree に入れず、HEAD にある .devflow-tmp のファイルは HEAD のまま残す" {
+@test "commit: ignore していない .devflow-tmp も tree に入れず、HEAD か index に .devflow-tmp の追跡パスがある worktree は exit 1 で作らない" {
     mkdir -p "$WT/.devflow-tmp"
-    echo committed > "$WT/.devflow-tmp/kept.txt"
-    git -C "$WT" add -A
-    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m "tracked tmp"
-    echo changed > "$WT/.devflow-tmp/kept.txt"
     echo tmp > "$WT/.devflow-tmp/note.txt"
     echo new > "$WT/new.txt"
-
     run --separate-stderr bash "$SCRIPT" commit "$WT"
     [ "$status" -eq 0 ]
-    sha="${output%% *}"
-    [ "$(git -C "$WT" ls-tree -r --name-only "$sha" | LC_ALL=C sort | tr '\n' ' ')" = ".devflow-tmp/kept.txt new.txt tracked.txt " ]
-    [ "$(git -C "$WT" cat-file blob "$sha:.devflow-tmp/kept.txt")" = committed ]
+    [ "$(git -C "$WT" ls-tree -r --name-only "${output%% *}" | LC_ALL=C sort | tr '\n' ' ')" = "new.txt tracked.txt " ]
+
+    # index にだけある
+    git -C "$WT" add .devflow-tmp/note.txt
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    [[ "$stderr" == *".devflow-tmp"* ]]
+
+    # HEAD にある（index・作業ツリーからは外した）
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m "tracked tmp"
+    git -C "$WT" rm -q --cached .devflow-tmp/note.txt
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+}
+
+@test "digest / recheck: 追跡ファイルの書き換え・削除・symlink への差し替えと、控えのファイルの書き換えを検出する（filter は通さない）" {
+    echo a > "$WT/a.txt"
+    echo b > "$WT/b.txt"
+    ln -s a.txt "$WT/link"
+    git -C "$WT" add -A
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m files
+    out="$TMP_DIR/tree.digest"
+    run --separate-stderr bash "$SCRIPT" digest "$WT" HEAD "$out"
+    [ "$status" -eq 0 ]
+    sum="$output"
+    run --separate-stderr bash "$SCRIPT" recheck "$WT" "$out" "$sum"
+    [ "$status" -eq 0 ]
+    # ignore 済み・untracked のファイルが増えても同じ
+    echo x > "$WT/untracked.txt"
+    run --separate-stderr bash "$SCRIPT" recheck "$WT" "$out" "$sum"
+    [ "$status" -eq 0 ]
+
+    echo changed > "$WT/a.txt"
+    rm "$WT/b.txt"
+    rm "$WT/link"
+    ln -s b.txt "$WT/link"
+    run --separate-stderr bash "$SCRIPT" recheck "$WT" "$out" "$sum"
+    [ "$status" -eq 1 ]
+    [ "$output" = "$(printf 'a.txt\nb.txt\nlink')" ]
+
+    # 控えを今の中身で書き直しても、呼び出し側が持つ hash と合わない
+    git -C "$WT" checkout -q -- a.txt b.txt link
+    echo changed > "$WT/a.txt"
+    bash "$SCRIPT" digest "$WT" HEAD "$TMP_DIR/forged.digest" > /dev/null
+    cp "$TMP_DIR/forged.digest" "$out"
+    run --separate-stderr bash "$SCRIPT" recheck "$WT" "$out" "$sum"
+    [ "$status" -eq 1 ]
 }
 
 @test "commit: ignore していない .devflow-tmp は走査しない（読めないファイル・書いては rename されるファイルがあっても作れる）" {

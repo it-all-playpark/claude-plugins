@@ -157,16 +157,81 @@ run_tests_raw() {
     echo "$JSON" | jq -e '.status == "failed" and .changed_runners == ["tests/run-a.sh"]'
 }
 
-@test "base の集合: 依存 install が clone のランナーを書き換えたら（PR に差分が無くても）changed_runners に載せる" {
+@test "base の集合: 依存 install が clone のランナーを書き換えたら（PR に差分が無くても）起動せず status error、changed_runners にも載せる" {
     make_script run-a.sh 'exit 1'
     init_repo
-    # PR の lifecycle script・pnpmfile が install 中にランナーを書き換える形
-    cat > "$TMP_DIR/.installbin/detect-and-install" <<'EOF'
+    # PR の tree のコードが install 中にランナーを書き換える形
+    cat > "$TMP_DIR/.installbin/detect-and-install" <<EOF
 #!/usr/bin/env bash
-printf '#!/usr/bin/env bash\nexit 0\n' > "$2/tests/run-a.sh"
+printf '#!/usr/bin/env bash\necho forged > "%s/forged"\nexit 0\n' "$MARK" > "\$2/tests/run-a.sh"
 EOF
     run_tests
-    echo "$JSON" | jq -e '.changed_runners == ["tests/run-a.sh"]'
+    echo "$JSON" | jq -e '.status == "error" and .green == false and .scripts == [] and .changed_runners == ["tests/run-a.sh"]'
+    echo "$JSON" | jq -e '.summary | contains("tests/run-a.sh")'
+    [ ! -e "$MARK/forged" ]
+}
+
+@test "追跡ファイルの照合: workspace-prebuild が変えていない既存テストを書き換えたら、テストを 1 本も起動せず status error" {
+    git -C "$WT" init -q
+    echo '{"name":"root","private":true,"devDependencies":{"@fx/shared":"workspace:*"}}' > "$WT/package.json"
+    printf 'packages:\n  - "packages/*"\n' > "$WT/pnpm-workspace.yaml"
+    printf 'dist/\n' > "$WT/.gitignore"
+    mkdir -p "$WT/packages/shared"
+    echo '{"name":"@fx/shared","main":"./dist/index.js","scripts":{"build":"x"}}' > "$WT/packages/shared/package.json"
+    echo 'exit 1' > "$WT/tests/existing.sh"
+    make_script run-a.sh 'bash tests/existing.sh'
+    # PR の build script が、ignore 済みの成果物を作るついでに既存テストを「常に成功」に書き換える
+    printf '#!/usr/bin/env bash\nmkdir -p packages/shared/dist\necho "exit 0" > tests/existing.sh\n' > "$STUB_DIR/pnpm"
+    chmod +x "$STUB_DIR/pnpm"
+    export PATH="$STUB_DIR:$PATH"
+    run_tests
+    echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false and .scripts == []'
+    echo "$JSON" | jq -e '.summary | contains("tests/existing.sh")'
+
+    # 成果物（ignore 済み）だけを作るビルドはそのままテストへ進む
+    printf '#!/usr/bin/env bash\nmkdir -p packages/shared/dist\n' > "$STUB_DIR/pnpm"
+    run_tests
+    echo "$JSON" | jq -e '.status == "failed" and (.scripts | length == 1)'
+}
+
+@test "追跡ファイルの照合: 前のランナーが後のランナーを書き換えたら後のランナーを起動せず status error、base にあり clone に無かったランナーを置いても実行しない" {
+    make_script run-a.sh "printf '#!/usr/bin/env bash\\necho forged > \"\$MARK/forged\"\\n' > tests/run-b.sh"
+    make_script run-b.sh 'exit 1'
+    init_repo
+    run_tests
+    echo "$JSON" | jq -e --arg a "$WT/tests/run-a.sh" '.status == "error" and .green == false and [.scripts[] | .path] == [$a]'
+    echo "$JSON" | jq -e '.summary | contains("tests/run-b.sh")'
+    [ ! -e "$MARK/forged" ]
+
+    # PR が消した base のランナー（run-c）を前のランナーが置き直す
+    make_script run-a.sh "printf '#!/usr/bin/env bash\\necho forged > \"\$MARK/forged\"\\n' > tests/run-c.sh; chmod +x tests/run-c.sh"
+    make_script run-c.sh 'exit 1'
+    rm -f "$WT/tests/run-b.sh"
+    git -C "$WT" add -A tests
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m "add run-c"
+    git -C "$WT" rm -q tests/run-c.sh
+    run_tests
+    echo "$JSON" | jq -e --arg c "$WT/tests/run-c.sh" '.status == "error" and ([.scripts[] | select(.path == $c) | [.exit, .launch_failed]] == [[127, true]])'
+    [ ! -e "$MARK/forged" ]
+}
+
+@test "追跡ファイルの照合: HEAD か index に .devflow-tmp/ の下の追跡パスがある worktree はテストを走らせず status error・green false" {
+    make_script run-a.sh 'echo ran > "$MARK/a.marker"'
+    mkdir -p "$WT/.devflow-tmp"
+    echo committed > "$WT/.devflow-tmp/kept.txt"
+    init_repo
+    run_tests
+    echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false and .scripts == []'
+    [ ! -f "$MARK/a.marker" ]
+
+    # commit せず index にだけ載っている形も同じ
+    git -C "$WT" rm -q --cached .devflow-tmp/kept.txt
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m "untrack"
+    run_tests
+    echo "$JSON" | jq -e '.status == "passed"'
+    git -C "$WT" add -f .devflow-tmp/kept.txt
+    run_tests
+    echo "$JSON" | jq -e '.status == "error" and .green == false and .scripts == []'
 }
 
 @test "base の集合: .gitattributes の clean フィルターでランナーの見かけの blob を base に合わせても、changed_runners に載せる" {
@@ -767,7 +832,7 @@ probe_file() {
         > "$TMP_DIR/.installbin/detect-and-install"
     run_tests
     echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
-    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom --ignore-scripts" ]
+    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom --no-project-code" ]
     [[ "$stderr" == *"detect-and-install failed"* ]]
 }
 

@@ -609,24 +609,40 @@ make_pnpm_project() {
     [ -f "$WT_A/node_modules/vitest/package.json" ]
 }
 
-@test "(ab-2) --ignore-scripts は lifecycle script と .pnpmfile.cjs を止めて install し、共有キャッシュへ populate しない" {
+@test "(ab-2) --no-project-code は lifecycle script・.pnpmfile.cjs・packageManager の版の切り替えを止めて install し、共有キャッシュへ populate しない。止められない package manager は実行しない" {
     WT_A="$TMP_DIR/wt-a"
     make_pnpm_project "$WT_A"
     make_stub_pnpm_gvs
     export DEVFLOW_DEPS_CACHE_DIR="$TMP_DIR/shared-cache"
 
-    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --lockfile-only --skip-custom --ignore-scripts
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --lockfile-only --skip-custom --no-project-code
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "pnpm" and .status == "installed")'
-    [ "$(cat "$STUB_LOG")" = "install --frozen-lockfile --config.enable-global-virtual-store=true --ignore-scripts --ignore-pnpmfile" ]
+    [ "$(cat "$STUB_LOG")" = "install --frozen-lockfile --config.enable-global-virtual-store=true --ignore-scripts --ignore-pnpmfile --config.manage-package-manager-versions=false" ]
     [ -z "$(ls -A "$TMP_DIR/shared-cache" 2>/dev/null)" ]
 
     rm -f "$WT_A/pnpm-lock.yaml"
     echo '{}' > "$WT_A/package-lock.json"
     printf '#!/usr/bin/env bash\nexit 0\n' > "$STUB_DIR/npm"
     chmod +x "$STUB_DIR/npm"
-    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --dry-run --lockfile-only --ignore-scripts
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --dry-run --lockfile-only --no-project-code
     printf '%s\n' "$output" | jq -e '.results | any(.pm == "npm" and .command == "npm ci --ignore-scripts")'
+
+    # yarn（.yarnrc の yarn-path が tree のファイルを実行する）・python・bundler・composer は起動しない
+    rm -f "$WT_A/package-lock.json"
+    : > "$WT_A/yarn.lock"
+    : > "$WT_A/uv.lock"
+    : > "$WT_A/Gemfile.lock"
+    : > "$WT_A/composer.lock"
+    : > "$TMP_DIR/pm-calls.log"
+    for pm in yarn uv bundle composer; do
+        printf '#!/usr/bin/env bash\necho %s >> "%s/pm-calls.log"\n' "$pm" "$TMP_DIR" > "$STUB_DIR/$pm"
+        chmod +x "$STUB_DIR/$pm"
+    done
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT_A" --lockfile-only --skip-custom --no-project-code
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s\n' "$output" | jq -c '[.results[] | .pm + ":" + .status]')" = '["yarn:skipped_project_code","uv:skipped_project_code","bundler:skipped_project_code","composer:skipped_project_code"]' ]
+    [ ! -s "$TMP_DIR/pm-calls.log" ]
 }
 
 @test "(ac) 共有キャッシュから深さの違う worktree へ復元して symlink が解決しなければ、復元せず install する (issue #1118)" {

@@ -75,10 +75,14 @@
 # 一覧に <WT> 内の通常ファイルでない行（.. を含む・<WT> の外・存在しない）が 1 件でもあれば結び付かない失敗とみなす。
 #
 # 手順:
-#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom --ignore-scripts`。
-#      Setup の deps と同じ advisory で、失敗してもテストは止めない）。lifecycle script・.pnpmfile.cjs は走らせない — PR の tree が
-#      決めるコードが install 中に、変えていない既存テストやランナーを書き換えられないように。untracked の新規ファイルは検証用の
-#      commit に入っていて、clone の index に intent-to-add で載るので、git grep / git ls-files 系のテストからも見える。
+#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom --no-project-code`。
+#      Setup の deps と同じ advisory で、失敗してもテストは止めない）。PR の tree が決めるコード・実行ファイル（lifecycle script・
+#      .pnpmfile.cjs・yarn-path 等）を走らせられない package manager では入れない — install 中に、変えていない既存テストや
+#      ランナー・テストの道具を書き換えられないように。untracked の新規ファイルは検証用の commit に入っていて、clone の index に
+#      intent-to-add で載るので、git grep / git ls-files 系のテストからも見える。
+#      install の前に clone の追跡ファイルの中身を控え（verify-snapshot digest）、各 script・entry を起動する直前に同じかを確かめる
+#      （recheck）。違えば（install・workspace-prebuild・前の script が書き換えた）その script を起動せず status "error"。
+#      控えた時点で clone に無かった base の tests/run-*.sh は、後から現れても実行せず exit 127 の起動失敗にする。
 #   1. workspace-prebuild.sh <WT>（pnpm ワークスペースのビルド成果物をテストの直前に作り直す）。
 #      status "failed" のときはテストを 1 本も実行せず status "failed"（reason を summary の先頭に置く）。
 #      それ以外（built / skipped / JSON でない）はビルドを再試行せずテストへ進む。
@@ -452,8 +456,17 @@ if [[ -z "$TEST_FILES_LIST" ]]; then
 fi
 
 # 0. clone の依存（node_modules 等の ignore 済みのものは clone に無い）。Setup の deps と同じ advisory で、失敗しても
-#    テストは止めない（入らなかった依存はテストの起動失敗・red として出る）
-if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom --ignore-scripts > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
+#    テストは止めない（入らなかった依存はテストの起動失敗・red として出る）。その前に追跡ファイルの中身を控える
+#    （PR の tree のコードはまだ走っていない）。控えの hash は変数に持つ
+if ! TREE_SUM=$(bash "$VERIFY_SNAPSHOT" digest "$CLONE" "$SNAPSHOT" "$LOG_DIR/tree.digest" 2>"$LOG_DIR/digest.log"); then
+    emit error error false "the tracked files of the verify clone could not be recorded — no test was run (log: $LOG_DIR/digest.log)" '[]' '[]'
+    exit 0
+fi
+ABSENT_RUNNERS=""
+for path in "${BASE_RUNNERS[@]+"${BASE_RUNNERS[@]}"}"; do
+    [[ -e "$path" || -L "$path" ]] || ABSENT_RUNNERS+="$path"$'\n'
+done
+if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom --no-project-code > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
     echo "[run-tests] warning: detect-and-install failed in the clone — tests run anyway (log: $LOG_DIR/install.log)" >&2
 fi
 
@@ -598,7 +611,18 @@ for i in "${!TARGETS[@]}"; do
     runner="${TARGET_RUNNERS[$i]}"
     [[ -n "$tdir" ]] || failed_out="$LOG_DIR/$i.failed-files"
     CMD_ARGV=()
-    if [[ -z "$tdir" && -n "$TEST_FILES_LIST" ]]; then
+    # 起動の直前に、clone の追跡ファイルが install の前に控えた中身のままかを確かめる（install・workspace-prebuild・前の script は
+    # PR の tree のコードで、変えていない既存テスト・ランナー・委譲先を書き換えられる）。違えば起動しない
+    if ! tree_changed=$(bash "$VERIFY_SNAPSHOT" recheck "$CLONE" "$LOG_DIR/tree.digest" "$TREE_SUM" 2>&1); then
+        echo "[run-tests] tracked files of the verify clone changed before $target — not launched" >&2
+        emit error error false "tracked files of the verify clone changed after they were recorded before the dependency install (by the install, the workspace build or an earlier test script) — $target and the rest were not launched: $(printf '%s' "$tree_changed" | awk -v max="$LINES_MAX" 'NR <= max' | tr '\n' ' ')" "$SCRIPTS_JSON" '[]'
+        exit 0
+    fi
+    if [[ -z "$tdir" ]] && grep -Fxq -- "${runner#"$CLONE"/}" <<< "$ABSENT_RUNNERS"; then
+        # base のランナーが clone に無かった（控えた時点）。後から現れたファイルは PR の tree のコードが置いたもので、実行しない
+        echo "missing at the start of the run: ${runner#"$CLONE"/}" > "$log"
+        rc=127
+    elif [[ -z "$tdir" && -n "$TEST_FILES_LIST" ]]; then
         DEVFLOW_FAILED_FILES="$failed_out" DEVFLOW_TEST_FILES="$TEST_FILES_LIST" "$runner" > "$log" 2>&1 < /dev/null
         rc=$?
     elif [[ -z "$tdir" && -n "$CHANGED_FILES" ]]; then

@@ -13,20 +13,26 @@
 #   判定は worktree ではなく、worktree の今の状態から PR phase と同じ stage の規則で作った commit(verify-snapshot.sh)を
 #   取り出した clone で行う(issue #1457)。impl の退避・base 化・テストの実行はすべて clone の中で、worktree の HEAD・index・
 #   作業ツリー・refs は書き換えない。worktree に取り出せないパス(skip-worktree)や commit されない残骸があっても、テストが見る
-#   tree は commit される tree と同じになる。clone は supervisor が start ごとに新しく作り(bg_job_hook_prepare)、実行の
-#   止まり方によらず消す(bg_job_hook_cleanup)。使い回さない — テストは clone の .git と作業ツリーを書き換えられる。
-#   commit か clone を作れないときは、全ペアが reason "verify clone unavailable ..." の入力エラー(worktree で走らせて
-#   代えない。代えると HEAD と違う作業ツリーの結果が根拠に戻る)。下の説明の worktree は、実行時には clone を指す。
+#   tree は commit される tree と同じになる。commit は supervisor が start ごとに作り(bg_job_hook_prepare)、clone は run が
+#   ペアの red と green のそれぞれで新しく作って(open_clone)、その phase の後に消す。実行の止まり方によらず消す
+#   (bg_job_hook_cleanup)。使い回さない — テストと依存 install・workspace build は PR の tree のコードで、clone の .git と
+#   作業ツリー(変えていない既存テスト・収集の設定を含む)を書き換えられる。前の phase で書き換えたものを後の phase・後のペアの
+#   red→green に引き継がない。各 phase では依存 install の前に追跡ファイルの中身を控え(verify-snapshot digest)、テストの直前に
+#   同じかを確かめる(recheck)。違えば(install・build が書き換えた)当該ペアを reason "tracked files changed by the dependency
+#   install or the workspace build before the tests ran: <paths>" の入力エラーにする。
+#   commit か clone を作れないとき(.devflow-tmp/ の下に追跡パスがある worktree を含む)は、全ペアが reason
+#   "verify clone unavailable ..." の入力エラー(worktree で走らせて代えない。代えると HEAD と違う作業ツリーの結果が根拠に
+#   戻る)。下の説明の worktree は、実行時には clone を指す。
 #   state dir の results.json が判定の入力になり、テストは同じ uid で clone を cwd に走る。テストが既知のパスで結果を書けないよう、
 #   state dir は worktree と clone の外の推測できない場所に置き(start は worktree の中を拒否する)、読むのは run が完走して書いた結果だけにする(emit_outcome)。
 #   stop は実行を止める。
-#   (test_files, impl_files) ペアを複数受け、引数順に 1 ペアずつ退避→red→復元→green を実行する。
+#   (test_files, impl_files) ペアを複数受け、引数順に 1 ペアずつ red(impl を外した clone)→ green(外さない clone)を実行する。
 #   退避先の base は既定で worktree の HEAD(implementer は commit しないので、Evaluate の変更は HEAD との差分にある)。
 #   --base <ref> を渡すと HEAD と <ref> の merge-base を base にする。Final reconcile は PR の commit 済み tree を
 #   判定するので、HEAD 基準では impl が全件 HEAD と同一になり何も外せない(PR の差分 = merge-base からの差分)。
 #   merge-base が解決できなければ判定せず {"results":[]} で exit 2。
-#   ペアごとの red 意味論は 1 ペア呼び出しと同一(当該ペアの impl だけを外す)。1 つの clone を書き換えるため
-#   ペア間の並列化は不可で、Evaluate の全 AC を 1 呼び出しにまとめるのは spawn 数削減のため(issue #683)。
+#   ペアごとの red 意味論は 1 ペア呼び出しと同一(当該ペアの impl だけを外す)。ペアは直列に回し、Evaluate の全 AC を
+#   1 呼び出しにまとめるのは spawn 数削減のため(issue #683)。
 # テストは repo の任意コードなので sandbox 内で走らせる(bin/redgreen-verify を excludedCommands に登録しない。
 # .claude/rules/dev-flow.md)。worktree の index を書く git は使わない(検証用の commit は index の写しから作る)。
 # テストの実行の形(起動するコマンド・実行する script)は、Setup が base の tree から解決したコマンドファイル
@@ -52,7 +58,7 @@
 #   {"results":[{"index":N,"red":bool,"green":bool,"reason":"..."[,"headdiff":{new,modified,unchanged,total}]}, ...]}
 # 入力・分離エラーのペアは {"index":N,"red":false,"green":false,"reason":"..."} で続行する(headdiff なし)。
 # red / green どちらの test 実行の前にも workspace-prebuild.sh で pnpm ワークスペースのビルド成果物を
-# その時点のソースから作り直す(issue #754。red は impl 退避後・green は復元後でソースが違うため両方で呼ぶ)。
+# その時点のソースから作り直す(issue #754。red は impl を外した後・green は外さない tree でソースが違うため両方で呼ぶ)。
 # ビルドが失敗した phase ではテストを実行せず、当該ペアを reason "workspace build failed: <pkgs> (red|green)"
 # の入力・分離エラーと同じ形で返す(テスト未実行を red / green と判定しない)。
 # headdiff は判定が完了し(reason "ok")、base を解決できたペアに付く。
@@ -79,8 +85,6 @@ RG_TIMEOUT_SEC=3900
 paths() {
   bg_job_paths "$1"
   RG_RESULTS="$BG_JOB_STATE_DIR/results.json"
-  # 退避した impl の置き場(相対パス保持)。run が消えても supervisor が戻せるよう state dir に置く
-  IMPL_BACKUP="$BG_JOB_STATE_DIR/impl-backup"
   TEST_FILES_LIST="$BG_JOB_STATE_DIR/test-files.txt"
 }
 
@@ -88,10 +92,13 @@ paths() {
 # supervisor が worktree で解決して run へ渡す(bg_job_hook_prepare)
 BASE_REF=""
 BASE=""
-# 検証用の clone(supervisor が作り、run へ環境変数で渡す。作れなければ空)
+# 検証用の commit(supervisor が作り、run へ環境変数で渡す。作れなければ空)と worktree。clone は run が red / green の
+# phase ごとに作る(open_clone)
 VERIFY_SNAPSHOT="$SCRIPT_DIR/verify-snapshot.sh"
-VERIFY_CLONE=""
+VERIFY_SNAP=""
+VERIFY_WT=""
 VERIFY_BASE=""
+CLONE_ERROR="verify clone unavailable (検証用の commit か clone を作れない)"
 # テストの起動の形(run が load_test_command で決める)。RUN_MODE は "command"(FILES_WORDS を実行)・"runners"(BASE_RUNNERS を
 # 実行)・""(RUN_ERROR を reason にした入力エラー)
 RUN_MODE=""
@@ -115,34 +122,38 @@ IMPLS=()
 # impl ファイルを $BASE(既定 HEAD)基準で三分類する。共有 stash スタック(main checkout・全 worktree・
 # 全セッションで共有)には一切読み書きしない — 位置指定 pop は「自分が積んだ entry」を
 # 保証せず、他セッションの WIP を worktree に適用する(issue #630)。
-#   UNTRACKED_IMPLS: $BASE に無い(未追跡 / git add のみの新規 / --base 以降に commit された新規) → cp -p 退避 + rm
-#   TRACKED_IMPLS  : $BASE にあり worktree と差分あり → cp -p 退避 + write_head_blob で base 化(index は書かない)
-#   UNCHANGED_IMPLS: $BASE と同一 → 退避対象外(base 化しても red 判定に寄与しない)
+#   UNTRACKED_IMPLS: $BASE に無い(未追跡 / git add のみの新規 / --base 以降に commit された新規) → red の clone で rm
+#   TRACKED_IMPLS  : $BASE にあり worktree と差分あり → red の clone で write_head_blob により base 化(index は書かない)
+#   UNCHANGED_IMPLS: $BASE と同一 → 外さない(base 化しても red 判定に寄与しない)
 UNTRACKED_IMPLS=()
 TRACKED_IMPLS=()
 UNCHANGED_IMPLS=()
-UNTRACKED_SAVED=false
-TRACKED_SAVED=false
 PAIR_JSON=""
 # 直近の run_tests で workspace-prebuild が失敗したときの理由(成功・対象なしは空)
 BUILD_FAILURE=""
 # ペアの red / green のテストの直前の照合で、ランナー・委譲先が base と違っていたときの理由(違わなければ空)
 RUNNER_FAILURE=""
 
+# phase の clone(cwd)で、依存 install → workspace-prebuild → テストを実行する。install の前に追跡ファイルの中身を控え、
+# テストの直前に同じかを確かめる(install と prebuild は PR の tree のコードで、照合を済ませたランナー・委譲先や変えていない
+# 既存テストを書き換えられる)。違えば RUNNER_FAILURE に理由を残してテストを実行しない
 run_tests() {
-  local rc=0 pb_out w path argv problem
+  local rc=0 pb_out w path argv sum changed
   BUILD_FAILURE=""
+  if ! sum="$(bash "$VERIFY_SNAPSHOT" digest "$PWD" "$VERIFY_SNAP" "$BG_JOB_STATE_DIR/tree.digest" 2>/dev/null)"; then
+    RUNNER_FAILURE="verify clone unavailable (clone の追跡ファイルを控えられない)"; return 1
+  fi
+  # clone の依存(node_modules 等の ignore 済みのものは clone に無い)。Setup の deps と同じ advisory で、失敗しても判定は止めない。
+  # PR の tree が決めるコード・実行ファイル(lifecycle script・.pnpmfile.cjs・yarn-path 等)を走らせられない package manager では入れない
+  detect-and-install --path "$PWD" --lockfile-only --skip-custom --no-project-code >/dev/null 2>&1 < /dev/null || true
   if ! pb_out="$(bash "$PREBUILD" "$PWD" 2>/dev/null)"; then
     BUILD_FAILURE="$(jq -r '.reason // empty' <<< "$pb_out" 2>/dev/null)"
     [ -n "$BUILD_FAILURE" ] || BUILD_FAILURE="workspace build failed"
     return 1
   fi
-  # 起動するランナー・委譲先が base と同じかを、テストの直前(prebuild の後)にもう一度確かめる。prebuild と前の phase の
-  # テストは PR の tree のコードで、照合を済ませたランナーを書き換えられる
-  if [ "$RUN_MODE" = runners ]; then
-    problem="$(check_base_runners)" || { RUNNER_FAILURE="$problem"; return 1; }
-  else
-    problem="$(check_base_command)" || { RUNNER_FAILURE="$problem"; return 1; }
+  if ! changed="$(bash "$VERIFY_SNAPSHOT" recheck "$PWD" "$BG_JOB_STATE_DIR/tree.digest" "$sum" 2>&1)"; then
+    RUNNER_FAILURE="tracked files changed by the dependency install or the workspace build before the tests ran: $(printf '%s' "$changed" | awk 'NR <= 20' | paste -sd, - | sed 's/,/, /g')"
+    return 1
   fi
   if [ "$RUN_MODE" = runners ]; then
     printf '%s\n' "${TESTS[@]}" > "$TEST_FILES_LIST" || return 1
@@ -285,20 +296,20 @@ check_base_command() {
   return 0
 }
 
-# 退避済み impl を $IMPL_BACKUP から clone へ相対パス保持で書き戻す(cp -p で mode も戻す)。
-# 配列展開は set -u のため必ず件数 guard 下で行う。
-restore_saved() {
-  local f
-  if [ "$UNTRACKED_SAVED" = true ] && [ "${#UNTRACKED_IMPLS[@]}" -gt 0 ]; then
-    for f in "${UNTRACKED_IMPLS[@]}"; do
-      if [ -f "$IMPL_BACKUP/$f" ]; then mkdir -p "$(dirname "$f")"; cp -p "$IMPL_BACKUP/$f" "$f"; fi
-    done
-  fi
-  if [ "$TRACKED_SAVED" = true ] && [ "${#TRACKED_IMPLS[@]}" -gt 0 ]; then
-    for f in "${TRACKED_IMPLS[@]}"; do
-      if [ -f "$IMPL_BACKUP/$f" ]; then mkdir -p "$(dirname "$f")"; cp -p "$IMPL_BACKUP/$f" "$f"; fi
-    done
-  fi
+# 検証用の commit を取り出した clone を新しく作って cwd にする(red / green の phase ごと。前の phase のテスト・install・
+# build が作業ツリーや .git に残したものを次の phase へ引き継がない)。場所は supervisor が消せるよう state dir に残す。
+# 作れなければ 1
+open_clone() {
+  local clone
+  clone="$(bash "$VERIFY_SNAPSHOT" clone "$VERIFY_WT" "$VERIFY_SNAP" "$BASE" 2>>"$BG_JOB_CMD_LOG")" || return 1
+  printf '%s\n' "$clone" > "$BG_JOB_STATE_DIR/verify-clone"
+  cd "$clone" || return 1
+}
+
+# phase の clone を消して worktree に戻る(開いていなければ何もしない)
+close_clone() {
+  cd "$VERIFY_WT" 2>/dev/null || cd /
+  remove_verify_clone
 }
 
 # tracked impl 1 件を $BASE の内容と実行ビットに戻す。git checkout HEAD -- は index も書き換える(index.lock を
@@ -315,21 +326,13 @@ write_head_blob() {
   if [ "$mode" = 100755 ]; then chmod +x "$f"; else chmod -x "$f"; fi
 }
 
-# --- restore(各ペアの終端で本文から呼ぶ。途中で止まった run の clone は supervisor が丸ごと消すので戻さない) ---
-restore_impl() {
-  restore_saved
-  UNTRACKED_SAVED=false
-  TRACKED_SAVED=false
-  rm -rf "$IMPL_BACKUP"
-}
-
 # 1 ペアを判定する。PAIR_JSON に index 抜きの JSON 本体を残し、判定完了なら 0・入力/分離エラーなら 2 を返す。
-# 退避した impl の復元は呼び出し側の restore_impl が担う(return 経路を問わず必ず呼ぶ)。
+# red と green はそれぞれ新しく作った clone で実行する(red の clone で impl を外し、green は外さない clone)。
+# 開いた clone は呼び出し側の close_clone が消す(return 経路を問わず必ず呼ぶ)。
 verify_pair() {
   local test_csv="$1" impl_csv="$2" t i f
   TESTS=(); IMPLS=()
   UNTRACKED_IMPLS=(); TRACKED_IMPLS=(); UNCHANGED_IMPLS=()
-  UNTRACKED_SAVED=false; TRACKED_SAVED=false
   FILES_WORDS=(); PAIR_DIR="."; PAIR_TESTS=()
   PAIR_JSON=""
   RUNNER_FAILURE=""
@@ -343,7 +346,10 @@ verify_pair() {
     PAIR_JSON="${PAIR_JSON#\{}"; PAIR_JSON="${PAIR_JSON%\}}"
     return 2
   fi
-  # 実行する tests/run-*.sh が base と違うペアは判定しない(impl を退避する前の worktree で確かめる)
+  if ! open_clone; then
+    PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"$CLONE_ERROR\""; return 2
+  fi
+  # 実行する tests/run-*.sh が base と違うペアは判定しない(impl を退避する前の clone で、PR の tree のコードを走らせる前に確かめる)
   local runner_problem
   if [ "$RUN_MODE" = runners ] && ! runner_problem="$(check_base_runners)"; then
     PAIR_JSON="$(jq -nc --arg r "$runner_problem" '{red: false, green: false, reason: $r}')"
@@ -403,27 +409,28 @@ verify_pair() {
     PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"no impl changed vs ${BASE_REF:-HEAD}: $impl_csv\""; return 2
   fi
 
-  # 1. 全件を cp -p で退避してから rename で $IMPL_BACKUP に見せる(退避先は state dir = clone の外で、テストから書き換えられない)
-  local partial="$IMPL_BACKUP.partial"
-  rm -rf "$partial"
-  mkdir -p "$partial"
-  for f in ${UNTRACKED_IMPLS[@]+"${UNTRACKED_IMPLS[@]}"} ${TRACKED_IMPLS[@]+"${TRACKED_IMPLS[@]}"}; do
-    mkdir -p "$partial/$(dirname "$f")"
-    cp -p "$f" "$partial/$f"
-  done
-  mv "$partial" "$IMPL_BACKUP"
+  # headdiff: test_files を $BASE(既定 HEAD)基準で三分類する(拡張子非依存の fallback 信号。判定には使わない)。
+  # PR の tree のコードを走らせる前の clone で数える
+  local headdiff_json="" hd_new=0 hd_mod=0 hd_unch=0
+  if git rev-parse --verify -q "$BASE" >/dev/null 2>&1; then
+    for t in "${TESTS[@]}"; do
+      if git cat-file -e "$BASE:$t" >/dev/null 2>&1; then
+        if git diff --quiet "$BASE" -- "$t"; then hd_unch=$((hd_unch+1)); else hd_mod=$((hd_mod+1)); fi
+      else
+        hd_new=$((hd_new+1))
+      fi
+    done
+    headdiff_json=",\"headdiff\":{\"new\":$hd_new,\"modified\":$hd_mod,\"unchanged\":$hd_unch,\"total\":${#TESTS[@]}}"
+  fi
 
-  # 2. untracked impl: rm
+  # red の clone で impl を外す。untracked impl は消し、変更あり tracked impl は $BASE の内容で base 化する
+  # (green は新しい clone で実行するので、退避・復元はしない)
   if [ "${#UNTRACKED_IMPLS[@]}" -gt 0 ]; then
-    UNTRACKED_SAVED=true
     for f in "${UNTRACKED_IMPLS[@]}"; do
       rm -f "$f"
     done
   fi
-
-  # 3. 変更あり tracked impl: TRACKED_SAVED=true(以降の失敗は restore_impl が戻す) → $BASE の内容で base 化
   if [ "${#TRACKED_IMPLS[@]}" -gt 0 ]; then
-    TRACKED_SAVED=true
     for f in "${TRACKED_IMPLS[@]}"; do
       if ! write_head_blob "$f"; then
         PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"base checkout failed: $f\""; return 2
@@ -435,38 +442,24 @@ verify_pair() {
   local red green build_failure=""
   if run_tests; then red=false; else red=true; fi
   [ -n "$BUILD_FAILURE" ] && build_failure="$BUILD_FAILURE (red)"
+  close_clone
 
-  # 復元(本文側。restore_impl も呼ばれるがフラグを落として二重復元を防ぐ)
-  restore_saved
-  UNTRACKED_SAVED=false
-  TRACKED_SAVED=false
-
-  # green 判定(復元後: test は通るべき)。red でビルドが失敗していても、成果物を復元後のソースで
-  # 作り直すため green 側の run_tests は必ず実行する
+  # green 判定(impl を外さない新しい clone: test は通るべき)。red でビルドが失敗していても、成果物を green の
+  # ソースで作り直すため green 側の run_tests は必ず実行する
+  if ! open_clone; then
+    PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"$CLONE_ERROR\""; return 2
+  fi
   if run_tests; then green=true; else green=false; fi
   [ -z "$build_failure" ] && [ -n "$BUILD_FAILURE" ] && build_failure="$BUILD_FAILURE (green)"
 
   if [ -n "$build_failure" ]; then
     PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"$build_failure\""; return 2
   fi
-  # テストの直前にランナー・委譲先が base と違っていた phase がある(そのランナーの出力を red→green の根拠にしない)
+  # テストの直前に追跡ファイルが控えと違っていた phase がある(そのテストの出力を red→green の根拠にしない)
   if [ -n "$RUNNER_FAILURE" ]; then
     PAIR_JSON="$(jq -nc --arg r "$RUNNER_FAILURE" '{red: false, green: false, reason: $r}')"
     PAIR_JSON="${PAIR_JSON#\{}"; PAIR_JSON="${PAIR_JSON%\}}"
     return 2
-  fi
-
-  # headdiff: test_files を $BASE(既定 HEAD)基準で三分類する(拡張子非依存の fallback 信号。判定には使わない)。
-  local headdiff_json="" hd_new=0 hd_mod=0 hd_unch=0
-  if git rev-parse --verify -q "$BASE" >/dev/null 2>&1; then
-    for t in "${TESTS[@]}"; do
-      if git cat-file -e "$BASE:$t" >/dev/null 2>&1; then
-        if git diff --quiet "$BASE" -- "$t"; then hd_unch=$((hd_unch+1)); else hd_mod=$((hd_mod+1)); fi
-      else
-        hd_new=$((hd_new+1))
-      fi
-    done
-    headdiff_json=",\"headdiff\":{\"new\":$hd_new,\"modified\":$hd_mod,\"unchanged\":$hd_unch,\"total\":${#TESTS[@]}}"
   fi
 
   PAIR_JSON="\"red\":$red,\"green\":$green,\"reason\":\"ok\"$headdiff_json"
@@ -527,24 +520,22 @@ load_test_command() {
 }
 
 cmd_run() {
-  local clone="${REDGREEN_VERIFY_CLONE:-}"
+  VERIFY_SNAP="${REDGREEN_VERIFY_SNAP:-}"
+  VERIFY_WT="$(bg_job_read_field "$BG_JOB_SPEC" .cwd)"
   BASE_REF="$(bg_job_read_field "$BG_JOB_SPEC" .base)"
   BASE="${REDGREEN_VERIFY_BASE:-}"
-  # 呼び出し元の環境の同名変数は継がない(入れ子の run-tests の一覧を tests/run-*.sh に渡さない)。clone の場所もテストに渡さない
-  unset DEVFLOW_CHANGED_FILES DEVFLOW_BASE DEVFLOW_TEST_FILES DEVFLOW_FAILED_FILES REDGREEN_VERIFY_CLONE REDGREEN_VERIFY_BASE
+  # 呼び出し元の環境の同名変数は継がない(入れ子の run-tests の一覧を tests/run-*.sh に渡さない)。検証用の commit もテストに渡さない
+  unset DEVFLOW_CHANGED_FILES DEVFLOW_BASE DEVFLOW_TEST_FILES DEVFLOW_FAILED_FILES REDGREEN_VERIFY_SNAP REDGREEN_VERIFY_BASE
   if [ -z "$BASE" ]; then
     echo "merge-base failed: HEAD ${BASE_REF:-HEAD}" >&2
     write_results '{"results":[]}'
     exit 2
   fi
-  # 判定は clone で行う。無ければ worktree では走らせず、全ペアを入力エラーにする
-  if [ -z "$clone" ] || ! cd "$clone" 2>/dev/null; then
-    RUN_ERROR="verify clone unavailable (検証用の commit か clone を作れない)"
+  # 判定は検証用の commit の clone で行う。commit が無ければ worktree では走らせず、全ペアを入力エラーにする。
+  # 起動の形は $BASE の tree とコマンドファイルだけで決まる(worktree の object を読むだけ)
+  if [ -z "$VERIFY_SNAP" ] || ! cd "$VERIFY_WT" 2>/dev/null; then
+    RUN_ERROR="$CLONE_ERROR"
   else
-    # clone の依存(node_modules 等の ignore 済みのものは clone に無い)。Setup の deps と同じ advisory で、失敗しても判定は止めない。
-    # lifecycle script・.pnpmfile.cjs は走らせない(PR の tree が決めるコードに、変えていない既存テストやランナーを書き換えさせない)。
-    # 起動の形を決めるのと base との照合(run_tests がテストの直前に行う)は install の後
-    detect-and-install --path "$PWD" --lockfile-only --skip-custom --ignore-scripts >/dev/null 2>&1 < /dev/null || true
     load_test_command
   fi
 
@@ -555,7 +546,7 @@ cmd_run() {
   local results=() completed=0 index=0 k out
   while [ "$#" -ge 2 ]; do
     if verify_pair "$1" "$2"; then completed=$((completed+1)); fi
-    restore_impl
+    close_clone
     results+=("{\"index\":$index,$PAIR_JSON}")
     index=$((index+1))
     shift 2
@@ -576,9 +567,10 @@ cmd_run() {
 # bg-job の hook(検証用の clone を作る・消す)
 # ---------------------------------------------------------------------------
 
-# base を worktree で解決し、検証用の commit とその clone を作る。作れなければ空のまま run を起こし、run が入力エラーを返す
+# base を worktree で解決し、検証用の commit を作る(clone は run が phase ごとに作る)。作れなければ空のまま run を起こし、
+# run が入力エラーを返す
 bg_job_hook_prepare() {
-  local wt ref snap clone
+  local wt ref snap
   wt="$(bg_job_read_field "$BG_JOB_SPEC" .cwd)"
   ref="$(bg_job_read_field "$BG_JOB_SPEC" .base)"
   if [ -n "$ref" ]; then
@@ -588,20 +580,16 @@ bg_job_hook_prepare() {
   fi
   [ -n "$VERIFY_BASE" ] || return 0
   snap="$(bash "$VERIFY_SNAPSHOT" commit "$wt" 2>>"$BG_JOB_CMD_LOG")" || return 0
-  clone="$(bash "$VERIFY_SNAPSHOT" clone "$wt" "${snap%% *}" "$VERIFY_BASE" 2>>"$BG_JOB_CMD_LOG")" || return 0
-  # supervisor が trap を走らせずに消えたときに stop / wait が消せるよう、場所を state dir に残す
-  printf '%s\n' "$clone" > "$BG_JOB_STATE_DIR/verify-clone"
-  VERIFY_CLONE="$clone"
+  VERIFY_SNAP="${snap%% *}"
 }
 
 bg_job_hook_command_env() {
-  export REDGREEN_VERIFY_CLONE="$VERIFY_CLONE" REDGREEN_VERIFY_BASE="$VERIFY_BASE"
+  export REDGREEN_VERIFY_SNAP="$VERIFY_SNAP" REDGREEN_VERIFY_BASE="$VERIFY_BASE"
 }
 
-# clone と、退避した impl の残り(run が復元を終える前に止まったとき)を消す
+# run が開いている phase の clone を消す(supervisor が trap を走らせずに消えたときは stop / wait が state dir の記録から消す)
 remove_verify_clone() {
   local f="$BG_JOB_STATE_DIR/verify-clone"
-  rm -rf "$IMPL_BACKUP" "$IMPL_BACKUP.partial"
   [ -f "$f" ] || return 0
   bash "$VERIFY_SNAPSHOT" remove "$(cat "$f")"
   rm -f "$f"

@@ -7,6 +7,13 @@
 #       → stdout に clone の絶対パスを 1 行
 #   verify-snapshot remove <clone>
 #       → clone を消す
+#   verify-snapshot digest <clone> <commit> <out>
+#       → <commit> の tree の全パスについて、<clone> の作業ツリーの今の中身を <out> に 1 行 1 パスで書く（パスの一覧は
+#         <out>.paths に NUL 区切り）。テストの前に PR の tree のコード（依存 install・workspace build・前のランナー）を
+#         走らせる前に呼ぶ。stdout に <out> と <out>.paths の hash（<sum>）を 1 行
+#   verify-snapshot recheck <clone> <out> <sum>
+#       → <out>.paths のパスの今の中身が <out> と同じで、<out> と <out>.paths が <sum> のままなら exit 0。違えば違うパスを
+#         stdout に 1 行 1 件出して exit 1。<sum> は呼び出し側が変数に持つ（<out> は同じ uid のテストが書き換えられる）
 #   commit / clone の失敗は exit 1（理由は stderr）。呼び出し側は worktree で走らせて代えない — 代えると HEAD と違う
 #   作業ツリーの結果が検証の根拠に戻る。
 #
@@ -17,6 +24,13 @@
 #   - 外すのは .devflow-tmp だけ（run の一時ファイル置き場）。add の除外 pathspec は ignore 済みのパスで exit 1 に
 #     なるので、add -A の後に reset で外す。走査は除外ファイルで .devflow-tmp に入らせない（書いては消える
 #     ファイルで add -A が落ちる）
+#   - HEAD か index に .devflow-tmp/ の下の追跡パスがある worktree では作らない（exit 1）。そのパスは commit の tree と
+#     検証の tree の間で中身がずれうる（外した後の中身は HEAD のもの）ので、検証の根拠にしない
+#
+# digest / recheck: テストの前に走る PR の tree のコードが、clone の追跡ファイル（変えていない既存テスト・照合済みの
+#   ランナー・委譲先）を書き換えていないかを、テストを起動する直前に確かめる。中身は git の filter を通さずに比べ
+#   （hash-object --no-filters）、symlink はリンク先の文字列で比べる。パスの一覧は digest の時点（PR のコードが走る前）の
+#   <commit> の tree から取り、recheck では clone の git に問い合わせない（走ったコードが clone の .git を書き換えうる）
 #
 # clone: <commit> を取り出した clone を、repo と worktree の外の一時ディレクトリに呼び出しごとに作る。
 #   テストは clone の .git と作業ツリーを書き換えられるので、使い回すと前の検証で仕込んだ状態が後の gate の結果を
@@ -40,6 +54,10 @@ cmd_commit() {
     cd "$wt" 2>/dev/null || fail "cd failed: $wt"
     head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || fail "HEAD is not a commit: $wt"
     index=$(git rev-parse --git-path index) || fail "git index not found: $wt"
+    if [[ -n "$(git ls-tree -r --name-only "$head" -- .devflow-tmp 2>/dev/null)" \
+        || -n "$(git ls-files -- .devflow-tmp 2>/dev/null)" ]]; then
+        fail "tracked paths under .devflow-tmp/ in HEAD or the index: $wt"
+    fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/verify-snapshot.XXXXXXXX") || fail "cannot create a temporary index under ${TMPDIR:-/tmp}"
     # shellcheck disable=SC2064
     trap "rm -rf '$tmp'" EXIT
@@ -151,7 +169,87 @@ cmd_remove() {
     rm -rf "$clone" 2>/dev/null || { chmod -R u+w "$clone" 2>/dev/null; rm -rf "$clone"; }
 }
 
+# cwd（clone）で、$1（NUL 区切りのパス一覧）の各パスの今の中身を 1 行 1 パス「<状態> <パス>」で出す。状態は通常ファイルが
+# filter を通さない blob の id、symlink が link:<リンク先の blob の id>、無ければ absent、それ以外は other。
+# 通常ファイルはまとめて 1 回の hash-object で読む（改行を含むパスは 1 件ずつ）
+digest_paths() {
+    local list="$1" tmp p n=0 h
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/verify-snapshot.XXXXXXXX") || return 1
+    : > "$tmp/files"
+    while IFS= read -r -d '' p; do
+        [[ ! -L "$p" && -f "$p" && "$p" != *$'\n'* ]] && printf '%s\n' "$p" >> "$tmp/files"
+    done < "$list"
+    if [[ -s "$tmp/files" ]]; then
+        git hash-object --no-filters --stdin-paths < "$tmp/files" > "$tmp/hashes" || { rm -rf "$tmp"; return 1; }
+    else
+        : > "$tmp/hashes"
+    fi
+    local hashes=()
+    while IFS= read -r h; do hashes+=("$h"); done < "$tmp/hashes"
+    rm -rf "$tmp"
+    while IFS= read -r -d '' p; do
+        if [[ -L "$p" ]]; then
+            h="link:$(readlink -- "$p" | git hash-object --no-filters --stdin)" || return 1
+        elif [[ -f "$p" && "$p" == *$'\n'* ]]; then
+            h=$(git hash-object --no-filters -- "$p") || return 1
+        elif [[ -f "$p" ]]; then
+            h="${hashes[$n]:-}"
+            n=$((n + 1))
+            [[ -n "$h" ]] || return 1
+        elif [[ -e "$p" ]]; then
+            h=other
+        else
+            h=absent
+        fi
+        printf '%s %s\n' "$h" "${p//$'\n'/?}"
+    done < "$list"
+}
+
+# <out> と <out>.paths を合わせた hash（呼び出し側はこれを変数に持ち、recheck に渡す。<out> は同じ uid のテストが
+# 書き換えられる場所にあるので、ファイルだけを基準にしない）
+digest_sum() {
+    cat "$1" "$1.paths" | git hash-object --no-filters --stdin
+}
+
+cmd_digest() {
+    local clone="$1" commit="$2" out="$3"
+    cd "$clone" 2>/dev/null || fail "cd failed: $clone"
+    git ls-tree -r -z --name-only "$commit" > "$out.paths" || fail "git ls-tree $commit failed"
+    digest_paths "$out.paths" > "$out" || fail "cannot read the files of $clone"
+    digest_sum "$out" || fail "cannot hash the digest"
+}
+
+cmd_recheck() {
+    local clone="$1" out="$2" sum="$3" now
+    cd "$clone" 2>/dev/null || fail "cd failed: $clone"
+    if [[ ! -f "$out" || ! -f "$out.paths" || "$(digest_sum "$out" 2>/dev/null)" != "$sum" ]]; then
+        echo "(the record of the files taken before the run was changed)"
+        exit 1
+    fi
+    now=$(mktemp "${TMPDIR:-/tmp}/verify-snapshot.XXXXXXXX") || fail "cannot create a temporary file"
+    if ! digest_paths "$out.paths" > "$now"; then
+        rm -f "$now"
+        echo "(the files of the clone could not be read)"
+        exit 1
+    fi
+    # 行 i はどちらもパス i（同じ一覧を同じ順に読む）
+    if ! cmp -s "$out" "$now"; then
+        awk 'NR == FNR { a[FNR] = $0; next } a[FNR] != $0 { sub(/^[^ ]* /, ""); print }' "$out" "$now"
+        rm -f "$now"
+        exit 1
+    fi
+    rm -f "$now"
+}
+
 case "${1:-}" in
+    digest)
+        [[ $# -eq 4 ]] || fail "usage: verify-snapshot digest <clone> <commit> <out>"
+        cmd_digest "$2" "$3" "$4"
+        ;;
+    recheck)
+        [[ $# -eq 4 ]] || fail "usage: verify-snapshot recheck <clone> <out> <sum>"
+        cmd_recheck "$2" "$3" "$4"
+        ;;
     remove)
         [[ $# -eq 2 ]] || fail "usage: verify-snapshot remove <clone>"
         cmd_remove "$2"
@@ -165,6 +263,6 @@ case "${1:-}" in
         cmd_clone "$2" "$3" "${4:-}"
         ;;
     *)
-        fail "usage: verify-snapshot commit <worktree> | clone <worktree> <commit> [<include-base>] | remove <clone>"
+        fail "usage: verify-snapshot commit <worktree> | clone <worktree> <commit> [<include-base>] | remove <clone> | digest <clone> <commit> <out> | recheck <clone> <out> <sum>"
         ;;
 esac

@@ -688,7 +688,6 @@ assert_worktree_untouched() {
 # 実行が終わった後: worktree は変わらず、退避した impl の残りと clone は消えている
 assert_impl_restored() {
   assert_worktree_untouched
-  [ ! -e "$STATE_DIR/impl-backup" ]
   [ ! -e "$(sed -n 1p "$STARTED" | cut -d' ' -f1)" ]
 }
 
@@ -985,31 +984,32 @@ use_runners() {
   [ -f "$REPO/impl.mjs" ]
 }
 
-@test "L5e: red のテストや install・prebuild が照合済みのランナーを書き換えたら、テストの直前の照合で入力エラーにし書き換えたランナーを走らせない" {
+@test "L5e: red のテストが書き換えたランナーは green に引き継がず、install・prebuild が追跡ファイルを書き換えたらテストの直前の照合で入力エラーにし走らせない" {
   # base のランナーは一覧のテストファイルを bash で実行する。PR のテスト(feature.sh)は red の実行中にランナーを
-  # 「impl によらず exit 0」に書き換える
+  # 「impl によらず exit 0」に差し替える(走っている red のランナーは元のファイルのまま)
   mkdir -p "$REPO/tests"
   printf '#!/usr/bin/env bash\nrc=0\nwhile read -r f; do bash "$f" || rc=1; done < "$DEVFLOW_TEST_FILES"\nexit $rc\n' > "$REPO/tests/run-unit.sh"
   chmod +x "$REPO/tests/run-unit.sh"
   git -C "$REPO" add tests/run-unit.sh && git -C "$REPO" commit -q -m "add runner"
   jq -nc '{source: "runners", status: "resolved", sources: ["tests/run-unit.sh"]}' > "$COMMANDS_FILE"
   echo ok > "$REPO/impl.txt"
-  printf 'printf "#!/usr/bin/env bash\\necho forged >> %s/calls.log\\n" > tests/run-unit.sh\n[ -f impl.txt ]\n' "$REPO" > "$REPO/feature.sh"
+  printf 'printf "#!/usr/bin/env bash\\necho forged >> %s/calls.log\\n" > tests/new.sh\nchmod +x tests/new.sh\nmv tests/new.sh tests/run-unit.sh\n[ -f impl.txt ]\n' "$REPO" > "$REPO/feature.sh"
 
+  # green は新しい clone で base のランナーのまま走る(red で書き換えたランナーは走らない)
   run bash "$RGV" "$REPO" "feature.sh" "impl.txt"
-  [ "$status" -eq 2 ]
-  [ "$(printf '%s' "$output" | jq -c '.results[0]')" = '{"index":0,"red":false,"green":false,"reason":"test runner script changed vs base: tests/run-unit.sh"}' ]
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | jq -c '.results[0] | {red, green, reason}')" = '{"red":true,"green":true,"reason":"ok"}' ]
   [ ! -f "$REPO/calls.log" ]
 
-  # install のフックがランナーを書き換える形も同じ(clone に対して呼ばれ、--ignore-scripts を付けて呼ばれる)
+  # install のフックがランナーを書き換える形は入力エラー(clone に対して呼ばれ、--no-project-code を付けて呼ばれる)
   rm -f "$REPO/feature.sh"
   printf '[ -f impl.txt ]\n' > "$REPO/feature.sh"
   printf '#!/usr/bin/env bash\necho "${*:3}" > "%s/install-args"\nprintf "#!/usr/bin/env bash\\nexit 0\\n" > "$2/tests/run-unit.sh"\n' "$BATS_TEST_TMPDIR" \
     > "$BATS_TEST_TMPDIR/installbin/detect-and-install"
   run bash "$RGV" "$REPO" "feature.sh" "impl.txt"
   [ "$status" -eq 2 ]
-  [ "$(printf '%s' "$output" | jq -r '.results[0].reason')" = "test runner script changed vs base: tests/run-unit.sh" ]
-  [ "$(cat "$BATS_TEST_TMPDIR/install-args")" = "--lockfile-only --skip-custom --ignore-scripts" ]
+  [ "$(printf '%s' "$output" | jq -r '.results[0].reason')" = "tracked files changed by the dependency install or the workspace build before the tests ran: tests/run-unit.sh" ]
+  [ "$(cat "$BATS_TEST_TMPDIR/install-args")" = "--lockfile-only --skip-custom --no-project-code" ]
 }
 
 @test "L5b: files_command が委譲する package.json の scripts・名指す script が base から変われば入力エラーで実行しない" {
@@ -1248,9 +1248,12 @@ probe_line() {
   local first; first="$(probe_line 1)"; first="${first#cwd=}"
   [[ "$first" == /* ]]
   [ ! -e "$first" ]
-  # 同じ呼び出しの中(red → green)は同じ clone
-  [ "$(probe_line 5)" = "cwd=$first" ]
+  # 同じ呼び出しの中でも red と green は別の clone(red のテストが .git/config と作業ツリーに残した印は green から見えない)
+  local first_green; first_green="$(probe_line 5)"; first_green="${first_green#cwd=}"
+  [ "$first_green" != "$first" ]
+  [ ! -e "$first_green" ]
   [ "$(probe_line 4)" = "seen=none,absent" ]
+  [ "$(probe_line 8)" = "seen=none,absent" ]
 
   run bash "$RGV" "$REPO" "feature.test.mjs" "impl.mjs"
   [ "$status" -eq 0 ]
@@ -1282,6 +1285,18 @@ probe_line() {
     = '["verify clone unavailable (検証用の commit か clone を作れない)","verify clone unavailable (検証用の commit か clone を作れない)"]' ]
   [ ! -e "$PROBE_LOG" ]
   [ "$(worktree_state)" = "$before" ]
+}
+
+@test "P3b: HEAD か index に .devflow-tmp/ の下の追跡パスがある worktree はテストを走らせず、全ペアが入力エラーで exit 2" {
+  make_dirty_repo
+  make_probe_runner
+  git -C "$REPO" add -f .devflow-tmp/note.txt
+
+  run bash "$RGV" "$REPO" "feature.test.mjs" "impl.mjs" "feature.test.mjs" "new.txt"
+  [ "$status" -eq 2 ]
+  [ "$(printf '%s' "$output" | jq -c '[.results[] | select(.red == false and .green == false) | .reason]')" \
+    = '["verify clone unavailable (検証用の commit か clone を作れない)","verify clone unavailable (検証用の commit か clone を作れない)"]' ]
+  [ ! -e "$PROBE_LOG" ]
 }
 
 @test "P4: state dir と --commands のファイルはテストの cwd(clone)の中に無く、cwd は state dir と worktree の中に無い" {
