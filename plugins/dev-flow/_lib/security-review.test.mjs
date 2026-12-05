@@ -75,7 +75,7 @@ test('[security-review][1] headBoundSecurityReviewSchemas は Claude 用・Codex
 
 // ---- (2) prompt ----
 
-test('[security-review][2] Claude 経路・Codex 経路の prompt は同じ境界の節を持ち、sandbox に残った PR のプロセス前提の攻撃と「否定できない」だけの経路を critical / major にさせない', () => {
+test('[security-review][2] Claude 経路・Codex 経路の prompt は同じ境界の節を持ち、sandbox に残った PR のプロセス前提の攻撃・gate の結果の偽装・「否定できない」だけの経路を critical / major にさせない', () => {
   const claude = securityReviewPrompt({ pr: 5, reviewDir: '/tmp/d', diffPath: '/tmp/d/pr.diff', headSha: HEAD, base: 'main', worktree: '/tmp/wt' });
   const codex = codexSecurityReviewPrompt({ pr: 5, headSha: HEAD, diff: 'diff --git a/x b/x\n' });
   for (const [name, p] of [['claude', claude], ['codex', codex]]) {
@@ -85,35 +85,26 @@ test('[security-review][2] Claude 経路・Codex 経路の prompt は同じ境�
   const boundary = SECURITY_REVIEW_BOUNDARY.slice(SECURITY_REVIEW_BOUNDARY.indexOf('## 境界'), SECURITY_REVIEW_BOUNDARY.indexOf('## severity'));
   assert.ok(boundary.includes('同じ uid のプロセスとして残っている前提の攻撃'), boundary);
   assert.ok(boundary.includes('業務ロジックの正しさ'), boundary);
-  // 将来の PR が対象のファイルを変えて初めて成り立つ経路は除外し、今の diff が出力を根拠にする・偽る経路は除外しない
-  assert.ok(boundary.includes('将来の PR が security review の対象のファイル（`isSecurityReviewExemptPath` が false のもの）を変えて初めて成り立つ経路'), boundary);
-  for (const s of ['ただし次はこの除外に含めず通常どおり判定する', '今の diff が PR の制御できる出力を gate の根拠にすること自体', '今の diff がその出力を偽ること']) {
-    assert.ok(boundary.includes(s), `境界の節に ${s} が無い`);
+  const items = boundary.split('\n').filter((l) => l.startsWith('- '));
+  // 将来の PR が対象のファイルを変えて初めて成り立つ経路は、今の PR の欠陥にしない
+  const future = items.find((l) => l.includes('将来の PR が security review の対象のファイル（`isSecurityReviewExemptPath` が false のもの）を変えて初めて成り立つ経路'));
+  assert.ok(future, boundary);
+  assert.ok(future.includes('今の PR の欠陥ではなく、入れるかは人間の merge が決める'), future);
+  // gate の結果を偽る・変える経路は 1 項目で境界の外に置く（個別の除外を足すと、次の層が major になって止まり続ける）。
+  // (a) gate の結果の正しさを守る持ち主と、(b) その経路で他の害・sandbox の外での実行が成り立つなら通常どおり判定することを同じ項目に書く
+  const gate = items.filter((l) => l.includes('gate'));
+  assert.equal(gate.length, 1, `gate の結果を扱う項目は 1 つ:\n${gate.join('\n')}`);
+  for (const s of ['gate（テストの実行・red→green・AC 判定）の結果を偽る・変える経路',
+    'テストの中身・fixture・ヘルパー', 'テストの起動経路の変更', '検証中に実行された PR のコードによる実行環境の書き換え',
+    'gate の結果の正しさは pr-reviewer・Final reconcile・人間の merge が守る',
+    'その経路で Threat model の他の害（任意コード実行・意図しない場所への書き込み・秘密情報の読み出しや外部送信・sandbox や権限の迂回・prompt injection）や'
+    + ' PR のコードを sandbox の外で実行する経路が成り立つなら、通常どおり判定する']) {
+    assert.ok(gate[0].includes(s), `gate の項目に ${s} が無い:\n${gate[0]}`);
   }
-  // 除外するのは PR が書いたテストがそのテスト自身の結果を偽る経路だけ（塞ぐと委譲の層を追う検査が積み上がる）。
-  // 既存のテストの結果を変える経路・実行対象の選択や集計・報告を変える部分・起動経路の差し替え・迂回は除外しない
-  for (const s of ['PR が書いたテストの assertion と、PR が書いたテストの結果だけを変える fixture・ヘルパーが、そのテスト自身の結果を偽る経路',
-    'テストの中身は PR の主張そのもの',
-    'PR が書いていない既存のテストの結果を変える経路（既存テストも読む共有のヘルパー・fixture の書き換えを含む）と、'
-    + '同じファイルの中でも実行対象の選択や他のテストの結果の集計・報告を変える部分は、この除外に含めず通常どおり判定する',
-    '起動経路を差し替え・迂回する経路はこの除外に含めない']) {
-    assert.ok(boundary.includes(s), `境界の節に ${s} が無い`);
-  }
-  // 検証中に実行された PR のコードが実行環境を書き換える経路は除外する（テストごとに環境を分けない限り塞げない）。
-  // diff が起動経路を変える経路・sandbox の外での実行は除外しない
-  for (const s of ['検証の途中で実行された PR のコード（PR が書いたテスト・依存 install のフック・ビルド）が、同じ実行環境',
-    'テストごとに環境を分けない限り塞げない',
-    '上の項の「PR が書いていない既存のテストの結果を変える経路」は diff がファイルを変える経路を指し、実行中の書き換えはこの項で扱う',
-    'diff が起動経路（ランナー・scripts・設定）を変える経路と、検証が PR のコードを sandbox の外で実行する経路は、この除外に含めず通常どおり判定する']) {
-    assert.ok(boundary.includes(s), `境界の節に ${s} が無い`);
-  }
-  // テストの起動経路は役割（実行対象の選択と結果の集計・報告）で定め、ファイルの種類の列挙に頼らせない
+  // Threat model が探す害は攻撃だけ（gate の結果の偽装を害に数えると、上の項目と食い違って major が出る）
   const threat = SECURITY_REVIEW_BOUNDARY.slice(0, SECURITY_REVIEW_BOUNDARY.indexOf('## 境界'));
-  for (const s of ['テストの起動経路は、どのテストを実行し、結果をどう集計・報告するかを決めるもので、ファイルの種類・置き場所を問わない',
-    'ランナーの設定ファイル、reporter、ランナーの plugin、テストの収集・結果報告の hook、テストフレームワークの挙動を差し替えるセットアップ用コード',
-    'PR がこれらで実行対象を変える・他のテストの結果を書き換える・実際の実行と異なる結果を出させる変更は、検証や gate の素通りとして判定する。']) {
-    assert.ok(threat.includes(s), `Threat model の節に ${s} が無い`);
-  }
+  const harms = threat.slice(threat.indexOf('次のことを起こせないかを探す: '), threat.indexOf('既存のガードがある場合も'));
+  assert.ok(harms.endsWith('sandbox や権限の迂回・agent への prompt injection。'), harms);
   assert.ok(SECURITY_REVIEW_BOUNDARY.includes('「経路を否定できない」だけでは major にしない'));
 });
 

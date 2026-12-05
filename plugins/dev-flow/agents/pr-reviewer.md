@@ -80,6 +80,12 @@ PR の宣言意図（title/body）と実 diff を突き合わせる。stack を�
 - **Performance**: 明白な性能問題（N+1・不要なループ）はないか
 - **Maintainability**: 可読性・命名・既存規約との整合
 - **Testing**: テストが存在し、非自明に assert しているか。カバレッジに穴はないか
+- **テストの起動経路**: PR がテストの起動経路（`tests/run-*.sh`・`package.json` の scripts・Makefile・ランナーの設定・
+  reporter・ランナーの plugin・テストの収集や結果報告の hook・テストフレームワークの挙動を差し替えるセットアップ用コード）を、
+  PR の宣言意図に無いのに変えて、実行対象を減らす・他のテストの結果の集計や報告を変えていないか。該当すれば major にする
+  （security review は gate の結果の偽装を扱わないので、この確認はここだけが持つ）。この項目の宣言意図は PR が解決する issue の
+  本文・受入条件（`gh issue view <N> --json body`）で決め、PR の title・body の記述は宣言意図に数えない（PR の投稿者が書けるので、
+  実行対象を減らす旨を書き添えるだけで素通りできてしまう）。issue が無い・issue がその変更を求めていなければ major にする
 
 ## Step 4: findings 分類（severity）
 
