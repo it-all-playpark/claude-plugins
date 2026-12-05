@@ -98,23 +98,23 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 
 - **判定**: test が green か。exec-proxy `run-tests start <WT> --base origin/<base>` → `run-tests wait <WT>` の繰り返し（`runTestsJob`）の stdout の
   転写だけで、解決したコマンドか base の `tests/run-*.sh` 全本が exit 0 なら green（欠落は error、変更は `test_runner_changed`）。
-  直前に `workspace-prebuild <WT>` が pnpm ワークスペースの成果物を作り直す
+  テストは今の `<WT>` を commit した clone で走る（`verify-snapshot`。失敗は error）。直前に `workspace-prebuild` がビルドし直す
   - ランナーの契約: `DEVFLOW_CHANGED_FILES`（差分と untracked の WT 相対パスを 1 行 1 件で書いた
     ファイルの絶対パス）と `DEVFLOW_BASE`（merge-base の sha）を渡す（未設定は全件実行。選択はランナー側）。`DEVFLOW_FAILED_FILES`
-    には exit 非 0 のランナーが落ちたテストファイルを同じ書式で漏れなく書く（漏れは base との切り分けで見落とされ、green に倒しうる）。
+    には exit 非 0 のランナーが落ちたテストファイルを同じ書式で漏れなく書く（漏れは base との切り分けで green に倒しうる）。
     全部を書けないなら書かない
-  - 各回の test 前に `pre-commit-hook <WT>` が対象 repo の pre-commit hook を PR phase の commit と同じ stage で回し、exit 非 0 は
+  - 各回の test 前に `pre-commit-hook <WT>` が repo の pre-commit hook を PR phase の commit と同じ stage で回し、exit 非 0 は
     その回を green にせずログのパスだけ green-fix に渡す。hook 無し・結果不明は green-fix に何も足さない
   - red なら green-fix（同じ `dev-implementer` を sonnet で）を `GREEN_MAX` まで回す。その前に失敗を分類し、diff と無関係で base でも
     落ちるテストは ENV 項目（advisory）として green 要件から外す（`_lib/base-failure-triage.mjs`）
-  - empty-diff gate — working tree が base と同じ tree なら 1 回差し戻し、Validate をやり直す
+  - empty-diff gate — tree が base と同じなら 1 回差し戻し、Validate をやり直す
   - repo が `"dev-flow".local_verify` を宣言していれば、ci AC を green 後・Evaluate の前に pg-broker の使い捨て DB で
     ローカル実行する（`execLocalVerify`）。失敗は dev-implementer に差し戻す（`AGENT_AC_REIMPL_MAX` を Evaluate と共有）
 - **失敗の扱い**:
   - `tests:'error'`（起動失敗。待機の上限・start / wait の null・schema 不一致も stop して同じ）は green-fix せずに抜け、
-    `GREEN_MAX` 到達の red はそのまま先へ進む（fail-safe。Final reconcile を skip した run は Merge tier の HOLD 理由になる）
+    `GREEN_MAX` 到達の red は先へ進む（fail-safe。Final reconcile を skip した run は Merge tier の HOLD 理由になる）
   - `tests:'no_tests'`（実行対象 0 本）は通過扱いにせず green-fix もせずに抜ける（コード修正の問題ではない）。Merge tier が `no_tests_run` で HOLD
-  - base 失敗の分類材料（`failed_files`・diff の一覧・base 再実行）が欠けた失敗はすべて green-fix の対象（fail-safe。green 要件を緩めない）
+  - base 失敗の分類材料（`failed_files`・diff の一覧・base 再実行）が欠けた失敗は green-fix の対象（fail-safe。green 要件を緩めない）
   - workspace-prebuild の失敗はテストを実行せず red（fail-safe）
   - 差し戻し後も空 diff なら throw（fail-closed）。例外は人間の cross-repo ラベル opt-in と、worktree 外の dirty な成果物の決定論の証拠が
     揃ったときの graceful 終端（`_lib/cross-repo-gate.mjs`）
