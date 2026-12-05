@@ -85,11 +85,18 @@ test('[security-review][2] Claude 経路・Codex 経路の prompt は同じ境�
   const boundary = SECURITY_REVIEW_BOUNDARY.slice(SECURITY_REVIEW_BOUNDARY.indexOf('## 境界'), SECURITY_REVIEW_BOUNDARY.indexOf('## severity'));
   assert.ok(boundary.includes('同じ uid のプロセスとして残っている前提の攻撃'), boundary);
   assert.ok(boundary.includes('業務ロジックの正しさ'), boundary);
-  // 将来の PR が対象のファイルを変えて初めて成り立つ経路は除外し、今の diff が出力を根拠にする・偽る経路は除外しない
+  // 将来の PR が対象のファイルを変えて初めて成り立つ経路は、今の diff が gate のコードを変えていても除外する
+  //（その将来の PR 自身が security review の対象になって止まる。今の PR で数えると gate を触る PR が毎回止まる）。
+  // 例外は、将来の PR が対象のファイルを変えずに gate の根拠を作れる・偽れる経路だけ（その PR は security review を受けない）
   assert.ok(boundary.includes('将来の PR が security review の対象のファイル（`isSecurityReviewExemptPath` が false のもの）を変えて初めて成り立つ経路'), boundary);
-  for (const s of ['ただし次はこの除外に含めず通常どおり判定する', '今の diff が PR の制御できる出力を gate の根拠にすること自体', '今の diff がその出力を偽ること']) {
-    assert.ok(boundary.includes(s), `境界の節に ${s} が無い`);
+  const future = boundary.split('\n').find((l) => l.startsWith('- 将来の PR が security review の対象のファイル'));
+  for (const s of ['今の diff が gate（テストの実行・red→green・AC 判定）のコードを変えていても、既存の検査を外す・弱める変更であっても、この除外は効く',
+    'ただし次はこの除外に含めず通常どおり判定する: 将来の PR が対象のファイルを変えずに'
+    + '（対象外のファイルの中身、または PR のコードの実行出力だけで）gate の根拠を作れる・偽れる経路']) {
+    assert.ok(future.includes(s), `将来の PR の項に ${s} が無い:\n${future}`);
   }
+  // gate のコードを触っただけで例外に入る読み方（今の diff を主語にした例外）は持たない
+  assert.doesNotMatch(future, /ただし次は[^\n]*今の diff/, future);
   // 除外するのは PR が書いたテストがそのテスト自身の結果を偽る経路だけ（塞ぐと委譲の層を追う検査が積み上がる）。
   // 既存のテストの結果を変える経路・実行対象の選択や集計・報告を変える部分・起動経路の差し替え・迂回は除外しない
   for (const s of ['PR が書いたテストの assertion と、PR が書いたテストの結果だけを変える fixture・ヘルパーが、そのテスト自身の結果を偽る経路',
@@ -100,11 +107,11 @@ test('[security-review][2] Claude 経路・Codex 経路の prompt は同じ境�
     assert.ok(boundary.includes(s), `境界の節に ${s} が無い`);
   }
   // 検証中に実行された PR のコードが実行環境を書き換える経路は除外する（テストごとに環境を分けない限り塞げない）。
-  // diff が起動経路を変える経路・sandbox の外での実行は除外しない
+  // レビュー中の PR の diff が起動経路を変える経路・sandbox の外での実行は除外しない（将来の PR の diff ではない）
   for (const s of ['検証の途中で実行された PR のコード（PR が書いたテスト・依存 install のフック・ビルド）が、同じ実行環境',
     'テストごとに環境を分けない限り塞げない',
     '上の項の「PR が書いていない既存のテストの結果を変える経路」は diff がファイルを変える経路を指し、実行中の書き換えはこの項で扱う',
-    'diff が起動経路（ランナー・scripts・設定）を変える経路と、検証が PR のコードを sandbox の外で実行する経路は、この除外に含めず通常どおり判定する']) {
+    '。レビュー中の PR の diff が起動経路（ランナー・scripts・設定）を変える経路と、検証が PR のコードを sandbox の外で実行する経路は、この除外に含めず通常どおり判定する']) {
     assert.ok(boundary.includes(s), `境界の節に ${s} が無い`);
   }
   // テストの起動経路は役割（実行対象の選択と結果の集計・報告）で定め、ファイルの種類の列挙に頼らせない

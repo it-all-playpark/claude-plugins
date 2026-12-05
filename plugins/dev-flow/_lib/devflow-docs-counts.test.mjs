@@ -346,6 +346,17 @@ test('security-review.md: 守る要件と境界（R1〜R3）と経路を持ち�
     '**検証中の実行による環境の書き換えは境界の外**', 'テストごとに環境を分けない限り塞げない', 'diff がファイルを変える経路を指す']) {
     assert.ok(boundary.includes(s), `security-review.md の守る要件と境界に ${s} が無い`);
   }
+  // 将来の PR が対象のファイルを変えて初めて成り立つ経路は、今の diff が gate のコードを変えていても除外する。
+  // 例外は将来の PR が対象のファイルを変えずに成り立つ経路だけ（どちらも理由つき）
+  const future = boundary.split(/\n(?=- )/).find((p) => p.startsWith('- **将来の PR の変更を要する経路は今の PR の欠陥にしない**'));
+  assert.ok(future, 'security-review.md の守る要件と境界に将来の PR の変更を要する経路の項が無い');
+  const futureText = future.replace(/\n\s+/g, '');
+  for (const s of ['今の diff が gate（テストの実行・red→green・AC 判定）のコードを変えていても、既存の検査を外す・弱める変更であっても、この除外は効く',
+    '対象のファイルの変更を要する偽装は、その PR が security review の対象になって止まる',
+    '将来の PR が対象のファイルを変えずに（対象外のファイルの中身、または PR のコードの実行出力だけで）gate の根拠を作れる・偽れる経路は、この除外に含めず通常どおり判定する',
+    '対象外のファイルだけの PR は security review を受けないので、例外として残す']) {
+    assert.ok(futureText.includes(s), `security-review.md の将来の PR の項に ${s} が無い:\n${future}`);
+  }
   // R2 の根拠は workflow / script の head 照合。reviewed_sha は渡した head_sha の写しかを見る出力の整合で、根拠にしない
   const r2 = boundary.slice(boundary.indexOf('- R2 '), boundary.indexOf('- R3 '));
   assert.ok(r2.includes('`shaNow`'), `security-review.md の R2 が今の PR head（shaNow）との照合を根拠にしていない:\n${r2}`);
