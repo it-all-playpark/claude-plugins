@@ -700,15 +700,20 @@ test('[evaluator-contract][#1366][#1436] diagram_check 契約と evaluator.md �
   // ref は PR が書いたデータで repo の外・symlink 先を指しうるので、読むのは検証用の commit（after）・base（before）の
   // ls-tree の通常ファイルの行のパスに限り、git show で commit から読む。作業ツリーは commit と違って symlink に
   // 差し替えられうるので Read しない。diff の見出しは条件にしない（変更していないファイルに anchor を持つノードも照合する）。
-  assert.match(section, /読んでよいのは、`git ls-tree -r <snapshot_sha>` の出力に mode が `100644` か`100755`（通常ファイル）の行として載り、その行のパスが `ref` のパス部分と完全に一致するファイルだけで、作業ツリーを Readせず `git show <snapshot_sha>:<一致した行のパス>` で読む/);
-  assert.match(section, /`git ls-tree -r <merge_base_sha>` の mode が `100644` \/ `100755` の行で同じ判定をし、`git show <merge_base_sha>:<一致した行のパス>` で読む/);
+  // 一致した行のパスも PR が付けた名前でシェルの展開構文を含みうるので、コマンドには ls-tree の行の object id（16 進数）だけを書く。
+  assert.match(section, /読んでよいのは、`git ls-tree -r <snapshot_sha>` の出力に mode が `100644` か`100755`（通常ファイル）の行として載り、その行のパスが `ref` のパス部分と完全に一致するファイルだけで、作業ツリーを Readせず、その行の object id（`<mode> blob <object id><TAB><path>` の 40 \/ 64 桁の 16 進数）で `git cat-file -p <object id>`として読む/);
+  assert.match(section, /`git ls-tree -r <merge_base_sha>` の mode が `100644` \/ `100755` の行で同じ判定をし、その行の object id で `git cat-file -p <object id>` として読む/);
+  assert.match(section, /一致した行のパスもコマンドに書かない/);
+  assert.ok(!/git show <(snapshot|merge_base)_sha>:/.test(section), 'evaluator.md の図の照合が PR の付けたパスをコマンド文字列に書かせている');
   assert.match(section, /diff の見出しに載っているかどうかは条件にしない/);
   assert.match(section, /作業ツリーのファイルは Read しない/);
   assert.ok(!/git ls-files -s/.test(section), 'evaluator.md の図の照合が作業ツリーを指す index の検査で Read を許している');
   assert.match(section, /`ref` のパスをそのまま Read・コマンドの引数に使わない/);
   assert.match(section, /mode が `120000`（symlink）・`160000`（submodule）のパス、一致する行の無いパスは読まず、そのノードを照合できなかったノードとして理由を`mismatches` に書く/);
-  assert.match(contract, /git ls-tree -r <snapshot_sha>（realized diff を取った検証用の commit）の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、作業ツリーを Read せず git show <snapshot_sha>:<一致した行のパス> で読む/);
-  assert.match(contract, /git ls-tree -r <base> の mode が 100644 \/ 100755 の行で同じ判定をし、git show <base>:<一致した行のパス> で読む/);
+  assert.match(contract, /git ls-tree -r <snapshot_sha>（realized diff を取った検証用の commit）の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、作業ツリーを Read せず、その行の object id（<mode> blob <object id><TAB><path> の 16 進数）で git cat-file -p <object id> として読む/);
+  assert.match(contract, /git ls-tree -r <base> の mode が 100644 \/ 100755 の行で同じ判定をし、その行の object id で git cat-file -p <object id> として読む/);
+  assert.match(contract, /一致した行のパスもコマンドに書かない/);
+  assert.ok(!/git show <(snapshot_sha|base)>:/.test(contract), 'diagram_check 契約が PR の付けたパスをコマンド文字列に書かせている');
   assert.match(contract, /diff の見出しに載っているかどうかは条件にしない/);
   assert.match(contract, /作業ツリーのファイルは Read しない/);
   assert.ok(!/git ls-files -s/.test(contract), 'diagram_check 契約が作業ツリーを指す index の検査で Read を許している');

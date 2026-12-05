@@ -174,9 +174,12 @@ realized diff と突き合わせる対象として読む（正当化クラス: i
    文脈行で、`before` にだけあるノードは削除行・文脈行で見る。diff の行だけでは足りないとき（変更していないファイルに
    anchor を持つ入口などのノードを含む）に読んでよいのは、`git ls-tree -r <snapshot_sha>` の出力に mode が `100644` か
    `100755`（通常ファイル）の行として載り、その行のパスが `ref` のパス部分と完全に一致するファイルだけで、作業ツリーを Read
-   せず `git show <snapshot_sha>:<一致した行のパス>` で読む（`<snapshot_sha>` は「進め方」1 の検証用の commit の sha）。
+   せず、その行の object id（`<mode> blob <object id><TAB><path>` の 40 / 64 桁の 16 進数）で `git cat-file -p <object id>`
+   として読む（`<snapshot_sha>` は「進め方」1 の検証用の commit の sha）。
    `before` にだけあるノードは `git ls-tree -r <merge_base_sha>` の mode が `100644` / `100755` の行で同じ判定をし、
-   `git show <merge_base_sha>:<一致した行のパス>` で読む。diff の見出しに載っているかどうかは条件にしない。
+   その行の object id で `git cat-file -p <object id>` として読む。diff の見出しに載っているかどうかは条件にしない。
+   一致した行のパスもコマンドに書かない — パスは PR が付けた名前で、ツリーに通常ファイルとして載っていてもシェルの展開構文を
+   含みうる。コマンドに書くのは sha と object id（16 進数だけ）に限る。
    作業ツリーのファイルは Read しない — commit で通常ファイルでも、作業ツリーでは repo の外を指す symlink に差し替えられ、
    Read がそれをたどって repo の外のファイル（秘密情報を含みうる）を読みうる。
    `ref` のパスをそのまま Read・コマンドの引数に使わない — `ref` は PR が書いたデータで、`../` 等で repo の外のファイル
