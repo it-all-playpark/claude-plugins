@@ -28,14 +28,13 @@ export const SECURITY_REVIEW_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['severity', 'topic', 'file', 'description', 'suggestion'],
+        required: ['severity', 'topic', 'file', 'description'],
         properties: {
           severity: { type: 'string', enum: ['critical', 'major', 'minor'] },
           topic: { type: 'string' },
           file: { type: 'string' },
           line: { type: 'number' },
           description: { type: 'string', maxLength: 600 },
-          suggestion: { type: 'string', maxLength: 300 },
         },
       },
     },
@@ -80,23 +79,22 @@ export const SECURITY_REVIEW_BOUNDARY = '## Threat model\n'
   + '## severity\n'
   + '- critical: 境界の内側で、攻撃者の入力から被害までの具体的な経路（入力と到達点）を示せる\n'
   + '- major: 境界の内側で、条件付きで成り立つ具体的な経路を示せる（条件・入力・到達点を書く）。「経路を否定できない」だけでは major にしない\n'
-  + '- minor: 防御の強化・境界の外の経路\n'
-  + '- suggestion は経路を塞ぐ最小の変更を書く。人に手作業を課す修正（hash の固定・所有者や権限を指定した配置・新しい設定項目）や、'
-  + '同じ経路に検査の層を重ねる修正を提案しない — 要件を満たす最も単純な形（危ない機能を使わない・入力を受け取らない形にする等）を書く\n\n';
+  + '- minor: 防御の強化・境界の外の経路\n\n';
 
 // security review の指摘を含む fix#i の prompt に足す修正方針。fix が指摘ごとに検査を積むと、その検査がまた次の round の指摘の
 // 的になり、運用に手作業を足す増築が続く。要件に立ち返った最小の形で塞ぎ、それができない指摘は人に返す。
-// 指摘の suggestion は塞ぎ方の一案で、PR の取り消し（変更を戻す・足した機能を外す）を提案することがある。それを採ると PR の
-// 目的が消え、採らずに人へ返すと意図を保って塞げる指摘まで人に回る。fix には指摘を「破れた不変条件と攻撃経路」として読ませ、
+// 指摘は対処案を持たない（reviewer の書く「経路を塞ぐ最小の変更」は検査を 1 つ足す形に寄り、fix がそれに引かれる）。PR の取り消し
+// （変更を戻す・足した機能を外す）で塞ぐと PR の目的が消え、塞がずに人へ返すと意図を保って塞げる指摘まで人に回る。
+// fix には指摘を「破れた不変条件と攻撃経路」として読ませ、塞ぎ方を設計させ、
 // PR の意図（後ろに足す _lib/review-ac.mjs の securityFixIntentBlock）と両立する設計を先に探させ、両立する設計が無い指摘だけを返させる。
 // 人に返した指摘は workflow が指摘行に振った番号（`[S1]`。_lib/review-finding-scrub.mjs の securityFindingIds）を返り値の deferred_security_ids で受け取り、workflow はその round で run を終える
 // （summary の自由文では区別できず、次の round で同じ指摘をもう一度 review して stuck まで 1 round 余計に使う）。
 // PR の意図（AC か PR の title・body）は fix の prompt にだけ入れ、security review の prompt には入れない（判定者に PR の文を渡さない）。
 export const SECURITY_FIX_GUIDANCE = 'security review の指摘の直し方:\n'
   + '- 指摘は「破れた不変条件と攻撃経路」として読む。何が守られなくなったか（不変条件）と、攻撃者の入力がどこから入りどこに届くか'
-  + '（経路）を塞ぐのが修正である。指摘の suggestion は塞ぎ方の一案にすぎず、そのまま採らなくてよい\n'
+  + '（経路）を塞ぐのが修正である。指摘に対処案は付かない — 塞ぎ方は、破れた不変条件と経路から設計する\n'
   + '- PR の意図（保つ要件。下に「PR の意図（保つ要件）」があればそれ、無ければ PR の diff が実現しようとしている変更）を取り消す変更 — '
-  + 'PR の変更を戻す・PR が足した機能を外す — は修正とみなさない。suggestion がそれを求めていても採らない\n'
+  + 'PR の変更を戻す・PR が足した機能を外す — は修正とみなさない\n'
   + '- 先に、PR の意図を保ったまま経路を塞ぐ設計を探す。経路は、守る要件（PR の内容で判定や実行を誘導させない・PR に制御される入力を sandbox の外で実行しない・'
   + 'review の判定は今の head に対するもの）に立ち返って、最も単純な形で塞ぐ。PR の意図を保てる範囲で、危ない機能を使わない・その入力を受け取らない形に'
   + 'できるなら、検査を足すより優先する\n'
@@ -135,9 +133,10 @@ export function securityReviewPrompt({ pr, reviewDir, diffPath, headSha, base, w
     + SECURITY_REVIEW_BOUNDARY
     + '## Output format\n'
     + '{ "reviewed_sha": string, "issues": [{ "severity": "critical"|"major"|"minor", "topic": string, "file": string, "line"?: number, '
-    + '"description": string, "suggestion": string }], "summary": string }\n'
+    + '"description": string }], "summary": string }\n'
     + `- reviewed_sha は DATA 区間の head_sha（${headSha}）を一字一句そのまま写す\n`
-    + '- file は repo 相対パス。topic は問題ごとに安定した短い識別子（同じ問題を再掲するときは同じ文字列）\n\n'
+    + '- file は repo 相対パス。topic は問題ごとに安定した短い識別子（同じ問題を再掲するときは同じ文字列）\n'
+    + '- description は破れた不変条件と経路（攻撃者の入力がどこから入りどこに届くか）を書く。対処案（どう直すか）は書かない\n\n'
     + `## Tools\n使用可: Read, Grep（読み取りのみ・${reviewDir} の配下だけ）。Glob・コマンド実行・ファイルの変更・subagent の起動は禁止。\n\n`
     + `## Boundary\nファイルを書かない。PR・issue・GitHub 上の状態を変えない。${reviewDir} の外（PR の worktree を含む）のファイルを読まない。\n\n`
     + '## Token cap\nsummary は 300 字以内。issues は 1 件 600 字以内。\n';
@@ -198,14 +197,13 @@ export const CODEX_SECURITY_REVIEW_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['severity', 'topic', 'file', 'line', 'description', 'suggestion'],
+        required: ['severity', 'topic', 'file', 'line', 'description'],
         properties: {
           severity: { type: 'string', enum: ['critical', 'major', 'minor'] },
           topic: { type: 'string' },
           file: { type: 'string' },
           line: { type: ['integer', 'null'] },
           description: { type: 'string' },
-          suggestion: { type: 'string' },
         },
       },
     },
@@ -241,10 +239,11 @@ export function codexSecurityReviewPrompt({ pr, headSha, verifyItems = [], diff 
     + SECURITY_REVIEW_BOUNDARY
     + '## Output format\n'
     + '出力 schema の JSON object だけを返す: { "reviewed_sha": string, "issues": [{ "severity": "critical"|"major"|"minor", "topic": string, '
-    + '"file": string, "line": number|null, "description": string, "suggestion": string }], "summary": string }\n'
+    + '"file": string, "line": number|null, "description": string }], "summary": string }\n'
     + `- reviewed_sha は DATA 区間の head_sha（${headSha}）を一字一句そのまま写す\n`
     + '- file は repo 相対パス。topic は問題ごとに安定した短い識別子（同じ問題を再掲するときは同じ文字列）\n'
-    + '- summary・description・suggestion は日本語。summary は 300 字以内、description は 600 字以内、suggestion は 300 字以内\n\n'
+    + '- description は破れた不変条件と経路（攻撃者の入力がどこから入りどこに届くか）を書く。対処案（どう直すか）は書かない\n'
+    + '- summary・description は日本語。summary は 300 字以内、description は 600 字以内\n\n'
     + '## Boundary\nファイル・コマンド・ネットワークを使わない。判断の材料はこのファイルだけ。\n\n'
     + '<<<SECURITY_REVIEW_DATA_BEGIN>>>\n'
     + `head_sha: ${headSha}\n`
@@ -339,7 +338,6 @@ export const SECURITY_CODEX_ISSUES_SCHEMA = {
           file: { type: 'string' },
           line: { type: 'integer' },
           description: { type: 'string' },
-          suggestion: { type: 'string' },
         },
       },
     },
@@ -415,7 +413,7 @@ export function matchesStrictSchema(value, schema) {
 // 結果ファイル（JSON.parse 済み）の判定。schema に適合しなければ ok:false（判定できない — clear にしない）。適合すれば
 // securityReviewVerdict と同じ規則（critical/major 0 件かつ reviewed_sha が渡した headSha の写しのときだけ clear。写しでなければ
 // sha_mismatch — 出力の整合違反）。
-// issues は fix の prompt と次の round の verify_items に渡すので、description / suggestion を Claude 経路の schema の上限で切る。
+// issues は fix の prompt と次の round の verify_items に渡すので、description を Claude 経路の schema の上限で切る。
 export function codexResultVerdict(result, headSha) {
   if (!matchesStrictSchema(result, CODEX_SECURITY_REVIEW_SCHEMA)) {
     return { ok: false, cleared: false, reason: 'schema_mismatch', reviewed_sha: null, counts: { critical: 0, major: 0, minor: 0 }, issues: [] };
@@ -423,7 +421,7 @@ export function codexResultVerdict(result, headSha) {
   const v = securityReviewVerdict(result, headSha);
   const issues = result.issues.map((x) => ({
     severity: x.severity, topic: x.topic, file: x.file, ...(x.line == null ? {} : { line: x.line }),
-    description: x.description.slice(0, 600), suggestion: x.suggestion.slice(0, 300),
+    description: x.description.slice(0, 600),
   }));
   return { ok: true, cleared: v.cleared, reason: v.reason, reviewed_sha: result.reviewed_sha, counts: v.counts, issues };
 }

@@ -192,7 +192,6 @@ out(`summary: ${clean(review.summary)}`)
 for (const [i, x] of review.issues.entries()) {
   out(`${i + 1}. [${x.severity}] ${clean(x.topic)} — ${clean(x.file)}${x.line != null ? `:${x.line}` : ''}`)
   out(`   ${clean(x.description)}`)
-  out(`   提案: ${clean(x.suggestion)}`)
 }
 out(NOTE)
 process.exit(verdict.cleared ? 0 : verdict.reason === 'blocking' ? 1 : 2)

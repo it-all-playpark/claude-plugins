@@ -42,7 +42,7 @@ const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 const ATTACK = 'ATTACK-PATH: 保存先の中の hardlink を通じて .git/config を書き換えられる';
 const finding = (topic, severity = 'critical', file = 'scripts/set-names.sh') => ({
-  severity, topic, file, line: 3, description: `${ATTACK}（${topic}）`, suggestion: 'lstat でリンク数を確かめる',
+  severity, topic, file, line: 3, description: `${ATTACK}（${topic}）`,
 });
 // 今の head（prompt の head_sha）を写した security review の応答
 const reviewWith = (issues) => ({ prompt }) => ({ reviewed_sha: securityReviewHeadOf(prompt), issues, summary: 'review した' });
@@ -660,9 +660,11 @@ test('[security-review][F] args.security_reviewer が claude・省略なら Code
 // ---- (G) security の指摘を直す fix の方針 ----
 
 test('[security-review][G] security review の指摘を含む fix#i にだけ修正方針（要件に立ち返る・人に手作業を課さない・できない指摘は人に返す）を渡す', async () => {
+  // reviewer が schema の外の suggestion を返しても、fix#i の指摘行には入れない（issue #1461）
+  const STRAY_SUGGESTION = 'lstat でリンク数を確かめる';
   const sec = await run({
     overrides: {
-      'security-review#1': reviewWith([finding('hardlink-write')]),
+      'security-review#1': reviewWith([{ ...finding('hardlink-write'), suggestion: STRAY_SUGGESTION }]),
       'commit-ensure#1': { dirty: false, committed: false, pushed: false, head_sha: SHA_B },
     },
   });
@@ -678,10 +680,14 @@ test('[security-review][G] security review の指摘を含む fix#i にだけ修
   assert.ok(secFix.includes('deferred_security_ids は security review の指摘のうち直さずに人の判断に返したものの番号（その指摘行の先頭の `[S1]` の S1）'), 'fix の Output format が指摘行の番号を指していない');
   assert.ok(!secFix.includes('一字も変えずに'), 'fix#1 の prompt に topic の転写指示が残っている');
   assert.ok(secFix.includes('- [S1] [critical] [topic: hardlink-write] scripts/set-names.sh:3 '), 'fix#1 の指摘行に番号 `[S1]` が無い');
-  // 指摘は破れた不変条件と攻撃経路で、suggestion は一案。PR の意図を取り消す変更は修正とみなさず、意図を保って塞ぐ設計を先に探す（issue #1196）
+  // 指摘行は S 番号・severity・topic・file:line・description まで。reviewer が返した suggestion は行に入れない（issue #1461）
+  const secLine = secFix.split('\n').find((l) => l.startsWith('- [S1] '));
+  assert.equal(secLine, `- [S1] [critical] [topic: hardlink-write] scripts/set-names.sh:3 ${ATTACK}（hardlink-write）`);
+  assert.ok(!secFix.includes(STRAY_SUGGESTION), 'reviewer が返した suggestion が fix#1 の prompt に入っている');
+  // 指摘は破れた不変条件と攻撃経路で、対処案は付かない。PR の意図を取り消す変更は修正とみなさず、意図を保って塞ぐ設計を先に探す（issue #1196）
   for (const s of [
     '指摘は「破れた不変条件と攻撃経路」として読む',
-    '指摘の suggestion は塞ぎ方の一案にすぎず、そのまま採らなくてよい',
+    '指摘に対処案は付かない — 塞ぎ方は、破れた不変条件と経路から設計する',
     'を取り消す変更 — PR の変更を戻す・PR が足した機能を外す — は修正とみなさない',
     '先に、PR の意図を保ったまま経路を塞ぐ設計を探す',
     // 人に返す条件: 既存の禁止・守る範囲の外に、意図と不変条件の両方を満たす設計が無い指摘を足し、summary にぶつかる意図と不変条件を書かせる

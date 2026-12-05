@@ -50,7 +50,8 @@
 - reviewer の prompt（`SECURITY_REVIEW_BOUNDARY`）は境界の外を critical / major にさせず、fix の prompt（`SECURITY_FIX_GUIDANCE`）は
   人に手作業を課す修正・同じ入力に同じ種類の検査を重ねる修正をさせない（縛られていない入力元を縛る修正は対象外）。どちらも
   `_lib/security-review.mjs` の 1 か所に置く
-- fix#i は指摘を「破れた不変条件と攻撃経路」として読み、suggestion は塞ぎ方の一案として扱う。PR の意図を取り消す変更（PR の
+- fix#i は指摘を「破れた不変条件と攻撃経路」として読み、塞ぎ方をそこから設計する。security の指摘は対処案を持たず、workflow は reviewer が
+  余分な key を返しても指摘行に入れない（対処案は「検査を 1 つ足す」形に寄り、fix がそれに引かれる）。PR の意図を取り消す変更（PR の
   変更を戻す・PR が足した機能を外す）は修正とみなさず、意図を保ったまま経路を塞ぐ設計を先に探す。`deferred_security_ids`（指摘行に workflow が振った番号）で
   人に返すのは、上の禁止に当たる形でしか塞げない指摘・守る範囲の外の指摘と、PR の意図と破れた不変条件の両方を満たす設計が無い
   指摘だけ（最後のものは summary にぶつかる意図と不変条件を書く）

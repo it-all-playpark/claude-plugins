@@ -58,7 +58,7 @@ test('[hold-recovery] 対象の run の security review は clear を観測し�
 test('[hold-recovery] reviewed_sha が別の head の security review は critical があっても未解消と書かず、未確認にする', async () => {
   const { result, rows } = await run(['security_review_unresolved'], {
     'ci-check#1': ci('passed'), 'mergeable-check#1': mergeable('MERGEABLE'),
-    'security-review#1': { reviewed_sha: HEAD2, issues: [{ severity: 'critical', topic: 's1', file: 'src/a.js', line: 1, description: 'x', suggestion: 'y' }], summary: 'ng' },
+    'security-review#1': { reviewed_sha: HEAD2, issues: [{ severity: 'critical', topic: 's1', file: 'src/a.js', line: 1, description: 'x' }], summary: 'ng' },
   }, {}, { target: true });
   assert.equal(result.status, 'security_unresolved');
   assert.deepEqual(rows, ['- `security_review_unresolved` — ❔ 未確認 — この run の security review: unresolved — 観測した head が終端 head と同じか確かめられない']);

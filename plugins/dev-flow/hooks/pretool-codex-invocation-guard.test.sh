@@ -328,7 +328,7 @@ run_so "prep: script の ok:false の stdout をそのまま写すのは通す" 
 new_transcript "$(framed "$(relay_prompt "$ISSUES_CMD")")"
 run_so "issues: Bash を実行せずに ok:true を返したら deny" deny '{"ok":true,"issues":[]}'
 run_so "issues: 失敗時の JSON は通す" silent '{"ok":false,"error":"relay_failed"}'
-add_bash "$ISSUES_CMD" '{"ok":true,"issues":[{"severity":"major","topic":"t","file":"a.sh","description":"d","suggestion":"s"}]}'
+add_bash "$ISSUES_CMD" '{"ok":true,"issues":[{"severity":"major","topic":"t","file":"a.sh","description":"d"}]}'
 run_so "issues: 指摘を消したら deny" deny '{"ok":true,"issues":[]}'
 
 new_transcript "$(framed "$(relay_prompt "$CODEX_CMD")")"
