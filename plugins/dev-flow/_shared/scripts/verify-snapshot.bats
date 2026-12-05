@@ -1,0 +1,144 @@
+#!/usr/bin/env bats
+bats_require_minimum_version 1.5.0
+
+# Tests for _shared/scripts/verify-snapshot.sh (issue #1457)
+#
+# commit が作る tree が PR phase の stage（git add -A）と同じであること、worktree を書き換えないことを見る。
+# clone を cwd に走るテストから見た中身（skip-worktree・.worktreeinclude・呼び出しごとの作り直し）は、clone を使う側の
+# run-tests.bats / redgreen-verify.bats が見る。
+
+setup() {
+    SCRIPT="$BATS_TEST_DIRNAME/verify-snapshot.sh"
+    TMP_DIR="$(mktemp -d)"
+    WT="$(cd "$TMP_DIR" && pwd)/wt"
+    mkdir -p "$WT"
+    git -C "$WT" init -q
+    echo base > "$WT/tracked.txt"
+    git -C "$WT" add -A
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m base
+}
+
+teardown() {
+    rm -rf "$TMP_DIR"
+}
+
+# worktree の HEAD・refs・index・status を 1 つの文字列にする（NUL 区切りの出力は hash にして比べる）
+worktree_state() {
+    git -C "$WT" rev-parse HEAD
+    git -C "$WT" for-each-ref
+    git -C "$WT" ls-files --stage -z | shasum
+    git -C "$WT" status --porcelain -z | shasum
+}
+
+@test "commit: tree は PR phase の git add -A が作る tree と同じで、親は HEAD、stdout は「<sha> <tree>」の 1 行" {
+    # prerun と同じく .devflow-tmp を ignore する（add の除外 pathspec が exit 1 になる形）
+    echo '.devflow-tmp/' >> "$WT/.git/info/exclude"
+    echo changed > "$WT/tracked.txt"
+    mkdir -p "$WT/src" "$WT/.devflow-tmp"
+    echo new > "$WT/src/new.txt"
+    echo "with space" > "$WT/src/a b*.txt"
+    echo tmp > "$WT/.devflow-tmp/pr-body.md"
+    # 実 index を触らない一時 index で、git add -A が作る tree を算出する
+    tmp_index="$TMP_DIR/expected.index"
+    GIT_INDEX_FILE="$tmp_index" git -C "$WT" read-tree HEAD
+    GIT_INDEX_FILE="$tmp_index" git -C "$WT" add -A
+    expected=$(GIT_INDEX_FILE="$tmp_index" git -C "$WT" write-tree)
+    before="$(worktree_state)"
+
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 1 ]
+    sha="${output%% *}"
+    tree="${output##* }"
+    [ "$tree" = "$expected" ]
+    [ "$(git -C "$WT" rev-parse "$sha^{tree}")" = "$tree" ]
+    [ "$(git -C "$WT" rev-parse "$sha^")" = "$(git -C "$WT" rev-parse HEAD)" ]
+    [ "$(worktree_state)" = "$before" ]
+}
+
+@test "commit: ignore していない .devflow-tmp も tree に入れず、HEAD にある .devflow-tmp のファイルは HEAD のまま残す" {
+    mkdir -p "$WT/.devflow-tmp"
+    echo committed > "$WT/.devflow-tmp/kept.txt"
+    git -C "$WT" add -A
+    git -C "$WT" -c user.name=t -c user.email=t@example.com commit -q -m "tracked tmp"
+    echo changed > "$WT/.devflow-tmp/kept.txt"
+    echo tmp > "$WT/.devflow-tmp/note.txt"
+    echo new > "$WT/new.txt"
+
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 0 ]
+    sha="${output%% *}"
+    [ "$(git -C "$WT" ls-tree -r --name-only "$sha" | LC_ALL=C sort | tr '\n' ' ')" = ".devflow-tmp/kept.txt new.txt tracked.txt " ]
+    [ "$(git -C "$WT" cat-file blob "$sha:.devflow-tmp/kept.txt")" = committed ]
+}
+
+@test "commit: ignore していない .devflow-tmp は走査しない（読めないファイル・書いては rename されるファイルがあっても作れる）" {
+    mkdir -p "$WT/.devflow-tmp/run-tests"
+    echo secret > "$WT/.devflow-tmp/unreadable"
+    chmod 000 "$WT/.devflow-tmp/unreadable"
+    echo new > "$WT/new.txt"
+    # bg-job の heartbeat と同じ形（.tmp に書いて rename）を commit の間じゅう繰り返す
+    ( while :; do
+        echo beat > "$WT/.devflow-tmp/run-tests/heartbeat.tmp"
+        mv -f "$WT/.devflow-tmp/run-tests/heartbeat.tmp" "$WT/.devflow-tmp/run-tests/heartbeat"
+    done ) 3>&- &
+    churn=$!
+
+    rc=0
+    for _ in $(seq 1 20); do
+        out=$(bash "$SCRIPT" commit "$WT" 2>"$TMP_DIR/commit.err") || { rc=1; break; }
+    done
+    kill "$churn" 2>/dev/null
+    wait "$churn" 2>/dev/null || true
+    chmod 600 "$WT/.devflow-tmp/unreadable"
+    [ "$rc" -eq 0 ] || { cat "$TMP_DIR/commit.err"; false; }
+    [ "$(git -C "$WT" ls-tree -r --name-only "${out%% *}" | LC_ALL=C sort | tr '\n' ' ')" = "new.txt tracked.txt " ]
+}
+
+@test "commit: 利用者の除外ファイル（core.excludesFile）で ignore しているファイルは tree に入れない" {
+    echo '*.local' > "$TMP_DIR/global-ignore"
+    git -C "$WT" config core.excludesFile "$TMP_DIR/global-ignore"
+    echo x > "$WT/secret.local"
+    echo new > "$WT/new.txt"
+
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$WT" ls-tree -r --name-only "${output%% *}" | LC_ALL=C sort | tr '\n' ' ')" = "new.txt tracked.txt " ]
+}
+
+@test "commit: skip-worktree が付き作業ツリーに無いパスは、削除ではなく index の中身で tree に入る" {
+    echo staged > "$WT/tracked.txt"
+    git -C "$WT" add tracked.txt
+    git -C "$WT" update-index --skip-worktree tracked.txt
+    rm "$WT/tracked.txt"
+
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 0 ]
+    [ "$(git -C "$WT" cat-file blob "${output%% *}:tracked.txt")" = staged ]
+}
+
+@test "commit: git の work tree でない・commit が無い worktree は exit 1 で stdout に何も出さない" {
+    mkdir "$TMP_DIR/plain" "$TMP_DIR/unborn"
+    git -C "$TMP_DIR/unborn" init -q
+    for dir in "$TMP_DIR/plain" "$TMP_DIR/unborn" "$TMP_DIR/missing"; do
+        run --separate-stderr bash "$SCRIPT" commit "$dir"
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+    done
+}
+
+@test "remove: clone が作った名前のディレクトリ（書き込み不可の中身も）だけを消し、他のパスは消さない" {
+    mkdir -p "$TMP_DIR/devflow-verify.abcd1234/cache" "$TMP_DIR/other"
+    : > "$TMP_DIR/devflow-verify.abcd1234/cache/x"
+    chmod 555 "$TMP_DIR/devflow-verify.abcd1234/cache"
+    ln -s "$TMP_DIR/other" "$TMP_DIR/devflow-verify.link"
+
+    run bash "$SCRIPT" remove "$TMP_DIR/devflow-verify.abcd1234"
+    [ "$status" -eq 0 ]
+    [ ! -e "$TMP_DIR/devflow-verify.abcd1234" ]
+
+    bash "$SCRIPT" remove "$TMP_DIR/other"
+    bash "$SCRIPT" remove "$TMP_DIR/devflow-verify.link"
+    bash "$SCRIPT" remove "$WT"
+    [ -d "$TMP_DIR/other" ] && [ -d "$WT" ] && [ -L "$TMP_DIR/devflow-verify.link" ]
+}

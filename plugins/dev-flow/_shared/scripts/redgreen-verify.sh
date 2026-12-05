@@ -10,19 +10,25 @@
 #   red→green は 1 回の Bash の上限（600 秒）を超えうるので、切り離して実行する（_lib/scripts/bg-job.sh）。
 #   start は起動してすぐ返り、wait は最大 --wait-sec 待って、終わっていれば下の出力を、まだなら {"status":"running","results":[]} を返す。
 #   results を空で持たせるのは、終わった応答と同じ schema（results 必須）に収めるため。
-#   state dir の results.json が判定の入力になり、テストは同じ uid で worktree を cwd に走る。テストが既知のパスで結果を書けないよう、
-#   state dir は worktree の外の推測できない場所に置き(start は worktree の中を拒否する)、読むのは run が完走して書いた結果だけにする(emit_outcome)。
-#   stop は実行を止める。退避した impl は実行の止まり方によらず supervisor が戻す（bg_job_hook_cleanup）—
-#   止めた後の worktree を以降の phase がそのまま使うので、テストを KILL しても impl を欠いたままにしない。
+#   判定は worktree ではなく、worktree の今の状態から PR phase と同じ stage の規則で作った commit(verify-snapshot.sh)を
+#   取り出した clone で行う(issue #1457)。impl の退避・base 化・テストの実行はすべて clone の中で、worktree の HEAD・index・
+#   作業ツリー・refs は書き換えない。worktree に取り出せないパス(skip-worktree)や commit されない残骸があっても、テストが見る
+#   tree は commit される tree と同じになる。clone は supervisor が start ごとに新しく作り(bg_job_hook_prepare)、実行の
+#   止まり方によらず消す(bg_job_hook_cleanup)。使い回さない — テストは clone の .git と作業ツリーを書き換えられる。
+#   commit か clone を作れないときは、全ペアが reason "verify clone unavailable ..." の入力エラー(worktree で走らせて
+#   代えない。代えると HEAD と違う作業ツリーの結果が根拠に戻る)。下の説明の worktree は、実行時には clone を指す。
+#   state dir の results.json が判定の入力になり、テストは同じ uid で clone を cwd に走る。テストが既知のパスで結果を書けないよう、
+#   state dir は worktree と clone の外の推測できない場所に置き(start は worktree の中を拒否する)、読むのは run が完走して書いた結果だけにする(emit_outcome)。
+#   stop は実行を止める。
 #   (test_files, impl_files) ペアを複数受け、引数順に 1 ペアずつ退避→red→復元→green を実行する。
-#   退避先の base は既定で HEAD(implementer は commit しないので、Evaluate の変更は HEAD との差分にある)。
+#   退避先の base は既定で worktree の HEAD(implementer は commit しないので、Evaluate の変更は HEAD との差分にある)。
 #   --base <ref> を渡すと HEAD と <ref> の merge-base を base にする。Final reconcile は PR の commit 済み tree を
 #   判定するので、HEAD 基準では impl が全件 HEAD と同一になり何も外せない(PR の差分 = merge-base からの差分)。
 #   merge-base が解決できなければ判定せず {"results":[]} で exit 2。
-#   ペアごとの red 意味論は 1 ペア呼び出しと同一(当該ペアの impl だけを外す)。worktree を書き換えるため
+#   ペアごとの red 意味論は 1 ペア呼び出しと同一(当該ペアの impl だけを外す)。1 つの clone を書き換えるため
 #   ペア間の並列化は不可で、Evaluate の全 AC を 1 呼び出しにまとめるのは spawn 数削減のため(issue #683)。
 # テストは repo の任意コードなので sandbox 内で走らせる(bin/redgreen-verify を excludedCommands に登録しない。
-# .claude/rules/dev-flow.md)。そのため index を書く git は使わない(write_head_blob)。
+# .claude/rules/dev-flow.md)。worktree の index を書く git は使わない(検証用の commit は index の写しから作る)。
 # テストの実行の形(起動するコマンド・実行する script)は、Setup が base の tree から解決したコマンドファイル
 # (--commands。中身の形は test-commands-prepare.sh)と base($BASE)の tree だけで決める。worktree 側で欠けた・変わったものは
 # 入力エラーにして昇格させず、PR 側の形では実行しない(PR が自分のテストの起動の形を選べると、red→green を作れる)。
@@ -78,9 +84,14 @@ paths() {
   TEST_FILES_LIST="$BG_JOB_STATE_DIR/test-files.txt"
 }
 
-# impl の退避・headdiff の比較先(commit)。--base 無しは HEAD(run が決める)
+# impl の退避・headdiff の比較先(commit の sha)。--base 無しは worktree の HEAD。base の ref は clone に無いので、
+# supervisor が worktree で解決して run へ渡す(bg_job_hook_prepare)
 BASE_REF=""
-BASE="HEAD"
+BASE=""
+# 検証用の clone(supervisor が作り、run へ環境変数で渡す。作れなければ空)
+VERIFY_SNAPSHOT="$SCRIPT_DIR/verify-snapshot.sh"
+VERIFY_CLONE=""
+VERIFY_BASE=""
 # テストの起動の形(run が load_test_command で決める)。RUN_MODE は "command"(FILES_WORDS を実行)・"runners"(BASE_RUNNERS を
 # 実行)・""(RUN_ERROR を reason にした入力エラー)
 RUN_MODE=""
@@ -95,7 +106,7 @@ PAIR_DIR="."
 PAIR_TESTS=()
 # $BASE の tree の tests/run-*.sh(mode 100755)の worktree 相対パス
 BASE_RUNNERS=()
-# source "runners" で DEVFLOW_TEST_FILES に渡す一覧(state dir = worktree の外。paths が決める)
+# source "runners" で DEVFLOW_TEST_FILES に渡す一覧(state dir = worktree と clone の外。paths が決める)
 TEST_FILES_LIST=""
 
 # --- ペア単位の状態(verify_pair の冒頭で毎回リセットする) ---
@@ -265,7 +276,7 @@ check_base_command() {
   return 0
 }
 
-# 退避済み impl を $IMPL_BACKUP から相対パス保持で書き戻す(cp -p で mode も戻す)。
+# 退避済み impl を $IMPL_BACKUP から clone へ相対パス保持で書き戻す(cp -p で mode も戻す)。
 # 配列展開は set -u のため必ず件数 guard 下で行う。
 restore_saved() {
   local f
@@ -295,7 +306,7 @@ write_head_blob() {
   if [ "$mode" = 100755 ]; then chmod +x "$f"; else chmod -x "$f"; fi
 }
 
-# --- cleanup / restore(二段構え: 各ペアの終端で本文から呼び、途中終了時は supervisor の bg_job_hook_cleanup が現ペア分を戻す) ---
+# --- restore(各ペアの終端で本文から呼ぶ。途中で止まった run の clone は supervisor が丸ごと消すので戻さない) ---
 restore_impl() {
   restore_saved
   UNTRACKED_SAVED=false
@@ -365,7 +376,7 @@ verify_pair() {
   done
 
   # 0. 退避対象(untracked + 変更あり tracked)の存在を、worktree に何も加える前に全件検証する
-  #    (部分退避による消失防止。削除済み tracked impl も base 化しても red 判定に意味が無いのでここで弾く)
+  #    (削除済み tracked impl は base 化しても red 判定に意味が無いのでここで弾く)
   if [ "${#UNTRACKED_IMPLS[@]}" -gt 0 ]; then
     for f in "${UNTRACKED_IMPLS[@]}"; do
       [ -f "$f" ] || { PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"impl file not found: $f\""; return 2; }
@@ -382,8 +393,7 @@ verify_pair() {
     PAIR_JSON="\"red\":false,\"green\":false,\"reason\":\"no impl changed vs ${BASE_REF:-HEAD}: $impl_csv\""; return 2
   fi
 
-  # 1. 全件を cp -p で退避してから rename で $IMPL_BACKUP に見せる(supervisor は $IMPL_BACKUP の中身を無条件に書き戻すので、
-  #    コピーの途中で止められたときに書きかけのファイルで impl を上書きしないため)
+  # 1. 全件を cp -p で退避してから rename で $IMPL_BACKUP に見せる(退避先は state dir = clone の外で、テストから書き換えられない)
   local partial="$IMPL_BACKUP.partial"
   rm -rf "$partial"
   mkdir -p "$partial"
@@ -454,7 +464,7 @@ write_results() {
 }
 
 # ---------------------------------------------------------------------------
-# run(supervisor が worktree を cwd に起こす command。引数は start が spec に書く)
+# run(supervisor が起こす command。clone を cwd にして判定する。引数は start が spec に書く)
 # ---------------------------------------------------------------------------
 
 # コマンドファイル(spec の commands)と $BASE の tree からテストの起動の形を決める(RUN_MODE / RUN_ERROR)
@@ -501,18 +511,26 @@ load_test_command() {
 }
 
 cmd_run() {
+  local clone="${REDGREEN_VERIFY_CLONE:-}"
   BASE_REF="$(bg_job_read_field "$BG_JOB_SPEC" .base)"
-  if [ -n "$BASE_REF" ]; then
-    BASE="$(git merge-base HEAD "$BASE_REF" 2>/dev/null)" || BASE=""
-    if [ -z "$BASE" ]; then
-      echo "merge-base failed: HEAD $BASE_REF" >&2
-      write_results '{"results":[]}'
-      exit 2
-    fi
+  BASE="${REDGREEN_VERIFY_BASE:-}"
+  # 呼び出し元の環境の同名変数は継がない(入れ子の run-tests の一覧を tests/run-*.sh に渡さない)。clone の場所もテストに渡さない
+  unset DEVFLOW_CHANGED_FILES DEVFLOW_BASE DEVFLOW_TEST_FILES DEVFLOW_FAILED_FILES REDGREEN_VERIFY_CLONE REDGREEN_VERIFY_BASE
+  if [ -z "$BASE" ]; then
+    echo "merge-base failed: HEAD ${BASE_REF:-HEAD}" >&2
+    write_results '{"results":[]}'
+    exit 2
   fi
-  load_test_command
-  # 呼び出し元の環境の同名変数は継がない(入れ子の run-tests の一覧を tests/run-*.sh に渡さない)
-  unset DEVFLOW_CHANGED_FILES DEVFLOW_BASE DEVFLOW_TEST_FILES DEVFLOW_FAILED_FILES
+  # 判定は clone で行う。無ければ worktree では走らせず、全ペアを入力エラーにする
+  if [ -z "$clone" ] || ! cd "$clone" 2>/dev/null; then
+    RUN_ERROR="verify clone unavailable (検証用の commit か clone を作れない)"
+  else
+    load_test_command
+  fi
+  # clone の依存(node_modules 等の ignore 済みのものは clone に無い)。Setup の deps と同じ advisory で、失敗しても判定は止めない
+  if [ -n "$RUN_MODE" ]; then
+    detect-and-install --path "$PWD" --lockfile-only --skip-custom >/dev/null 2>&1 < /dev/null || true
+  fi
 
   local args=() a
   while IFS= read -r a; do args+=("$a"); done <<< "$(jq -r '.pairs[]' "$BG_JOB_SPEC")"
@@ -539,24 +557,43 @@ cmd_run() {
 }
 
 # ---------------------------------------------------------------------------
-# bg-job の hook(退避した impl の書き戻し)
+# bg-job の hook(検証用の clone を作る・消す)
 # ---------------------------------------------------------------------------
 
-# $IMPL_BACKUP があれば run が復元を終える前に止まっている。中身を worktree へ書き戻す
-restore_backup() {
-  [ -d "$IMPL_BACKUP" ] || return 0
-  local cwd f
-  cwd="$(bg_job_read_field "$BG_JOB_SPEC" .cwd)"
-  ( cd "$IMPL_BACKUP" && find . -type f -print0 ) | while IFS= read -r -d '' f; do
-    mkdir -p "$(dirname "$cwd/$f")"
-    cp -p "$IMPL_BACKUP/$f" "$cwd/$f"
-  done
-  rm -rf "$IMPL_BACKUP"
+# base を worktree で解決し、検証用の commit とその clone を作る。作れなければ空のまま run を起こし、run が入力エラーを返す
+bg_job_hook_prepare() {
+  local wt ref snap clone
+  wt="$(bg_job_read_field "$BG_JOB_SPEC" .cwd)"
+  ref="$(bg_job_read_field "$BG_JOB_SPEC" .base)"
+  if [ -n "$ref" ]; then
+    VERIFY_BASE="$(git -C "$wt" merge-base HEAD "$ref" 2>/dev/null)" || VERIFY_BASE=""
+  else
+    VERIFY_BASE="$(git -C "$wt" rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null)" || VERIFY_BASE=""
+  fi
+  [ -n "$VERIFY_BASE" ] || return 0
+  snap="$(bash "$VERIFY_SNAPSHOT" commit "$wt" 2>>"$BG_JOB_CMD_LOG")" || return 0
+  clone="$(bash "$VERIFY_SNAPSHOT" clone "$wt" "${snap%% *}" "$VERIFY_BASE" 2>>"$BG_JOB_CMD_LOG")" || return 0
+  # supervisor が trap を走らせずに消えたときに stop / wait が消せるよう、場所を state dir に残す
+  printf '%s\n' "$clone" > "$BG_JOB_STATE_DIR/verify-clone"
+  VERIFY_CLONE="$clone"
 }
 
-bg_job_hook_cleanup() { restore_backup; }
-# supervisor が KILL 等で trap を走らせずに居なくなったときは、stop がここで書き戻す
-bg_job_hook_orphan_cleanup() { restore_backup; }
+bg_job_hook_command_env() {
+  export REDGREEN_VERIFY_CLONE="$VERIFY_CLONE" REDGREEN_VERIFY_BASE="$VERIFY_BASE"
+}
+
+# clone と、退避した impl の残り(run が復元を終える前に止まったとき)を消す
+remove_verify_clone() {
+  local f="$BG_JOB_STATE_DIR/verify-clone"
+  rm -rf "$IMPL_BACKUP" "$IMPL_BACKUP.partial"
+  [ -f "$f" ] || return 0
+  bash "$VERIFY_SNAPSHOT" remove "$(cat "$f")"
+  rm -f "$f"
+}
+
+bg_job_hook_cleanup() { remove_verify_clone; }
+# supervisor が KILL 等で trap を走らせずに居なくなったときは、stop / wait がここで消す
+bg_job_hook_orphan_cleanup() { remove_verify_clone; }
 
 # ---------------------------------------------------------------------------
 # start / wait / stop
@@ -569,7 +606,7 @@ emit_outcome() {
     echo '{"status":"running","results":[]}'
     return 0
   fi
-  # 終わった応答はどれも supervisor がもう居ない。後片付けをせずに消えた場合はここで書き戻す
+  # 終わった応答はどれも supervisor がもう居ない。後片付けをせずに消えた場合はここで clone を消す
   bg_job_hook_orphan_cleanup
   # results.json を書いて exit 0 / 2 で終わるのは完走した run だけ。テストが run ごと落とした(kill -9 0 等)ときに
   # 上書きされずに残ったファイルを結果として読まない

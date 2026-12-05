@@ -17,6 +17,14 @@
 # 起動する内部の `run` の中身で、結果の JSON は state dir の tests-result.json に書く（stderr は logs/command.log）。
 # 止まらないまま残らないよう、切り離したテストは RUN_TESTS_TIMEOUT_SEC で打ち切る（tests "error"）。
 #
+# テストが見る tree（issue #1457）: テストは <WT> ではなく、<WT> の今の状態から PR phase と同じ stage の規則で作った
+# commit（verify-snapshot.sh）を取り出した clone を cwd に走る。<WT> に取り出せないパス（skip-worktree）や commit されない
+# 残骸があっても、テストが見る tree は commit される tree と同じになる。<WT> の HEAD・index・作業ツリー・refs は書き換えない。
+# clone は supervisor が start ごとに新しく作り（bg_job_hook_prepare）、テストが止まった後に消す（passed・failed・stop とも）。
+# 使い回さない — テストは clone の .git と作業ツリーを書き換えられる。commit か clone を作れない run はテストを 1 本も
+# 実行せず status "error"（<WT> で走らせて代えない。代えると HEAD と違う作業ツリーの結果が根拠に戻る）。
+# 下の説明で <WT> を cwd・基準にしている箇所は、実行時には clone の同じ相対パスを指す（scripts[].path の表記は <WT> のまま）。
+#
 # ランナーの集合は base で決める（issue #1277）: --base は必須で、実行する tests/run-*.sh は `git merge-base <ref> HEAD` の
 # tree にある tests/run-*.sh（mode 100755）だけ — worktree を glob しない。PR がランナーを消す・実行ビットを外す・足すことで
 # 実行対象を減らして（全部消せば no_tests）Validate を通せないようにする。base のランナーが <WT> で欠けている・実行ビットが
@@ -40,8 +48,8 @@
 #   - JSON として読めない・上のどの形でもない: テストを実行せず status "error"
 # 言語別に決め打ちしたコマンドで実行する経路は持たない（解決は repo の CI 定義等を読む resolver か user 設定が行う）。
 #
-# 変更ファイルの受け渡し（issue #835）: --files でない run では、merge-base から working tree への差分（commit 済み・
-# staged・未 stage）と untracked（--exclude-standard、.devflow-tmp/ を除く）の <WT> 相対パスを重複なく 1 行 1 件で
+# 変更ファイルの受け渡し（issue #835）: --files でない run では、merge-base から検証用の commit への差分（commit 済み・
+# staged・未 stage・untracked。ignore 済みと .devflow-tmp/ は commit に入らない）の <WT> 相対パスを重複なく 1 行 1 件で
 # $LOG_DIR/changed-files.txt に書き、tests/run-*.sh に DEVFLOW_CHANGED_FILES=<その絶対パス> と DEVFLOW_BASE=<merge-base の sha> を渡す。
 # 何を回すかは repo 側のランナーが決める — run-tests はテストの選択・skip をしない（repo 固有の知識を持たない）。
 # 一覧を取る git が失敗したときは両変数とも設定しない（未設定 = ランナーは全件実行）。
@@ -67,8 +75,9 @@
 # 一覧に <WT> 内の通常ファイルでない行（.. を含む・<WT> の外・存在しない）が 1 件でもあれば結び付かない失敗とみなす。
 #
 # 手順:
-#   0. <WT> の untracked で ignore 対象外のファイル（.devflow-tmp/ を除く）を git add --intent-to-add で index に
-#      載せる（中身は stage しない）。git grep / git ls-files 系のテストから新規ファイルが見える状態で走らせる。
+#   0. clone に依存を入れる（`detect-and-install --path <clone> --lockfile-only --skip-custom`。Setup の deps と同じ advisory で、
+#      失敗してもテストは止めない）。untracked の新規ファイルは検証用の commit に入っているので、git grep / git ls-files 系の
+#      テストからも見える。
 #   1. workspace-prebuild.sh <WT>（pnpm ワークスペースのビルド成果物をテストの直前に作り直す）。
 #      status "failed" のときはテストを 1 本も実行せず status "failed"（reason を summary の先頭に置く）。
 #      それ以外（built / skipped / JSON でない）はビルドを再試行せずテストへ進む。
@@ -125,6 +134,40 @@ source "$SCRIPT_DIR/../../_lib/scripts/bg-job.sh"
 BG_JOB_NAME=run-tests
 BG_JOB_SELF="$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")"
 
+# 検証用の commit とその clone（冒頭コメント「テストが見る tree」）。supervisor が作り、`run` へ環境変数で渡す。
+# 作れなければ両方空のまま `run` を起こし、`run` が status "error" の JSON を返す
+VERIFY_SNAPSHOT="$SCRIPT_DIR/verify-snapshot.sh"
+VERIFY_CLONE=""
+VERIFY_COMMIT=""
+
+bg_job_hook_prepare() {
+    local wt base snap merge_base clone
+    wt="$(bg_job_read_field "$BG_JOB_SPEC" .cwd)"
+    base="$(bg_job_read_field "$BG_JOB_SPEC" .base)"
+    snap=$(bash "$VERIFY_SNAPSHOT" commit "$wt" 2>>"$BG_JOB_CMD_LOG") || return 0
+    # .worktreeinclude は base の tree から読む（解決できなければ写さない。その run は merge-base の error で終わる）
+    merge_base=$(git -C "$wt" merge-base "$base" HEAD 2>/dev/null) || merge_base=""
+    clone=$(bash "$VERIFY_SNAPSHOT" clone "$wt" "${snap%% *}" ${merge_base:+"$merge_base"} 2>>"$BG_JOB_CMD_LOG") || return 0
+    # supervisor が trap を走らせずに消えたときに stop / wait が消せるよう、場所を state dir に残す
+    printf '%s\n' "$clone" > "$BG_JOB_STATE_DIR/verify-clone"
+    VERIFY_CLONE="$clone"
+    VERIFY_COMMIT="${snap%% *}"
+}
+
+bg_job_hook_command_env() {
+    export RUN_TESTS_CLONE="$VERIFY_CLONE" RUN_TESTS_COMMIT="$VERIFY_COMMIT"
+}
+
+remove_verify_clone() {
+    local f="$BG_JOB_STATE_DIR/verify-clone"
+    [[ -f "$f" ]] || return 0
+    bash "$VERIFY_SNAPSHOT" remove "$(cat "$f")"
+    rm -f "$f"
+}
+
+bg_job_hook_cleanup() { remove_verify_clone; }
+bg_job_hook_orphan_cleanup() { remove_verify_clone; }
+
 # base と違う・base に無い tests/run-*.sh（<WT> 相対パスの JSON 配列）。空でなければ emit が changed_runners に載せる
 CHANGED_RUNNERS_JSON='[]'
 
@@ -163,7 +206,6 @@ parse_run_args() {
     fi
     resolve_worktree "$1"
     WT_PHYS=$(cd "$WT" && pwd -P)
-    # テスト script・解決したテストコマンドとも <WT> を cwd にして実行する
     cd "$WT" || { emit error error false "cd failed: $WT" '[]' '[]'; exit 2; }
 
     local p
@@ -212,8 +254,8 @@ cmd_start() {
     reset=$(bg_job_reset "$WT") || { emit_job_response "$reset"; return; }
     printf -v cmd '%q ' bash "$BG_JOB_SELF" run "$WT" "${@:2}"
     printf -v cmd '%s> %q' "$cmd" "$TESTS_RESULT"
-    bg_job_write_json "$BG_JOB_SPEC" --arg cwd "$WT" --arg cmd "$cmd" --argjson timeout "$RUN_TIMEOUT_SEC" \
-        '{cwd: $cwd, command: $cmd, timeout_seconds: $timeout}'
+    bg_job_write_json "$BG_JOB_SPEC" --arg cwd "$WT" --arg cmd "$cmd" --argjson timeout "$RUN_TIMEOUT_SEC" --arg base "$BASE_REF" \
+        '{cwd: $cwd, command: $cmd, timeout_seconds: $timeout, base: $base}'
     emit_job_response "$(bg_job_start)"
 }
 
@@ -233,7 +275,10 @@ case "$SUBCOMMAND" in
         resolve_worktree "$1"
         job_paths
         if [[ "$SUBCOMMAND" == wait ]]; then
-            emit_job_response "$(bg_job_wait "${3:-}")"
+            res="$(bg_job_wait "${3:-}")"
+            # 終わった応答は supervisor がもう居ない。後片付けをせずに消えた場合はここで clone を消す
+            [[ "$(jq -r '.status // empty' <<<"$res" 2>/dev/null)" == running ]] || remove_verify_clone
+            emit_job_response "$res"
         else
             bg_job_stop "${3:-}"
         fi
@@ -254,6 +299,10 @@ case "$SUBCOMMAND" in
 esac
 
 unset DEVFLOW_CHANGED_FILES DEVFLOW_BASE DEVFLOW_TEST_FILES DEVFLOW_FAILED_FILES
+# supervisor が作った clone と検証用の commit。テストには渡さない
+CLONE="${RUN_TESTS_CLONE:-}"
+SNAPSHOT="${RUN_TESTS_COMMIT:-}"
+unset RUN_TESTS_CLONE RUN_TESTS_COMMIT
 
 LOG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/run-tests-XXXXXX") \
     || { emit error error false "cannot create log dir under ${TMPDIR:-/tmp}" '[]' '[]'; exit 0; }
@@ -283,14 +332,29 @@ if [[ -n "$COMMANDS_FILE" && -e "$COMMANDS_FILE" ]]; then
         exit 0
     fi
 fi
+# merge-base（ランナーの集合を決める tree。解決できなければテストを 1 本も実行せず error）。base の ref は clone に無いので
+# <WT> で解決し、以降は sha で参照する
+if ! MERGE_BASE=$(git merge-base "$BASE_REF" HEAD 2>"$LOG_DIR/merge-base.log"); then
+    emit error error false "merge-base of $BASE_REF and HEAD not resolved — the set of tests/run-*.sh is taken from the base tree, so no test was run (log: $LOG_DIR/merge-base.log)" '[]' '[]'
+    exit 0
+fi
+
+# テストは clone を cwd に走らせる。無ければ <WT> では走らせない
+if [[ -z "$CLONE" || -z "$SNAPSHOT" ]] || ! cd "$CLONE" 2>/dev/null; then
+    emit error error false "the verify commit of the worktree or its clone could not be created — no test was run, and the worktree is not used in its place (log: $WT/.devflow-tmp/run-tests/logs/command.log)" '[]' '[]'
+    exit 0
+fi
+CLONE=$(pwd)
+CLONE_PHYS=$(pwd -P)
+
 if [[ "$COMMAND_MODE" == command ]]; then
-    # <WT>/<dir> は <WT> 内の実ディレクトリ（pwd -P が <WT の実体>/<dir> と一致 = どの要素も symlink でない）だけを受ける
+    # <clone>/<dir> は clone 内の実ディレクトリ（pwd -P が <clone の実体>/<dir> と一致 = どの要素も symlink でない）だけを受ける
     entry_dirs=()
     n_entries=$(jq -r '.commands | length' "$COMMANDS_FILE")
     for ((k = 0; k < n_entries; k++)); do
         dir=$(jq -r --argjson k "$k" '.commands[$k].dir' "$COMMANDS_FILE")
         if [[ "$dir" != "." ]] && { [[ -z "$dir" || "$dir" == /* || "/$dir/" == *//* || "/$dir/" == */./* || "/$dir/" == */../* ]] \
-                || [[ ! -d "$WT/$dir" || "$(cd "$WT/$dir" 2>/dev/null && pwd -P)" != "$WT_PHYS/$dir" ]]; }; then
+                || [[ ! -d "$CLONE/$dir" || "$(cd "$CLONE/$dir" 2>/dev/null && pwd -P)" != "$CLONE_PHYS/$dir" ]]; }; then
             emit error error false "commands[$k].dir is not a real directory inside the worktree (missing, symlink or not a relative path) — no test was run: $dir" '[]' '[]'
             exit 0
         fi
@@ -345,12 +409,6 @@ if [[ "$COMMAND_MODE" == command ]]; then
     done
 fi
 
-# merge-base（ランナーの集合を決める tree。解決できなければテストを 1 本も実行せず error）
-if ! MERGE_BASE=$(git merge-base "$BASE_REF" HEAD 2>"$LOG_DIR/merge-base.log"); then
-    emit error error false "merge-base of $BASE_REF and HEAD not resolved — the set of tests/run-*.sh is taken from the base tree, so no test was run (log: $LOG_DIR/merge-base.log)" '[]' '[]'
-    exit 0
-fi
-
 # base の tree の tests/run-*.sh。ls-tree は名前のバイト順で出す（= LC_ALL=C の名前順）。
 # BASE_RUNNERS は実行する（mode 100755 の）WT 相対パス、base-runners.txt は「<blob> <path>」で全 mode の中身の比較用
 BASE_RUNNERS=()
@@ -367,7 +425,7 @@ while IFS= read -r -d '' entry; do
     [[ "${meta%% *}" == 100755 ]] && BASE_RUNNERS+=("$path")
 done < "$LOG_DIR/base-tree.raw"
 
-# 中身が base と違う・base に無い <WT> の tests/run-*.sh（git hash-object は書き込まない。失敗は違うものとして数える）
+# 中身が base と違う・base に無い clone の tests/run-*.sh（git hash-object は書き込まない。失敗は違うものとして数える）
 shopt -s nullglob
 wt_runners=(tests/run-*.sh)
 shopt -u nullglob
@@ -383,44 +441,28 @@ if [[ -n "$changed_runners" ]]; then
     echo "[run-tests] tests/run-*.sh differing from or absent in the base tree: $(printf '%s' "$changed_runners" | tr '\n' ' ')" >&2
 fi
 
-# 変更ファイルの一覧（--files でない run だけ。intent-to-add の前に取る — 載せた後は untracked に出ないが、
-# git diff <merge-base> には intent-to-add のファイルも出るので、再実行時も一覧は変わらない）。
+# 変更ファイルの一覧（--files でない run だけ）。merge-base から検証用の commit への差分で、新規ファイルも commit に入っている。
 # rename は旧パス・新パスの両方を載せる（--no-renames）。-z で取り、パスを quote させない
 CHANGED_FILES=""
 if [[ -z "$TEST_FILES_LIST" ]]; then
     changed="$LOG_DIR/changed-files.txt"
-    if ! { git diff -z --name-only --no-renames --relative "$MERGE_BASE" -- \
-                && git ls-files -z --others --exclude-standard -- . ':(exclude).devflow-tmp'; } \
+    if ! git diff -z --name-only --no-renames "$MERGE_BASE" "$SNAPSHOT" -- \
             > "$LOG_DIR/changed-files.raw" 2>"$LOG_DIR/changed-files.log"; then
-        echo "[run-tests] warning: git diff / ls-files failed — DEVFLOW_CHANGED_FILES / DEVFLOW_BASE not set (log: $LOG_DIR/changed-files.log)" >&2
+        echo "[run-tests] warning: git diff failed — DEVFLOW_CHANGED_FILES / DEVFLOW_BASE not set (log: $LOG_DIR/changed-files.log)" >&2
     else
         tr '\0' '\n' < "$LOG_DIR/changed-files.raw" | LC_ALL=C awk 'length && !seen[$0]++' > "$changed"
         CHANGED_FILES="$changed"
     fi
 fi
 
-# 0. untracked の新規ファイルを intent-to-add で index に載せる
-#    テストは commit 前の worktree で走るため、Implement / fix が作ったファイルは untracked のまま。
-#    git grep / git ls-files で repo 全体を検査する invariant テストからは見えず、ローカル green・CI red になる
-#    （個々のテストを --untracked に直すとテストを足すたびに同じ漏れが起きるので、runner で一度だけ載せる）。
-#    intent-to-add は中身を stage しない — write-tree・commit される tree は変わらず、PR phase の
-#    git add -A が従来どおり中身を載せる。.devflow-tmp/ は run の一時ファイル置き場なので載せない。
-#    git の work tree でなければ何もしない。失敗してもテストは止めず stderr に警告を出す（従来の挙動に戻るだけ）。
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    if git ls-files -z --others --exclude-standard -- . ':(exclude).devflow-tmp' > "$LOG_DIR/untracked.list" \
-        2>"$LOG_DIR/intent-to-add.log"; then
-        if [[ -s "$LOG_DIR/untracked.list" ]] \
-            && ! git --literal-pathspecs add --intent-to-add --pathspec-from-file="$LOG_DIR/untracked.list" \
-                --pathspec-file-nul >>"$LOG_DIR/intent-to-add.log" 2>&1; then
-            echo "[run-tests] warning: git add --intent-to-add failed — untracked files stay invisible to git grep (log: $LOG_DIR/intent-to-add.log)" >&2
-        fi
-    else
-        echo "[run-tests] warning: git ls-files --others failed (log: $LOG_DIR/intent-to-add.log)" >&2
-    fi
+# 0. clone の依存（node_modules 等の ignore 済みのものは clone に無い）。Setup の deps と同じ advisory で、失敗しても
+#    テストは止めない（入らなかった依存はテストの起動失敗・red として出る）
+if ! detect-and-install --path "$CLONE" --lockfile-only --skip-custom > "$LOG_DIR/install.log" 2>&1 < /dev/null; then
+    echo "[run-tests] warning: detect-and-install failed in the clone — tests run anyway (log: $LOG_DIR/install.log)" >&2
 fi
 
 # 1. workspace-prebuild
-PREBUILD_OUT=$(bash "$PREBUILD" "$WT" 2>"$LOG_DIR/prebuild.log")
+PREBUILD_OUT=$(bash "$PREBUILD" "$CLONE" 2>"$LOG_DIR/prebuild.log")
 if [[ "$(jq -r '.status? // empty' <<< "$PREBUILD_OUT" 2>/dev/null)" == "failed" ]]; then
     reason=$(jq -r '.reason // "workspace build failed"' <<< "$PREBUILD_OUT")
     echo "[run-tests] workspace-prebuild failed — tests not run (log: $LOG_DIR/prebuild.log)" >&2
@@ -428,11 +470,12 @@ if [[ "$(jq -r '.status? // empty' <<< "$PREBUILD_OUT" 2>/dev/null)" == "failed"
     exit 0
 fi
 
-# 2. 実行対象: 解決したテストコマンド、無ければ base の tree の tests/run-*.sh（<WT> に無い・実行ビットが無いものも実行して
+# 2. 実行対象: 解決したテストコマンド、無ければ base の tree の tests/run-*.sh（clone に無い・実行ビットが無いものも実行して
 #    起動失敗にする）
-TARGETS=()      # 表示・JSON 用の path
-TARGET_DIRS=()  # 解決したテストコマンドの cwd（"." か <WT> 相対の dir）。run-*.sh は空 = path を bare 実行
-TARGET_ARGVS=() # 解決したテストコマンドの argv のファイル（run-*.sh は空）
+TARGETS=()        # 表示・JSON 用の path（run-*.sh は <WT> の絶対パスで表す。clone は run の終わりに消える）
+TARGET_DIRS=()    # 解決したテストコマンドの cwd（"." か clone 相対の dir）。run-*.sh は空 = TARGET_RUNNERS を bare 実行
+TARGET_ARGVS=()   # 解決したテストコマンドの argv のファイル（run-*.sh は空）
+TARGET_RUNNERS=() # 実行する run-*.sh の clone の絶対パス（解決したテストコマンドは空）
 if [[ "$COMMAND_MODE" == unresolved ]]; then
     emit passed no_tests false "the test commands file says unresolved — no test was run: $COMMANDS_FILE" '[]' '[]'
     exit 0
@@ -444,12 +487,14 @@ elif [[ "$COMMAND_MODE" == command ]]; then
         TARGETS+=("$label")
         TARGET_DIRS+=("${ENTRY_DIRS[$k]}")
         TARGET_ARGVS+=("${ENTRY_ARGVS[$k]}")
+        TARGET_RUNNERS+=("")
     done
 else
     for path in "${BASE_RUNNERS[@]+"${BASE_RUNNERS[@]}"}"; do
         TARGETS+=("$WT/$path")
         TARGET_DIRS+=("")
         TARGET_ARGVS+=("")
+        TARGET_RUNNERS+=("$CLONE/$path")
     done
 fi
 
@@ -497,6 +542,8 @@ pnpm_failed_before_script() {
 
 to_rel() {
     local p="$1"
+    p="${p#"$CLONE"/}"
+    p="${p#"$CLONE_PHYS"/}"
     p="${p#"$WT"/}"
     p="${p#"$WT_PHYS"/}"
     printf '%s\n' "${p#./}"
@@ -513,7 +560,7 @@ runner_failed_files() {
     while IFS= read -r p || [[ -n "$p" ]]; do
         [[ -n "$p" ]] || continue
         p=$(to_rel "$p")
-        if [[ "$p" == /* || "/$p/" == */../* || ! -f "$WT/$p" ]]; then
+        if [[ "$p" == /* || "/$p/" == */../* || ! -f "$CLONE/$p" ]]; then
             printf '\t\n'
         else
             printf '%s\n' "$p"
@@ -534,20 +581,21 @@ for i in "${!TARGETS[@]}"; do
     log="$LOG_DIR/$i.log"
     failed_out=""
     tdir="${TARGET_DIRS[$i]}"
+    runner="${TARGET_RUNNERS[$i]}"
     [[ -n "$tdir" ]] || failed_out="$LOG_DIR/$i.failed-files"
     CMD_ARGV=()
     if [[ -z "$tdir" && -n "$TEST_FILES_LIST" ]]; then
-        DEVFLOW_FAILED_FILES="$failed_out" DEVFLOW_TEST_FILES="$TEST_FILES_LIST" "$target" > "$log" 2>&1 < /dev/null
+        DEVFLOW_FAILED_FILES="$failed_out" DEVFLOW_TEST_FILES="$TEST_FILES_LIST" "$runner" > "$log" 2>&1 < /dev/null
         rc=$?
     elif [[ -z "$tdir" && -n "$CHANGED_FILES" ]]; then
-        DEVFLOW_FAILED_FILES="$failed_out" DEVFLOW_CHANGED_FILES="$CHANGED_FILES" DEVFLOW_BASE="$MERGE_BASE" "$target" > "$log" 2>&1 < /dev/null
+        DEVFLOW_FAILED_FILES="$failed_out" DEVFLOW_CHANGED_FILES="$CHANGED_FILES" DEVFLOW_BASE="$MERGE_BASE" "$runner" > "$log" 2>&1 < /dev/null
         rc=$?
     elif [[ -z "$tdir" ]]; then
-        DEVFLOW_FAILED_FILES="$failed_out" "$target" > "$log" 2>&1 < /dev/null
+        DEVFLOW_FAILED_FILES="$failed_out" "$runner" > "$log" 2>&1 < /dev/null
         rc=$?
     else
         while IFS= read -r -d '' w; do CMD_ARGV+=("$w"); done < "${TARGET_ARGVS[$i]}"
-        (cd "$WT/$tdir" || exit 126; exec "${CMD_ARGV[@]}") > "$log" 2>&1 < /dev/null
+        (cd "$CLONE/$tdir" || exit 126; exec "${CMD_ARGV[@]}") > "$log" 2>&1 < /dev/null
         rc=$?
     fi
     pnpm_cmd=false

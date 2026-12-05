@@ -6,7 +6,10 @@ bats_require_minimum_version 1.5.0
 # Strategy: mktemp -d に tests/run-*.sh の fixture（exit 0 / 1 / 126 を返す script、bats / vitest 形式の
 # 失敗出力を吐く script）を置き、status / tests / green / scripts / failed_files を stdout の JSON 1 行で検査する。
 # 解決したテストコマンド（--commands。issue #1278）は WT 外に書いたコマンドファイルと、PATH 先頭の stub（fakerunner / pnpm）で回す。
-# untracked の intent-to-add（issue #833）は WT を git init した fixture で、git grep invariant の red と index の状態を見る。
+# テストは WT ではなく、WT の今の状態から作った commit を取り出した clone を cwd に走る（issue #1457）。fixture のランナーは
+# 印を clone の中ではなく $MARK（WT と clone の外）に残し、clone の中身は probe ランナー（make_tree_probe）が $MARK/probe に写す。
+# clone への依存 install（detect-and-install）は PATH 先頭の何もしない stub に差し替える（実物は fixture の lockfile で
+# pnpm 等を起動する）。
 # 変更ファイルの受け渡し（issue #835）は、受け取った DEVFLOW_CHANGED_FILES / DEVFLOW_BASE を WT 外へ書き出す
 # probe ランナー（make_env_probe）で、値と一覧の中身・未設定の各経路を見る。
 # 落ちたテストファイルの受け取り（issue #1249）は、WT 外の list.in を DEVFLOW_FAILED_FILES へ写すランナー
@@ -27,10 +30,16 @@ setup() {
     # bats は start と wait を同じ Bash 呼び出しの中で叩く。bats を走らせる環境の判定に任せず、切り離した実行が
     # start の後も残る側に固定する（残れない環境は bg-job.bats が再現する）
     export BG_JOB_CALL_SCOPED=0
+    export MARK="$TMP_DIR/markers"
+    mkdir -p "$MARK" "$TMP_DIR/.installbin"
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$TMP_DIR/.installbin/detect-and-install"
+    chmod +x "$TMP_DIR/.installbin/detect-and-install"
+    export PATH="$TMP_DIR/.installbin:$PATH"
 }
 
 teardown() {
     bash "$SCRIPT" stop "$WT" --timeout-sec 15 >/dev/null 2>&1 3>&- || true
+    chmod -R u+w "$TMP_DIR" 2>/dev/null || true
     rm -rf "$TMP_DIR"
 }
 
@@ -75,7 +84,7 @@ run_tests_raw() {
 
 @test "exit 0: 全本 exit 0 なら passed / tests passed / green true、全本を絶対パスで実行する" {
     make_script run-a.sh 'echo "1..1"; echo "ok 1 a"'
-    make_script run-b.sh 'echo b-ran > "$(dirname "$0")/b.marker"; exit 0'
+    make_script run-b.sh 'echo b-ran > "$MARK/b.marker"; exit 0'
     run_tests
     [ "$status" -eq 0 ]
     echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
@@ -84,7 +93,7 @@ run_tests_raw() {
     echo "$JSON" | jq -e '.failed_files == [] and (.epoch | type == "number")'
     # base と同一のランナーだけの run は changed_runners を出さない（出力の形は issue #1277 の前と同じ）
     echo "$JSON" | jq -e 'keys == (["status", "tests", "green", "summary", "scripts", "failed_files", "epoch"] | sort)'
-    [ -f "$WT/tests/b.marker" ]
+    [ -f "$MARK/b.marker" ]
 }
 
 # --- ランナーの集合は base の tree で決める（issue #1277）---
@@ -92,16 +101,16 @@ run_tests_raw() {
 @test "base の集合: base に無い tests/run-new.sh を worktree に足しても実行せず、changed_runners に載せる" {
     make_script run-a.sh 'exit 0'
     init_repo
-    make_script run-new.sh 'touch "$(dirname "$0")/new.marker"; exit 0'
+    make_script run-new.sh 'touch "$MARK/new.marker"; exit 0'
     run_tests
     echo "$JSON" | jq -e --arg a "$WT/tests/run-a.sh" '.status == "passed" and .green == true and ([.scripts[].path] == [$a])'
     echo "$JSON" | jq -e '.changed_runners == ["tests/run-new.sh"]'
-    [ ! -f "$WT/tests/new.marker" ]
+    [ ! -f "$MARK/new.marker" ]
     [[ "$stderr" == *"tests/run-new.sh"* ]]
 }
 
 @test "base の集合: base のランナーが worktree で欠けていれば起動失敗（exit 127）として error、残りは実行する" {
-    make_script run-a.sh 'echo a-ran > "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'echo a-ran > "$MARK/a.marker"'
     make_script run-b.sh 'exit 0'
     init_repo
     git -C "$WT" rm -q tests/run-b.sh
@@ -111,18 +120,18 @@ run_tests_raw() {
         '[.scripts[] | del(.log)] == [{path: $a, exit: 0, launch_failed: false}, {path: $b, exit: 127, launch_failed: true}]'
     echo "$JSON" | jq -e '.summary | contains("launch failed") and contains("run-b.sh")'
     echo "$JSON" | jq -e 'has("changed_runners") | not'
-    [ -f "$WT/tests/a.marker" ]
+    [ -f "$MARK/a.marker" ]
 }
 
 @test "base の集合: base のランナーの実行ビットが worktree で外れていれば起動失敗（exit 126）として error" {
     make_script run-a.sh 'exit 0'
-    make_script run-b.sh 'touch "$(dirname "$0")/b.marker"; exit 0'
+    make_script run-b.sh 'touch "$MARK/b.marker"; exit 0'
     init_repo
     chmod -x "$WT/tests/run-b.sh"
     run_tests
     echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false'
     echo "$JSON" | jq -e --arg b "$WT/tests/run-b.sh" '[.scripts[] | select(.path == $b) | [.exit, .launch_failed]] == [[126, true]]'
-    [ ! -f "$WT/tests/b.marker" ]
+    [ ! -f "$MARK/b.marker" ]
 }
 
 @test "base の集合: 中身が base と違うランナーは実行し、base に無いランナーと合わせて changed_runners に載せる" {
@@ -160,16 +169,16 @@ run_tests_raw() {
     make_script run-a.sh "cp \"\$DEVFLOW_TEST_FILES\" \"$TMP_DIR/list.out\""
     : > "$WT/a.bats"
     init_repo
-    make_script run-new.sh 'touch "$(dirname "$0")/new.marker"'
+    make_script run-new.sh 'touch "$MARK/new.marker"'
     run_tests --base HEAD --files a.bats
     echo "$JSON" | jq -e --arg a "$WT/tests/run-a.sh" '.status == "passed" and ([.scripts[].path] == [$a])'
     echo "$JSON" | jq -e '.changed_runners == ["tests/run-new.sh"]'
     [ "$(cat "$TMP_DIR/list.out")" = "a.bats" ]
-    [ ! -f "$WT/tests/new.marker" ]
+    [ ! -f "$MARK/new.marker" ]
 }
 
 @test "base の集合: merge-base を解決できない（ref が無い・git の work tree でない）run はテストを 1 本も実行せず error（--files も）" {
-    make_script run-a.sh 'touch "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'touch "$MARK/a.marker"'
     : > "$WT/a.bats"
     run_tests_raw --base HEAD
     echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false and .scripts == [] and (.summary | contains("merge-base"))'
@@ -179,7 +188,7 @@ run_tests_raw() {
         run_tests $args
         echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false and .scripts == [] and (.summary | contains("merge-base"))'
     done
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
 }
 
 @test "scripts[].log: 各 script の stdout / stderr を書いた worktree 外の実在ファイルの絶対パス" {
@@ -199,12 +208,12 @@ run_tests_raw() {
 
 @test "exit 1: 1 本でも exit 1 なら failed / green false、残りの script も実行する" {
     make_script run-a.sh 'exit 1'
-    make_script run-b.sh 'echo b-ran > "$(dirname "$0")/b.marker"'
+    make_script run-b.sh 'echo b-ran > "$MARK/b.marker"'
     run_tests
     [ "$status" -eq 0 ]
     echo "$JSON" | jq -e '.status == "failed" and .tests == "failed" and .green == false'
     echo "$JSON" | jq -e '[.scripts[] | [.exit, .launch_failed]] == [[1, false], [0, false]]'
-    [ -f "$WT/tests/b.marker" ]
+    [ -f "$MARK/b.marker" ]
 }
 
 @test "exit 126（起動失敗）: 1 本でも起動失敗があれば error（他の script の exit 1 より優先）、failed_files は空" {
@@ -326,7 +335,7 @@ make_runner_stub() {
     chmod +x "$1"
 }
 
-@test "解決したコマンド: full_command を <WT> を cwd に shell を通さない argv で実行し、exit 0 なら passed" {
+@test "解決したコマンド: full_command を clone を cwd に shell を通さない argv で実行し、exit 0 なら passed" {
     rmdir "$WT/tests"
     make_runner_stub "$STUB_DIR/fakerunner" fakerunner 0
     export PATH="$STUB_DIR:$PATH"
@@ -334,7 +343,7 @@ make_runner_stub() {
     run_tests --commands "$CMDS"
     echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
     echo "$JSON" | jq -e '[.scripts[] | del(.log)] == [{path: "fakerunner -q tests;echo", exit: 0, launch_failed: false}]'
-    [ "$(cat "$TMP_DIR/calls.log")" = "$WT fakerunner -q tests;echo" ]
+    [[ "$(cat "$TMP_DIR/calls.log")" == */devflow-verify.*" fakerunner -q tests;echo" ]]
 }
 
 @test "解決したコマンド: exit 1 なら failed（failed_files はログから抽出）" {
@@ -371,30 +380,30 @@ make_runner_stub() {
 }
 
 @test "コマンドファイル: unresolved は base に tests/run-*.sh があっても実行しない（no_tests）" {
-    make_script run-a.sh 'touch "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'touch "$MARK/a.marker"'
     make_commands '{"source":"user_config","status":"unresolved","sources":[]}'
     run_tests --commands "$CMDS"
     echo "$JSON" | jq -e '.tests == "no_tests" and .green == false'
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
 }
 
 @test "コマンドファイル: resolved のコマンドは base の tests/run-*.sh に代えて実行し、source runners なら tests/run-*.sh を実行する" {
-    make_script run-a.sh 'touch "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'touch "$MARK/a.marker"'
     make_runner_stub "$STUB_DIR/fakerunner" fakerunner 0
     export PATH="$STUB_DIR:$PATH"
     make_commands '{"source":"user_config","status":"resolved","commands":[{"dir":".","full_command":"fakerunner all","files_command":"fakerunner {files}"}],"sources":[]}'
     run_tests --commands "$CMDS"
     echo "$JSON" | jq -e '[.scripts[] | del(.log)] == [{path: "fakerunner all", exit: 0, launch_failed: false}]'
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
 
     make_commands '{"source":"runners","status":"resolved","sources":["tests/run-a.sh"]}'
     run_tests --commands "$CMDS"
     echo "$JSON" | jq -e --arg a "$WT/tests/run-a.sh" '[.scripts[] | del(.log)] == [{path: $a, exit: 0, launch_failed: false}]'
-    [ -f "$WT/tests/a.marker" ]
+    [ -f "$MARK/a.marker" ]
 }
 
 @test "コマンドファイル: JSON として読めない・resolved なのに commands が無い（最上位の full_command）ならテストを実行せず error" {
-    make_script run-a.sh 'touch "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'touch "$MARK/a.marker"'
     make_runner_stub "$STUB_DIR/fakerunner" fakerunner 0
     export PATH="$STUB_DIR:$PATH"
     for body in 'not json' '{"source":"user_config","status":"resolved","full_command":"fakerunner all","files_command":"fakerunner {files}","sources":[]}'; do
@@ -402,11 +411,11 @@ make_runner_stub() {
         run_tests --commands "$CMDS"
         echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false and (.summary | contains("not readable"))'
     done
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
     [ ! -f "$TMP_DIR/calls.log" ]
 }
 
-@test "commands: 全件実行は各 entry を <WT>/<dir> を cwd に並び順で実行し、全部 exit 0 なら passed" {
+@test "commands: 全件実行は各 entry を <clone>/<dir> を cwd に並び順で実行し、全部 exit 0 なら passed" {
     rmdir "$WT/tests"
     mkdir -p "$WT/packages/a" "$WT/services/api"
     : > "$WT/packages/a/.keep"
@@ -417,13 +426,13 @@ make_runner_stub() {
     run_tests --commands "$CMDS"
     echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
     echo "$JSON" | jq -e '[.scripts[] | del(.log)] == [{path: "packages/a: fakerunner all", exit: 0, launch_failed: false}, {path: "services/api: fakerunner all", exit: 0, launch_failed: false}]'
-    [ "$(cat "$TMP_DIR/calls.log")" = "$(printf '%s\n' "$WT/packages/a fakerunner all" "$WT/services/api fakerunner all")" ]
+    [ "$(sed 's|^.*/devflow-verify\.[^/]*|CLONE|' "$TMP_DIR/calls.log")" = "$(printf '%s\n' "CLONE/packages/a fakerunner all" "CLONE/services/api fakerunner all")" ]
 }
 
-# cwd が $WT/packages/a のときだけ FAIL 行を出して exit 1 する fakerunner（それ以外の cwd は exit 0）。呼び出しは calls.log に残す
+# cwd が <clone>/packages/a のときだけ FAIL 行を出して exit 1 する fakerunner（それ以外の cwd は exit 0）。呼び出しは calls.log に残す
 make_failing_in_a_stub() {
-    printf '#!/usr/bin/env bash\necho "$PWD fakerunner" "$@" >> "%s/calls.log"\nif [ "$PWD" = "%s/packages/a" ]; then echo " FAIL  src/x.test.ts > t"; exit 1; fi\nexit 0\n' \
-        "$TMP_DIR" "$WT" > "$STUB_DIR/fakerunner"
+    printf '#!/usr/bin/env bash\necho "$PWD fakerunner" "$@" >> "%s/calls.log"\ncase "$PWD" in */devflow-verify.*/packages/a) echo " FAIL  src/x.test.ts > t"; exit 1 ;; esac\nexit 0\n' \
+        "$TMP_DIR" > "$STUB_DIR/fakerunner"
     chmod +x "$STUB_DIR/fakerunner"
 }
 
@@ -453,7 +462,7 @@ make_failing_in_a_stub() {
     export PATH="$STUB_DIR:$PATH"
     entry_commands . packages/a packages/b
     run_tests --commands "$CMDS" --files packages/a/src/x.test.ts top/z.test.ts packages/a/y.test.ts packages/a/--help
-    [ "$(cat "$TMP_DIR/calls.log")" = "$(printf '%s\n' "$WT fakerunner top/z.test.ts" "$WT/packages/a fakerunner src/x.test.ts y.test.ts ./--help")" ]
+    [ "$(sed 's|^.*/devflow-verify\.[^/ ]*|CLONE|' "$TMP_DIR/calls.log")" = "$(printf '%s\n' "CLONE fakerunner top/z.test.ts" "CLONE/packages/a fakerunner src/x.test.ts y.test.ts ./--help")" ]
     echo "$JSON" | jq -e '.status == "failed" and [.scripts[].path] == ["fakerunner top/z.test.ts", "packages/a: fakerunner src/x.test.ts y.test.ts ./--help"]'
     echo "$JSON" | jq -e '.failed_files == ["packages/a/src/x.test.ts"]'
 }
@@ -559,83 +568,205 @@ make_failing_in_a_stub() {
     echo '{"name":"@fx/shared","main":"./dist/index.js","scripts":{"build":"exit 1"}}' > "$WT/packages/shared/package.json"
     printf '#!/usr/bin/env bash\necho "build error" >&2\nexit 1\n' > "$STUB_DIR/pnpm"
     chmod +x "$STUB_DIR/pnpm"
-    make_script run-a.sh 'echo ran > "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'echo ran > "$MARK/a.marker"'
     export PATH="$STUB_DIR:$PATH"
     run_tests
     echo "$JSON" | jq -e '.status == "failed" and .tests == "failed" and .green == false and .scripts == [] and .failed_files == []'
     echo "$JSON" | jq -e '.summary | startswith("workspace build failed: @fx/shared")'
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
 }
 
 @test "workspace-prebuild が skipped（pnpm ワークスペースでない）ならそのままテストへ進む" {
-    make_script run-a.sh 'echo ran > "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'echo ran > "$MARK/a.marker"'
     run_tests
     echo "$JSON" | jq -e '.status == "passed"'
-    [ -f "$WT/tests/a.marker" ]
+    [ -f "$MARK/a.marker" ]
 }
 
-# tests/ 以外に禁止文字列があれば exit 1 する git grep invariant（plugin-manifest.bats の移管済み skill 名検査と同型）。
-# 禁止文字列は分割して書き、script 自身が一致しないようにする
-make_grep_invariant() {
-    make_script run-invariant.sh 'pat="forbidden""-skill-name"; if git grep -q "$pat" -- ":(exclude)tests"; then echo "not ok 1 forbidden name remains"; exit 1; fi; echo "ok 1 invariant"'
+# --- テストが見る tree は worktree の今の状態から作った commit の clone（issue #1457）---
+
+# clone の中身を $MARK/probe に写すランナー（base に commit して使う）。
+#   cwd: 自分の cwd（clone）の実体パス / files: 各パスの中身（無ければ absent・symlink は symlink）/ ls-files: git ls-files /
+#   seen: 前の呼び出しが clone に残した印（.git/config と作業ツリー）が見えるか。見た後に自分の印を残す
+# $1 = 印を残した後に続ける本文（既定は何もしない）
+make_tree_probe() {
+    make_script run-probe.sh "$(cat <<EOF
+out="\$MARK/probe"; mkdir -p "\$out"
+pwd -P > "\$out/cwd"
+for f in modified.txt new.txt deleted.txt skipped.txt .devflow-tmp/note.txt .env .env.link outside.link other.ignored; do
+    if [ -L "\$f" ]; then echo "\$f: symlink"; elif [ -f "\$f" ]; then echo "\$f: \$(cat "\$f")"; else echo "\$f: absent"; fi
+done > "\$out/files"
+git ls-files > "\$out/ls-files"
+echo "config=\$(git config --get devflow.planted || echo none) file=\$([ -f planted.txt ] && echo present || echo absent)" >> "\$out/seen"
+git config devflow.planted yes
+: > planted.txt
+${1:-}
+EOF
+)"
 }
 
-@test "intent-to-add: untracked の新規ファイルにだけ禁止文字列があると git grep の invariant が red になる（中身は stage しない）" {
-    make_grep_invariant
+# (a) 追跡ファイルの未コミットの変更 (b) untracked の新規 (c) 追跡ファイルの未コミットの削除
+# (d) skip-worktree が付き作業ツリーに無い追跡ファイル（index の中身は HEAD と違う）(e) .devflow-tmp/ の下のファイル
+make_dirty_worktree() {
+    echo base > "$WT/modified.txt"
+    echo base > "$WT/deleted.txt"
+    echo base > "$WT/skipped.txt"
     init_repo
-    mkdir -p "$WT/plugins/x"
-    echo "forbidden-skill-name" > "$WT/plugins/x/new.txt"
-    run_tests
-    echo "$JSON" | jq -e '.status == "failed" and .green == false'
-    echo "$JSON" | jq -e '.summary | contains("forbidden name remains")'
-    run git -C "$WT" ls-files plugins/x/new.txt
-    [ "$output" = "plugins/x/new.txt" ]
-    run git -C "$WT" diff --cached --name-only
-    [ -z "$output" ]
+    echo changed > "$WT/modified.txt"
+    echo new > "$WT/new.txt"
+    rm "$WT/deleted.txt"
+    echo staged > "$WT/skipped.txt"
+    git -C "$WT" add skipped.txt
+    git -C "$WT" update-index --skip-worktree skipped.txt
+    rm "$WT/skipped.txt"
+    mkdir -p "$WT/.devflow-tmp"
+    echo tmp > "$WT/.devflow-tmp/note.txt"
 }
 
-@test "intent-to-add: .devflow-tmp/ 配下と ignore 対象のファイルは index に載らない" {
-    make_grep_invariant
-    printf 'ignored/\n' > "$WT/.gitignore"
-    init_repo
-    mkdir -p "$WT/.devflow-tmp" "$WT/ignored"
-    echo "forbidden-skill-name" > "$WT/.devflow-tmp/pr-body.md"
-    echo "forbidden-skill-name" > "$WT/ignored/build.txt"
-    run_tests
-    echo "$JSON" | jq -e '.status == "passed" and .green == true'
-    run git -C "$WT" ls-files .devflow-tmp ignored
-    [ -z "$output" ]
-    # run-tests 自身の state dir を除いて見る
-    run git -C "$WT" status --porcelain --untracked-files=all -- . ':(exclude).devflow-tmp/run-tests'
-    [ "$output" = "?? .devflow-tmp/pr-body.md" ]
+# worktree の HEAD・index・status を 1 つの文字列にする（NUL 区切りの出力は hash にして比べる）
+worktree_state() {
+    git -C "$WT" rev-parse HEAD
+    git -C "$WT" ls-files --stage -z | shasum
+    git -C "$WT" status --porcelain -z | shasum
 }
 
-@test "intent-to-add: PR phase の git add -A で commit される tree は run-tests を挟んでも変わらない" {
+probe_file() {
+    grep -x -- "$1: .*" "$MARK/probe/files" | sed "s|^$1: ||"
+}
+
+@test "clone: テストは worktree の今の状態から作った commit を見る（変更・新規は worktree の中身、skip-worktree は index の中身、削除と .devflow-tmp は無い）" {
+    make_tree_probe
+    make_dirty_worktree
+    before="$(worktree_state)"
+    run_tests
+    echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
+    [ "$(probe_file modified.txt)" = changed ]
+    [ "$(probe_file new.txt)" = new ]
+    [ "$(probe_file skipped.txt)" = staged ]
+    [ "$(probe_file deleted.txt)" = absent ]
+    [ "$(probe_file .devflow-tmp/note.txt)" = absent ]
+    # 新規ファイルは git ls-files 系のテストから見える（.devflow-tmp は見えない）
+    grep -qx new.txt "$MARK/probe/ls-files"
+    ! grep -q '^\.devflow-tmp' "$MARK/probe/ls-files"
+    # worktree の HEAD・index・status は run-tests の前後で同じ（新規ファイルを index に載せない）
+    [ "$(worktree_state)" = "$before" ]
+    [ ! -e "$WT/planted.txt" ]
+    echo "$JSON" | jq -e 'keys == (["status", "tests", "green", "summary", "scripts", "failed_files", "epoch"] | sort)'
+}
+
+@test "clone: .devflow-tmp を ignore しない worktree を並列に start しても、state dir の書いては消えるファイルで検証用の commit が落ちない" {
     make_script run-a.sh 'exit 0'
-    echo base > "$WT/tracked.txt"
     init_repo
-    # prerun と同じく .devflow-tmp を ignore する（run-tests の state dir が git add -A に載らない）
-    echo '.devflow-tmp/' >> "$WT/.git/info/exclude"
-    echo changed > "$WT/tracked.txt"
-    mkdir -p "$WT/src"
-    echo new > "$WT/src/new.txt"
-    echo "with space" > "$WT/src/a b*.txt"
-    # run-tests を通さない場合に git add -A が作る tree（実 index を触らない一時 index で算出）
-    tmp_index="$TMP_DIR/expected.index"
-    GIT_INDEX_FILE="$tmp_index" git -C "$WT" read-tree HEAD
-    GIT_INDEX_FILE="$tmp_index" git -C "$WT" add -A
-    expected=$(GIT_INDEX_FILE="$tmp_index" git -C "$WT" write-tree)
-    head_tree=$(git -C "$WT" rev-parse 'HEAD^{tree}')
+    echo new > "$WT/new.txt"
+    for i in $(seq 1 12); do cp -R "$WT" "$TMP_DIR/wt$i"; done
+    for round in 1 2; do
+        pids=()
+        for i in $(seq 1 12); do
+            bash "$SCRIPT" start "$TMP_DIR/wt$i" --base HEAD >/dev/null 2>&1 3>&- &
+            pids+=("$!")
+        done
+        wait "${pids[@]}"
+        for i in $(seq 1 12); do
+            run --separate-stderr bash "$SCRIPT" wait "$TMP_DIR/wt$i" --wait-sec 120
+            echo "$output" | jq -e '.status == "passed" and .green == true' \
+                || { cat "$TMP_DIR/wt$i/.devflow-tmp/run-tests/logs/command.log"; false; }
+        done
+    done
+}
+
+@test "clone: base の tree の .worktreeinclude に合う ignore 済みのファイルを写し、symlink・worktree の外を指すもの・PR が足したパターンは写さない" {
+    make_tree_probe
+    printf '%s\n' '.env*' '*.link' 'other.ignored' > "$WT/.gitignore"
+    printf '%s\n' '.env*' '*.link' > "$WT/.worktreeinclude"
+    init_repo
+    echo secret > "$WT/.env"
+    ln -s .env "$WT/.env.link"
+    echo outside > "$TMP_DIR/outside-secret"
+    ln -s "$TMP_DIR/outside-secret" "$WT/outside.link"
+    echo ignored > "$WT/other.ignored"
+    # PR が worktree の .worktreeinclude に足したパターンは使わない（写すファイルを PR に選ばせない）
+    echo 'other.ignored' >> "$WT/.worktreeinclude"
     run_tests
     echo "$JSON" | jq -e '.status == "passed"'
-    # intent-to-add は中身を stage しない
-    [ "$(git -C "$WT" write-tree)" = "$head_tree" ]
-    git -C "$WT" add -A
-    [ "$(git -C "$WT" write-tree)" = "$expected" ]
+    [ "$(probe_file .env)" = secret ]
+    [ "$(probe_file .env.link)" = absent ]
+    [ "$(probe_file outside.link)" = absent ]
+    [ "$(probe_file other.ignored)" = absent ]
+    ! grep -qx '.env' "$MARK/probe/ls-files"
+}
+
+@test "clone: 呼び出しごとに新しく作り（前のテストが .git/config と作業ツリーに残した印は見えない）、passed・failed で終わったら消えている" {
+    make_tree_probe
+    run_tests
+    echo "$JSON" | jq -e '.status == "passed"'
+    first="$(cat "$MARK/probe/cwd")"
+    [[ "$first" == /* ]]
+    [ ! -e "$first" ]
+    run_tests
+    echo "$JSON" | jq -e '.status == "passed"'
+    [ "$(cat "$MARK/probe/cwd")" != "$first" ]
+    [ "$(cat "$MARK/probe/seen")" = "$(printf '%s\n' 'config=none file=absent' 'config=none file=absent')" ]
+
+    make_tree_probe 'exit 1'
+    run_tests
+    echo "$JSON" | jq -e '.status == "failed"'
+    failed_cwd="$(cat "$MARK/probe/cwd")"
+    [ "$failed_cwd" != "$first" ]
+    [ ! -e "$failed_cwd" ]
+}
+
+@test "clone: stop で止めても消えている" {
+    make_tree_probe 'sleep 30'
+    ensure_base
+    run bash "$SCRIPT" start "$WT" --base HEAD 3>&-
+    echo "$output" | jq -e '.status == "running"'
+    for _ in $(seq 1 100); do [ -s "$MARK/probe/seen" ] && break; sleep 0.1; done
+    cwd="$(cat "$MARK/probe/cwd")"
+    [ -d "$cwd" ]
+    run bash "$SCRIPT" stop "$WT" --timeout-sec 15
+    echo "$output" | jq -e '.ok == true and .was_running == true'
+    [ ! -e "$cwd" ]
+}
+
+@test "clone: 依存は clone に対して detect-and-install --lockfile-only で入れ、失敗してもテストは走る" {
+    make_tree_probe
+    printf '#!/usr/bin/env bash\n[ "$1" = --path ] && printf "%%s %%s\\n" "$(cd "$2" && pwd -P)" "${*:3}" >> "%s/install.log"\nexit 1\n' "$MARK" \
+        > "$TMP_DIR/.installbin/detect-and-install"
+    run_tests
+    echo "$JSON" | jq -e '.status == "passed" and .tests == "passed" and .green == true'
+    [ "$(cat "$MARK/install.log")" = "$(cat "$MARK/probe/cwd") --lockfile-only --skip-custom" ]
+    [[ "$stderr" == *"detect-and-install failed"* ]]
+}
+
+@test "clone: clone を作れない run はテストを走らせず、worktree でも走らせ直さずに status error・green false" {
+    make_tree_probe
+    ensure_base
+    mkdir "$TMP_DIR/readonly"
+    chmod 555 "$TMP_DIR/readonly"
+    export VERIFY_SNAPSHOT_CLONE_ROOT="$TMP_DIR/readonly"
+    run_tests
+    echo "$JSON" | jq -e '.status == "error" and .tests == "error" and .green == false and .scripts == [] and .failed_files == []'
+    echo "$JSON" | jq -e '.summary | contains("clone")'
+    [ ! -e "$MARK/probe" ]
+    [ ! -e "$WT/planted.txt" ]
+}
+
+@test "clone: state dir と --commands のファイルはテストの cwd（clone）の中に無く、cwd は state dir と worktree の中に無い" {
+    make_tree_probe
+    make_commands '{"source":"runners","status":"resolved","sources":["tests/run-probe.sh"]}'
+    run_tests --commands "$CMDS"
+    echo "$JSON" | jq -e '.status == "passed"'
+    cwd="$(cat "$MARK/probe/cwd")"
+    wt_phys="$(cd "$WT" && pwd -P)"
+    state_dir="$wt_phys/.devflow-tmp/run-tests"
+    cmds="$(cd "$(dirname "$CMDS")" && pwd -P)/$(basename "$CMDS")"
+    [ -d "$state_dir" ]
+    [[ "$state_dir/" != "$cwd"/* && "$cmds" != "$cwd"/* ]]
+    [[ "$cwd/" != "$state_dir"/* && "$cwd/" != "$wt_phys"/* ]]
 }
 
 @test "引数不正は exit 2 で status error の JSON を出す（subcommand の無い起動形・--base の無い start も）" {
-    make_script run-a.sh 'echo ran > "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'echo ran > "$MARK/a.marker"'
     : > "$WT/a.bats"
     init_repo
     for args in "" "$WT" "$WT --base origin/main" "start $WT" "start $WT --files a.bats" "start $WT --base HEAD --files" \
@@ -649,7 +780,7 @@ make_grep_invariant() {
     run bash "$SCRIPT" start "$WT" --base
     [ "$status" -eq 2 ]
     echo "$output" | jq -e '.status == "error" and (.summary | contains("--base <ref>"))'
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
 }
 
 # --- start / wait / stop（issue #1225）---
@@ -684,7 +815,7 @@ make_grep_invariant() {
 }
 
 @test "stop: 走っているテストを止め、その後の wait は tests error（テストが通ったとみなさない）" {
-    make_script run-a.sh 'sleep 30; touch "$(dirname "$0")/a.marker"'
+    make_script run-a.sh 'sleep 30; touch "$MARK/a.marker"'
     ensure_base
     run bash "$SCRIPT" start "$WT" --base HEAD 3>&-
     echo "$output" | jq -e '.status == "running"'
@@ -694,7 +825,7 @@ make_grep_invariant() {
     run bash "$SCRIPT" wait "$WT" --wait-sec 5
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.status == "error" and .tests == "error" and .green == false'
-    [ ! -f "$WT/tests/a.marker" ]
+    [ ! -f "$MARK/a.marker" ]
 }
 
 @test "start 前の wait は tests error、stop は何もしない" {
@@ -717,14 +848,14 @@ make_grep_invariant() {
 }
 
 @test "start を繰り返すと前の実行を止めて新しい引数で走らせ直す" {
-    make_script run-a.sh 'sleep 30; touch "$(dirname "$0")/first.marker"'
+    make_script run-a.sh 'sleep 30; touch "$MARK/first.marker"'
     ensure_base
     run bash "$SCRIPT" start "$WT" --base HEAD 3>&-
     echo "$output" | jq -e '.status == "running"'
     make_script run-a.sh 'exit 0'
     run_tests
     echo "$JSON" | jq -e '.status == "passed" and .green == true'
-    [ ! -f "$WT/tests/first.marker" ]
+    [ ! -f "$MARK/first.marker" ]
 }
 
 @test "--base / --files の引数は切り離した実行まで届く（空白を含むパスも 1 引数のまま）" {
@@ -791,7 +922,7 @@ git_commit() {
     [ -z "$(sort "$TMP_DIR/list.out" | uniq -d)" ]
 }
 
-@test "--base: 2 回目の実行（intent-to-add 済み）でも untracked だったファイルが一覧に残る" {
+@test "--base: 2 回目の実行でも untracked のファイルが一覧に残る" {
     make_env_probe
     init_repo
     echo new > "$WT/added.txt"
@@ -888,7 +1019,7 @@ EOF
     resolved_commands "fakerunner run" "fakerunner run {files} --reporter dot"
     run_tests --commands "$CMDS" --files "a b.test.mjs" c.test.mjs
     echo "$JSON" | jq -e '.status == "failed" and .scripts[0].path == "fakerunner run a b.test.mjs c.test.mjs --reporter dot"'
-    [ "$(cat "$TMP_DIR/argv.out")" = "$(printf '%s\n' "$WT" run "a b.test.mjs" c.test.mjs --reporter dot)" ]
+    [ "$(sed '1s|^.*/devflow-verify\.[^/]*$|CLONE|' "$TMP_DIR/argv.out")" = "$(printf '%s\n' CLONE run "a b.test.mjs" c.test.mjs --reporter dot)" ]
 }
 
 @test "--files: files_command に {files} の語がちょうど 1 つ無ければ何も実行せず error" {
