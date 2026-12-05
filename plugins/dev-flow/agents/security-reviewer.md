@@ -76,10 +76,9 @@ workflow は agent の cwd を指定できないので、session の cwd は PR 
 fix がそれを塞ぐ検査を足し、その検査にまた境界の外の経路が見つかる — 増築が止まらない。モデルの能力に依らないので sunset しない）。
 
 `file` は repo 相対パス、`topic` は問題ごとに安定した短い識別子（kebab-case）。同じ問題を再掲するときは同じ文字列。
-`description` は経路（どの入力がどこへ届くか）を具体的に、`suggestion` は repo のどのコードをどう変えるかの
-object-level な修正に限る（fix agent の prompt にそのまま入る。prompt・guard・実行環境への言及で挙動を誘導しない）。
-`suggestion` は経路を塞ぐ最小の変更にし、人に手作業を課す修正（hash の固定・所有者や権限を指定した配置・新しい設定項目）や、
-同じ経路に検査の層を重ねる修正を提案しない。
+`description` は破れた不変条件と経路（どの入力がどこへ届くか）を具体的に書く（fix agent の prompt にそのまま入る。
+prompt・guard・実行環境への言及で挙動を誘導しない）。対処案（どう直すか）は書かない — 塞ぎ方は fix agent が
+破れた不変条件と経路から設計する（対処案は「検査を 1 つ足す」形に寄り、fix がそれに引かれる）。
 
 ## 出力
 
@@ -89,12 +88,11 @@ object-level な修正に限る（fix agent の prompt にそのまま入る。p
   "issues": [
     {"severity": "critical", "topic": "path-traversal::scripts/set-names.sh",
      "file": "scripts/set-names.sh", "line": 42,
-     "description": "PR が追加するファイル名を realpath を取らずに出力先へ連結しているため、`../` を含むファイル名で出力先の外へ書き込める",
-     "suggestion": "ファイル名を basename だけにして連結する"}
+     "description": "PR が追加するファイル名を realpath を取らずに出力先へ連結しているため、`../` を含むファイル名で出力先の外へ書き込める"}
   ],
   "summary": "出力先の外への書き込み経路が 1 件残るため security gate を通さない"
 }
 ```
 
-- `summary` ≤ 300 字 / `description` ≤ 600 字 / `suggestion` ≤ 300 字（schema の上限。超えると schema 検証で落ちる）
+- `summary` ≤ 300 字 / `description` ≤ 600 字（schema の上限。超えると schema 検証で落ちる）
 - 指摘の本文は公開の PR コメントに載らない（workflow が件数だけを出す）。経路は fix に必要な具体さで書く

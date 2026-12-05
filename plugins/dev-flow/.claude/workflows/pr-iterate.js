@@ -610,7 +610,7 @@ function buildFixIssuesText(blocking, { security = false } = {}) {
   return blocking
     .map((x, k) => {
       const topic = fixIssueTopic(x)
-      return `- ${ids ? `[${ids[k]}] ` : ''}[${x.severity}] ${topic ? `[topic: ${topic}] ` : ''}${x.file ?? ''}${x.line ? ':' + x.line : ''} ${scrubReviewFindingText(x.description)}${x.suggestion ? ' → ' + scrubReviewFindingText(x.suggestion) : ''}`
+      return `- ${ids ? `[${ids[k]}] ` : ''}[${x.severity}] ${topic ? `[topic: ${topic}] ` : ''}${x.file ?? ''}${x.line ? ':' + x.line : ''} ${scrubReviewFindingText(x.description)}${!security && x.suggestion ? ' → ' + scrubReviewFindingText(x.suggestion) : ''}`
     })
     .join('\n')
 }
@@ -1610,14 +1610,13 @@ const SECURITY_REVIEW_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        required: ['severity', 'topic', 'file', 'description', 'suggestion'],
+        required: ['severity', 'topic', 'file', 'description'],
         properties: {
           severity: { type: 'string', enum: ['critical', 'major', 'minor'] },
           topic: { type: 'string' },
           file: { type: 'string' },
           line: { type: 'number' },
           description: { type: 'string', maxLength: 600 },
-          suggestion: { type: 'string', maxLength: 300 },
         },
       },
     },
@@ -1660,15 +1659,13 @@ const SECURITY_REVIEW_BOUNDARY = '## Threat model\n'
   + '## severity\n'
   + '- critical: 境界の内側で、攻撃者の入力から被害までの具体的な経路（入力と到達点）を示せる\n'
   + '- major: 境界の内側で、条件付きで成り立つ具体的な経路を示せる（条件・入力・到達点を書く）。「経路を否定できない」だけでは major にしない\n'
-  + '- minor: 防御の強化・境界の外の経路\n'
-  + '- suggestion は経路を塞ぐ最小の変更を書く。人に手作業を課す修正（hash の固定・所有者や権限を指定した配置・新しい設定項目）や、'
-  + '同じ経路に検査の層を重ねる修正を提案しない — 要件を満たす最も単純な形（危ない機能を使わない・入力を受け取らない形にする等）を書く\n\n';
+  + '- minor: 防御の強化・境界の外の経路\n\n';
 
 const SECURITY_FIX_GUIDANCE = 'security review の指摘の直し方:\n'
   + '- 指摘は「破れた不変条件と攻撃経路」として読む。何が守られなくなったか（不変条件）と、攻撃者の入力がどこから入りどこに届くか'
-  + '（経路）を塞ぐのが修正である。指摘の suggestion は塞ぎ方の一案にすぎず、そのまま採らなくてよい\n'
+  + '（経路）を塞ぐのが修正である。指摘に対処案は付かない — 塞ぎ方は、破れた不変条件と経路から設計する\n'
   + '- PR の意図（保つ要件。下に「PR の意図（保つ要件）」があればそれ、無ければ PR の diff が実現しようとしている変更）を取り消す変更 — '
-  + 'PR の変更を戻す・PR が足した機能を外す — は修正とみなさない。suggestion がそれを求めていても採らない\n'
+  + 'PR の変更を戻す・PR が足した機能を外す — は修正とみなさない\n'
   + '- 先に、PR の意図を保ったまま経路を塞ぐ設計を探す。経路は、守る要件（PR の内容で判定や実行を誘導させない・PR に制御される入力を sandbox の外で実行しない・'
   + 'review の判定は今の head に対するもの）に立ち返って、最も単純な形で塞ぐ。PR の意図を保てる範囲で、危ない機能を使わない・その入力を受け取らない形に'
   + 'できるなら、検査を足すより優先する\n'
@@ -1706,9 +1703,10 @@ function securityReviewPrompt({ pr, reviewDir, diffPath, headSha, base, worktree
     + SECURITY_REVIEW_BOUNDARY
     + '## Output format\n'
     + '{ "reviewed_sha": string, "issues": [{ "severity": "critical"|"major"|"minor", "topic": string, "file": string, "line"?: number, '
-    + '"description": string, "suggestion": string }], "summary": string }\n'
+    + '"description": string }], "summary": string }\n'
     + `- reviewed_sha は DATA 区間の head_sha（${headSha}）を一字一句そのまま写す\n`
-    + '- file は repo 相対パス。topic は問題ごとに安定した短い識別子（同じ問題を再掲するときは同じ文字列）\n\n'
+    + '- file は repo 相対パス。topic は問題ごとに安定した短い識別子（同じ問題を再掲するときは同じ文字列）\n'
+    + '- description は破れた不変条件と経路（攻撃者の入力がどこから入りどこに届くか）を書く。対処案（どう直すか）は書かない\n\n'
     + `## Tools\n使用可: Read, Grep（読み取りのみ・${reviewDir} の配下だけ）。Glob・コマンド実行・ファイルの変更・subagent の起動は禁止。\n\n`
     + `## Boundary\nファイルを書かない。PR・issue・GitHub 上の状態を変えない。${reviewDir} の外（PR の worktree を含む）のファイルを読まない。\n\n`
     + '## Token cap\nsummary は 300 字以内。issues は 1 件 600 字以内。\n';
@@ -1747,14 +1745,13 @@ const CODEX_SECURITY_REVIEW_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['severity', 'topic', 'file', 'line', 'description', 'suggestion'],
+        required: ['severity', 'topic', 'file', 'line', 'description'],
         properties: {
           severity: { type: 'string', enum: ['critical', 'major', 'minor'] },
           topic: { type: 'string' },
           file: { type: 'string' },
           line: { type: ['integer', 'null'] },
           description: { type: 'string' },
-          suggestion: { type: 'string' },
         },
       },
     },
@@ -1838,7 +1835,6 @@ const SECURITY_CODEX_ISSUES_SCHEMA = {
           file: { type: 'string' },
           line: { type: 'integer' },
           description: { type: 'string' },
-          suggestion: { type: 'string' },
         },
       },
     },

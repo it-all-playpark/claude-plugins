@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import {
   CODEX_SECURITY_REVIEW_SCHEMA, SECURITY_CODEX_RELAY_FAILED, SECURITY_CODEX_RUN_DONE, SECURITY_CODEX_VERDICT_RELAY_FAILED,
   SECURITY_REVIEW_BOUNDARY, SECURITY_REVIEW_SCHEMA, codexIssuesPrompt, codexPrepPrompt, codexResultVerdict, codexRunPrompt,
-  codexSecurityReviewCommand, codexSecurityReviewPrompt, codexVerdictPrompt, headBoundSecurityReviewSchemas, securityReviewPrompt,
+  codexSecurityReviewCommand, codexSecurityReviewPrompt, codexVerdictPrompt, headBoundSecurityReviewSchemas, matchesStrictSchema, securityReviewPrompt,
   securityReviewVerdict,
 } from './security-review.mjs';
 import {
@@ -34,7 +34,7 @@ const PREP_CLI = join(here, 'scripts', 'security-review-codex-prep.mjs');
 const HOOK = join(here, '..', 'hooks', 'pretool-codex-invocation-guard.sh');
 
 const HEAD = 'a'.repeat(40);
-const issue = (severity, extra = {}) => ({ severity, topic: `t-${severity}`, file: 'src/x.sh', line: 3, description: 'd', suggestion: 's', ...extra });
+const issue = (severity, extra = {}) => ({ severity, topic: `t-${severity}`, file: 'src/x.sh', line: 3, description: 'd', ...extra });
 const resultOf = (issues = [], extra = {}) => ({ reviewed_sha: HEAD, issues, summary: 'ok', ...extra });
 
 // ---- (1) strict 形の schema ----
@@ -115,7 +115,6 @@ test('[security-review][2] Claude 経路・Codex 経路の prompt は同じ境�
     assert.ok(threat.includes(s), `Threat model の節に ${s} が無い`);
   }
   assert.ok(SECURITY_REVIEW_BOUNDARY.includes('「経路を否定できない」だけでは major にしない'));
-  assert.ok(SECURITY_REVIEW_BOUNDARY.includes('人に手作業を課す修正'));
 });
 
 test('[security-review][2] Codex 用の diff と前回の未解消の指摘はファイルの末尾の DATA 区間に置き、区間を閉じる行を持たない', () => {
@@ -235,6 +234,7 @@ test('[security-review][4] codexResultVerdict は schema に適合しない resu
     ['summary が無い', (({ summary, ...r }) => r)(resultOf())],
     ['余分なキー', resultOf([], { approved: true })],
     ['issue に余分なキー', resultOf([{ ...issue('minor'), cleared: true }])],
+    ['issue に suggestion', resultOf([issue('minor', { suggestion: 's' })])],
     ['issue に line が無い', resultOf([noLine])],
     ['line が文字列', resultOf([issue('minor', { line: '3' })])],
     ['line が小数', resultOf([issue('minor', { line: 1.5 })])],
@@ -247,7 +247,25 @@ test('[security-review][4] codexResultVerdict は schema に適合しない resu
   }
 });
 
-test('[security-review][4] codexResultVerdict の issues は line:null を省き、description / suggestion を Claude 経路の上限で切る', () => {
-  const v = codexResultVerdict(resultOf([issue('major', { line: null, description: 'x'.repeat(700), suggestion: 'y'.repeat(400) })]), HEAD);
-  assert.deepEqual(v.issues, [{ severity: 'major', topic: 't-major', file: 'src/x.sh', description: 'x'.repeat(600), suggestion: 'y'.repeat(300) }]);
+test('[security-review][4] codexResultVerdict の issues は severity・topic・file・line・description だけを持ち、line:null を省き、description を Claude 経路の上限で切る', () => {
+  const v = codexResultVerdict(resultOf([issue('major', { line: null, description: 'x'.repeat(700) }), issue('minor')]), HEAD);
+  assert.equal(v.ok, true);
+  assert.deepEqual(v.issues, [
+    { severity: 'major', topic: 't-major', file: 'src/x.sh', description: 'x'.repeat(600) },
+    { severity: 'minor', topic: 't-minor', file: 'src/x.sh', line: 3, description: 'd' },
+  ]);
+});
+
+// 指摘の形は対処案（suggestion）を持たない（issue #1461）。reviewer に渡す両経路の schema と、結果の適合判定がその形を受理する。
+test('[security-review][4] suggestion を持たない指摘を、Claude 経路・Codex 経路の schema と適合判定が受理する', () => {
+  const bound = headBoundSecurityReviewSchemas(HEAD);
+  for (const [name, schema] of [['SECURITY_REVIEW_SCHEMA', SECURITY_REVIEW_SCHEMA], ['claude（head 入り）', bound.claude], ['CODEX_SECURITY_REVIEW_SCHEMA', CODEX_SECURITY_REVIEW_SCHEMA], ['codex（head 入り）', bound.codex]]) {
+    assert.ok(matchesStrictSchema(resultOf([issue('major')]), schema), `${name}: suggestion を持たない指摘を受理しない`);
+  }
+  for (const [name, prompt] of [
+    ['securityReviewPrompt', securityReviewPrompt({ pr: 5, reviewDir: '/tmp/r', diffPath: '/tmp/r/pr.diff', headSha: HEAD, base: 'main', worktree: '/tmp/wt' })],
+    ['codexSecurityReviewPrompt', codexSecurityReviewPrompt({ pr: 5, headSha: HEAD, diff: '' })],
+  ]) {
+    assert.ok(prompt.includes('対処案（どう直すか）は書かない'), `${name}: 対処案を書かせない指示が無い`);
+  }
 });

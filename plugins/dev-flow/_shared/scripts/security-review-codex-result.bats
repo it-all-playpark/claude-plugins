@@ -20,7 +20,7 @@ write_result() {
     jq -n --arg sha "${2:-$HEAD_SHA}" --argjson issues "$1" '{reviewed_sha: $sha, issues: $issues, summary: "s"}' >"$D/result.json"
 }
 
-MAJOR='[{"severity":"major","topic":"t","file":"a.sh","line":null,"description":"d","suggestion":"s"}]'
+MAJOR='[{"severity":"major","topic":"t","file":"a.sh","line":null,"description":"d"}]'
 
 assert_not_cleared() {
     echo "$output" | jq -e --arg e "$1" '.ok == false and .cleared == false and .error == $e'

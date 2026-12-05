@@ -253,7 +253,7 @@ function makeReviewDir(result) {
   if (result !== undefined) writeFileSync(join(reviewDir, 'result.json'), typeof result === 'string' ? result : JSON.stringify(result));
   return reviewDir;
 }
-const issue = (severity, line) => ({ severity, topic: `t-${severity}`, file: 'src/x.sh', line, description: 'd', suggestion: 's' });
+const issue = (severity, line) => ({ severity, topic: `t-${severity}`, file: 'src/x.sh', line, description: 'd' });
 const resultOf = (issues, reviewedSha = HEAD) => ({ reviewed_sha: reviewedSha, issues, summary: 'ok' });
 
 test('[relay-schema] security-scope: security-review-scope の全分岐（成功・取得失敗・usage・node なし）の stdout を SECURITY_SCOPE_SCHEMA が宣言し、宣言を 1 つ外すと外れる', () => {

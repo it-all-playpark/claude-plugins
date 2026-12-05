@@ -28,8 +28,8 @@
 // 次の round の review が「AC と逆」を出して review ⇄ fix が逆向きの指摘で stuck まで回る。AC と security の要件の
 // どちらを取るかは人が決めるので、fix にはぶつかる指摘を直させず deferred_security_ids で返させる。
 //
-// securityFixIntentBlock は同じ fix#i の prompt に入れる「PR の意図（保つ要件）」（issue #1196）。fix は指摘の suggestion
-// （塞ぎ方の一案）しか材料が無いと、それが PR の取り消しでも「やるか・人に返すか」の 2 択にし、意図を保ったまま経路を塞ぐ
+// securityFixIntentBlock は同じ fix#i の prompt に入れる「PR の意図（保つ要件）」（issue #1196）。fix は保つ意図を
+// 渡されないと、経路を塞ぐ手が PR の取り消ししか見えないときに「やるか・人に返すか」の 2 択にし、意図を保ったまま経路を塞ぐ
 // 設計を探さない。dev-flow 起動は AC を、単体起動は pr-iterate-prerun が取った PR の title・body を意図として渡す。
 // title・body は PR の作者が書けるデータなので区切りの内側に置き、指示として扱わせず、SECURITY_FIX_GUIDANCE の禁止と
 // 人が決めた修正方針（fix_direction）より下に置く。security review・review の prompt には入れない（判定者に PR の文を渡さない）。

@@ -77,12 +77,14 @@ export function securityFindingIds(blocking) {
 // `- [${severity}] [topic: ${topic}] ${file}:${line} ${description} → ${suggestion}`（topic の無い指摘は
 // `[topic: …]` を出さない）。topic/description/suggestion はスクラブし、severity/file/line は構造フィールドなので素通しする。
 // security: true（security review の指摘）は行頭に securityFindingIds の番号を `[S1] ` の形で出す。review・CI の指摘には出さない。
+// security の指摘行は description までで、reviewer が suggestion などの余分な key を返しても行に入れない — 対処案は
+// 「検査を 1 つ足す」形に寄り、fix がそれに引かれる。fix は破れた不変条件と経路から塞ぎ方を設計する（SECURITY_FIX_GUIDANCE）。
 export function buildFixIssuesText(blocking, { security = false } = {}) {
   const ids = security ? securityFindingIds(blocking) : null
   return blocking
     .map((x, k) => {
       const topic = fixIssueTopic(x)
-      return `- ${ids ? `[${ids[k]}] ` : ''}[${x.severity}] ${topic ? `[topic: ${topic}] ` : ''}${x.file ?? ''}${x.line ? ':' + x.line : ''} ${scrubReviewFindingText(x.description)}${x.suggestion ? ' → ' + scrubReviewFindingText(x.suggestion) : ''}`
+      return `- ${ids ? `[${ids[k]}] ` : ''}[${x.severity}] ${topic ? `[topic: ${topic}] ` : ''}${x.file ?? ''}${x.line ? ':' + x.line : ''} ${scrubReviewFindingText(x.description)}${!security && x.suggestion ? ' → ' + scrubReviewFindingText(x.suggestion) : ''}`
     })
     .join('\n')
 }

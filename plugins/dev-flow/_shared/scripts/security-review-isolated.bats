@@ -75,7 +75,7 @@ respond() {
         >"$CLAUDE_STUB_RESPONSE"
 }
 
-MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","line":1,"description":"MAJOR_DESCRIPTION_BODY","suggestion":"MAJOR_SUGGESTION"}]'
+MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","line":1,"description":"MAJOR_DESCRIPTION_BODY"}]'
 
 # ---- AC-1: 起動の形（cwd・--agent・prompt の diff_path と head_sha）----
 
@@ -168,7 +168,7 @@ MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","l
 
 # ---- AC-2: 応答の判定（SECURITY_REVIEW_SCHEMA + securityReviewVerdict）----
 
-@test "critical / major が残れば exit 1 で、判定・件数・指摘の本文を stdout に出す" {
+@test "critical / major が残れば exit 1 で、suggestion を持たない結果から判定・件数・指摘の本文を stdout に出し、対処案の行は出さない" {
     respond "$MAJOR_ISSUE"
     cd "$ROOT"
     run bash "$BIN" 5
@@ -178,13 +178,13 @@ MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","l
     [[ "$output" == *"review した head: $HEAD_SHA"* ]]
     [[ "$output" == *"[major] hook-injection — CLAUDE.md:1"* ]]
     [[ "$output" == *"MAJOR_DESCRIPTION_BODY"* ]]
-    [[ "$output" == *"MAJOR_SUGGESTION"* ]]
+    [[ "$output" != *"提案:"* ]]
     [[ "$output" == *"SUMMARY_TEXT"* ]]
     [[ "$output" != *"判定: clear"* ]]
 }
 
 @test "minor だけなら clear（exit 0）で minor の件数と本文を出す" {
-    respond '[{"severity":"minor","topic":"t","file":"a.sh","description":"MINOR_BODY","suggestion":"s"}]'
+    respond '[{"severity":"minor","topic":"t","file":"a.sh","description":"MINOR_BODY"}]'
     cd "$ROOT"
     run bash "$BIN" 5
     [ "$status" -eq 0 ]
@@ -216,7 +216,7 @@ MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","l
 }
 
 @test "SECURITY_REVIEW_SCHEMA に合わない応答（severity が enum 外・required 欠落）は exit 2" {
-    respond '[{"severity":"high","topic":"t","file":"f","description":"d","suggestion":"s"}]'
+    respond '[{"severity":"high","topic":"t","file":"f","description":"d"}]'
     cd "$ROOT"
     run bash "$BIN" 5
     [ "$status" -eq 2 ]
@@ -248,7 +248,7 @@ MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","l
 }
 
 @test "指摘の本文の制御文字（ESC 等）は落として端末に出す" {
-    respond '[{"severity":"major","topic":"t","file":"f","description":"A\u001b[2JB","suggestion":"s"}]'
+    respond '[{"severity":"major","topic":"t","file":"f","description":"A\u001b[2JB"}]'
     cd "$ROOT"
     run bash "$BIN" 5
     [ "$status" -eq 1 ]
