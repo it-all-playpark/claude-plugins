@@ -403,6 +403,31 @@ assert_hit() {
 }
 
 # ---------------------------------------------------------------------------
+# [WT-1d] PR が消した追跡ファイルの消せない残骸 (issue #1459): 作業ツリーに残っていても、一覧に載っていれば
+# 検証用の commit に入らず、判定は base との差分を削除として読む (残骸の中身を追加行として読まない)
+# ---------------------------------------------------------------------------
+@test "WT-1d working-tree: HEAD が base の .husky/x を消していて作業ツリーに残骸が残り一覧に載っている -> .husky/x は削除で、残骸の中身は hit しない" {
+    mkdir -p "$REPO/.husky"
+    printf '#!/bin/sh\n' > "$REPO/.husky/x"
+    git -C "$REPO" add -A
+    git -C "$REPO" commit -q -m "base hook"
+    HOOK_BASE="$(git -C "$REPO" rev-parse HEAD)"
+    git -C "$REPO" rm -q .husky/x
+    git -C "$REPO" commit -q -m "drop hook"
+    # 付け替え前の commit の中身のまま消せなかった残骸 (base と違う中身で、追加行なら exec-sink に当たる)
+    mkdir -p "$REPO/.husky"
+    printf '#!/bin/sh\nnode -e "eval(process.argv[1])"\n' > "$REPO/.husky/x"
+    bash "$PLUGIN_ROOT/_lib/test-helpers/leftover-list.sh" write "$REPO" .husky/x
+
+    run bash -c "cd '$REPO' && '$SCRIPT' --working-tree '$HOOK_BASE'"
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.ok == true and .hits == []'
+    # 判定が読む commit (PATH 上の verify-snapshot) と base の差分は .husky/x の削除
+    snapshot="$(verify-snapshot commit "$REPO" | jq -r '.commit')"
+    [ "$(git -C "$REPO" diff --no-renames --name-status "$HOOK_BASE" "$snapshot")" = "D	.husky/x" ]
+}
+
+# ---------------------------------------------------------------------------
 # [WT-2] working-tree staged-only: git add のみ (commit なし) の auth が hit する
 # ---------------------------------------------------------------------------
 @test "WT-2 working-tree staged-only: git add した requireAuth -> class auth が hit" {

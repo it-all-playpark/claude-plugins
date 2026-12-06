@@ -95,7 +95,23 @@ json_field() {
     [[ "$(json_field "$output" .tail)" == *"from-hooks-path"* ]]
 }
 
-@test "hook には add -A のあと .devflow-tmp を外した stage 内容が見え、実 index は変わらない" {
+@test "hook に渡す一時 index の tree は verify-snapshot の tree と一致する（.devflow-tmp と消せない残骸の一覧のパスが外れる）" {
+    put_hook 'git write-tree; exit 1'
+    printf 'changed\n' > "$REPO/file.txt"
+    printf 'new\n' > "$REPO/new.txt"
+    mkdir -p "$REPO/.devflow-tmp" "$REPO/.husky"
+    printf 'scratch\n' > "$REPO/.devflow-tmp/commit-msg.txt"
+    printf 'leftover\n' > "$REPO/.husky/old"
+    bash "$(dirname "$SCRIPT")/../../_lib/test-helpers/leftover-list.sh" write "$REPO" .husky/old
+    snapshot_tree="$(bash "$(dirname "$SCRIPT")/verify-snapshot.sh" commit "$REPO" | jq -r '.tree')"
+
+    run bash "$SCRIPT" "$REPO"
+    [ "$status" -ne 0 ]
+    [ "$(json_field "$output" .tail)" = "$snapshot_tree" ]
+    [ "$(git -C "$REPO" ls-tree -r --name-only "$snapshot_tree" | paste -sd ',' -)" = "file.txt,new.txt" ]
+}
+
+@test "hook には stage（devflow-stage）のあとの stage 内容が見え、実 index は変わらない" {
     put_hook 'git diff --cached --name-only; exit 1'
     printf 'changed\n' > "$REPO/file.txt"
     printf 'new\n' > "$REPO/new.txt"

@@ -4,7 +4,7 @@
 // INLINE COPY POLICY: workflow から参照される最上位宣言だけが tools/sync-inlines.mjs --write で inline 生成される。
 // 直接 workflow 側を編集しない。一致は _lib/workflow-inlines.sync.test.mjs が検証する。
 //
-// hook の実行・stage 内容（PR phase と同じ add -A → .devflow-tmp を外す。一時 index）・hook の有無の判定は
+// hook の実行・stage 内容（PR phase と同じ devflow-stage。一時 index）・hook の有無の判定は
 // `pre-commit-hook`（_shared/scripts/pre-commit-hook.sh）が行う。agent の仕事は stdout の verbatim 転写だけ。
 // hook の失敗（hook:'failed'）だけがその回の Validate を green にしない。none / passed / error / 転写の失敗（null）は
 // 何も足さない — hook は Validate の green 条件に足すだけで、hook が回らなかったことを red に倒すと hook を
@@ -73,7 +73,7 @@ export function isPreCommitHookLogPath(p) {
  * @returns {string}
  */
 export function preCommitHookFixNote(failure) {
-  return `pre-commit hook が exit ${failure.exit ?? '?'} で失敗した（PR phase の commit と同じ stage 内容 = \`git add -A\` のあと .devflow-tmp を外したもの、に対して実行）。`
+  return `pre-commit hook が exit ${failure.exit ?? '?'} で失敗した（PR phase の commit と同じ stage 内容 = \`devflow-stage\` が stage するもの、に対して実行）。`
     + `hook は stage したファイル全体を検査する — 指摘が今回変更していない既存行にあっても、そのファイルを変更に含める限り直せ。`
     + `hook のスクリプト・hook が読む設定を緩めて通すこと、hook を飛ばす・無効化することは禁止（テスト弱体化と同じ扱い）。\n`
     + (failure.log

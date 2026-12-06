@@ -78,6 +78,8 @@ run_tests_raw() {
     run --separate-stderr bash "$SCRIPT" wait "$WT" --wait-sec 120
     [ "${#lines[@]}" -eq 1 ]
     JSON="$output"
+    # 判定の assert が落ちたとき（bats は失敗したテストの出力だけを表示する）に status・summary を読めるようにする
+    echo "run-tests wait: $JSON"
     stderr="$(cat "$WT/.devflow-tmp/run-tests/logs/command.log")"
 }
 
