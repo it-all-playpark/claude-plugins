@@ -192,6 +192,42 @@ track_old_husky_files() {
     [ -z "$(partial_checkout_error "$WT")" ]
 }
 
+# hook の設定は作業ツリーのファイルを実行するので、消せない hook を残して付け替えると、揃える先に無い hook が commit・push で動く
+@test "worktree_switch: 付け替え前の commit にだけある hook（basename が hook 名）を消せない -> 一覧に書かず、付け替え前の commit に戻して 1 を返す" {
+    track_old_husky_files pre-commit
+    enter_fresh_worktree
+    chmod a-w "$WT/.husky"
+
+    rc=0
+    worktree_switch "$WT" feature/issue-1 main || rc=$?
+    chmod u+w "$WT/.husky"
+
+    [ "$rc" -eq 1 ]
+    [[ "$WT_SWITCH_ERR" == *"消せない hook の残骸がある（.husky/pre-commit）"* ]]
+    [ "$(git -C "$WT" rev-parse --abbrev-ref HEAD)" = "worktree-df-1" ]
+    [ "$(git -C "$WT" rev-parse HEAD)" = "$INIT" ]
+    [ -z "$(leftover_paths)" ]
+}
+
+@test "worktree_dirty: stage した変更の作業ツリーを HEAD の内容に戻した worktree -> dirty" {
+    enter_fresh_worktree
+    echo "staged" >"$WT/README.md"
+    git -C "$WT" add README.md
+    echo "# seed" >"$WT/README.md"
+
+    run worktree_dirty "$WT"
+    [ "$status" -eq 0 ]
+    [ "$output" = "dirty" ]
+}
+
+@test "worktree_dirty: 変更の無い worktree -> 何も出さない" {
+    enter_fresh_worktree
+
+    run worktree_dirty "$WT"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}
+
 @test "worktree_switch: 取り出せないパスは skip-worktree が付いて一覧に載らず、一覧のパスは後の付け替えで消せた・無くなったときに一覧から消える" {
     track_old_husky_files old gone
     track_husky_hooks

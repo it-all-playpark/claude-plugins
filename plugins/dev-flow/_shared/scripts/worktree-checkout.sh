@@ -66,6 +66,15 @@ worktree_has_symlink_leading_path() {
     return 1
 }
 
+# worktree_is_hook_name <name>: <name> が WT_CLIENT_HOOK_EVENTS のどれかなら 0
+worktree_is_hook_name() {
+    local event
+    for event in "${WT_CLIENT_HOOK_EVENTS[@]}"; do
+        [[ "$1" == "$event" ]] && return 0
+    done
+    return 1
+}
+
 # worktree_leftover_list <wt>
 #   消せない残骸の一覧のパスを出す。一覧は worktree 専用の git dir の下の NUL 区切りのファイルで、付け替え前の commit にだけ
 #   あって作業ツリーから消せなかったファイル（sandbox が書き換えを拒否するパス）を持つ。書くのは worktree_align だけで、
@@ -86,9 +95,13 @@ worktree_leftover_list() {
 #       ようになったパスは一覧から外す。ディレクトリは載せない
 #   親ディレクトリのどれかが symlink（揃える先の tree が置いたもの）のパスは作業ツリーに無いので消さない
 #   （辿ると symlink の先の別のファイルを消す。git も symlink を辿って消さない）。
-#   失敗（一覧を書けない・skip-worktree を付けられない）は WT_SWITCH_ERR に理由を入れて 1。
+#   消せないファイルの basename が hook 名（WT_CLIENT_HOOK_EVENTS）なら一覧に書かずに失敗する — hook の設定
+#   （core.hooksPath・husky の `.husky/_` 等）は作業ツリーのファイルを実行するので、揃える先の tree に無い hook が
+#   worktree での commit・push（人が sandbox の外で実行する回収手順を含む）で動く。
+#   失敗（消せない hook がある・一覧を書けない・skip-worktree を付けられない）は WT_SWITCH_ERR に理由を入れて 1。
 worktree_align() {
     local wt="$1" from="$2" paths="$3" p out listfile work
+    local hooks=()
     WT_SKIP_WORKTREE=()
     while IFS= read -r -d '' p; do
         git -C "$wt" checkout-index -f -- "$p" >/dev/null 2>&1 || WT_SKIP_WORKTREE+=("$p")
@@ -109,8 +122,14 @@ worktree_align() {
         rm -f -- "$wt/$p" 2>/dev/null || true
         if [[ -e "$wt/$p" || -L "$wt/$p" ]]; then
             printf '%s\0' "$p" >>"$work/left"
+            worktree_is_hook_name "${p##*/}" && hooks+=("$p")
         fi
     done <"$work/candidates"
+    if [[ ${#hooks[@]} -gt 0 ]]; then
+        rm -rf "$work"
+        WT_SWITCH_ERR="消せない hook の残骸がある（${hooks[*]}）。残すと揃える先の tree に無い hook が worktree での commit・push で実行されるので、付け替えない"
+        return 1
+    fi
     if [[ -s "$work/left" ]]; then
         out="$(cp "$work/left" "$listfile" 2>&1)"
     else
@@ -291,6 +310,7 @@ partial_checkout_error() {
 #   worktree に未コミットの変更があれば `dirty` を、無ければ何も出さずに 0 を返す。判定できなければ理由を出して 1。
 #   作業ツリーを直接読まず、検証用の commit（verify-snapshot commit）の tree を HEAD の tree と比べる — commit される tree と
 #   同じ規則で見るので、`.devflow-tmp` と消せない残骸の一覧のパスだけが残る worktree は変更なしになる。
+#   実 index と HEAD の差（stage 済みの変更）も変更ありとする。
 worktree_dirty() {
     local wt="$1" out tree head_tree
     if ! out="$(bash "$WT_CHECKOUT_DIR/verify-snapshot.sh" commit "$wt" 2>&1)"; then
@@ -302,7 +322,19 @@ worktree_dirty() {
         printf '検証用の commit の tree を読めなかった: %s' "$out"
         return 1
     fi
-    [[ "$tree" == "$head_tree" ]] || printf 'dirty'
+    if [[ "$tree" != "$head_tree" ]]; then
+        printf 'dirty'
+        return 0
+    fi
+    # 検証用の commit は作業ツリーから作るので、実 index にだけある変更（stage した後に作業ツリーを HEAD に戻した等）が
+    # 見えない。付け替えの部分 checkout は実 index を HEAD の tree で置き換えるので、ここで実 index を HEAD と比べる
+    local rc=0
+    git -C "$wt" diff --cached --quiet HEAD -- >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+        0) ;;
+        1) printf 'dirty' ;;
+        *) printf 'worktree %s の index を HEAD と比べられなかった' "$wt"; return 1 ;;
+    esac
 }
 
 # exclude_devflow_tmp <wt>
