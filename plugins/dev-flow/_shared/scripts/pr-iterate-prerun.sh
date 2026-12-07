@@ -23,8 +23,9 @@
 # dev-flow サマリーと最後の終端サマリーの marker を読み、title・body は pr_intent に載せる）→ git fetch origin →
 # origin/<head> が PR の headRefOid と一致することを検証 → 使う worktree を決める（下の規則）→（cwd がその中なら）
 # Claude Code が作った直後の branch `worktree-<ディレクトリ名>` を PR の head branch へ `git switch` で付け替える（local に
-# あればそのまま、無ければ origin/<head> から track なしで作る。取り出せないパスには skip-worktree を付け、再利用時は
-# 未ステージの削除が残っていれば fail-closed — worktree-checkout.sh）→ 書き込み probe → worktree の HEAD を PR head に合わせる
+# あればそのまま、無ければ origin/<head> から track なしで作る。取り出せないパスには skip-worktree を付け、付け替え前の
+# commit にだけあって消せないファイルは一覧に書いて付け替えを終え、再利用時は未ステージの削除が残っていれば fail-closed。
+# 未コミットの変更の判定は検証用の commit で行う — worktree-checkout.sh）→ 書き込み probe → worktree の HEAD を PR head に合わせる
 # （遅れていて未コミット変更が無ければ fast-forward、独自コミット・分岐があれば fail-closed）→
 # `.devflow-tmp/.isolation-probe*` の git clean（前 run の probe 残置物。workflow の isolation-cleanup の代替）→
 # `.devflow-tmp/` を worktree 共有の info/exclude に足す（対象 repo が ignore していなければ）。
@@ -377,7 +378,7 @@ align_head() {
         error="worktree ${wt} の HEAD（${cur}）が PR head（${head_sha}）に無いコミットを持つ（未 push のコミットか分岐）。push してから再実行するか、git worktree remove ${wt} で削除して再実行する"
         return 1
     fi
-    dirty="$(git -C "$wt" status --porcelain --untracked-files=all -- . ':(exclude).devflow-tmp' 2>&1)" || {
+    dirty="$(worktree_dirty "$wt")" || {
         error="worktree ${wt} の未コミット変更を判定できなかった: ${dirty}"
         return 1
     }
@@ -453,7 +454,7 @@ else
 
     if [[ "$worktree_registered" == true ]]; then
         # 付け替えは作業ツリーを書き換える。未コミットの変更があれば誰かの作業中とみなして触らない
-        FRESH_DIRTY="$(git -C "$WT" status --porcelain --untracked-files=all -- . ':(exclude).devflow-tmp' 2>&1)" || {
+        FRESH_DIRTY="$(worktree_dirty "$WT")" || {
             worktree_status="error"
             fail "worktree ${WT} の未コミット変更を判定できなかった: ${FRESH_DIRTY}"
         }

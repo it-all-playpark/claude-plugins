@@ -92,7 +92,7 @@ test('[push-hook] AC-2: hook の失敗と確定した push 失敗は、差し戻
 
   // やり直しの PR phase は stage → commit → push → gh pr create をもう 1 回行う
   const repush = promptOf(calls, 'pr#1.repush');
-  for (const step of ['`git add -A`', '`git commit -F ', `\`pr-push start ${PUSH_LOG}\``, '`gh pr create ']) {
+  for (const step of ['`devflow-stage`', '`git commit -F ', `\`pr-push start ${PUSH_LOG}\``, '`gh pr create ']) {
     assert.ok(repush.includes(step), `pr#1.repush の prompt に ${step} が無い`);
   }
   assert.ok(!repush.includes('--no-verify` を付け') && repush.includes('`--no-verify` は付けない'));

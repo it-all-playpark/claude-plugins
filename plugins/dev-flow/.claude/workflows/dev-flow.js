@@ -2070,7 +2070,7 @@ function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResults, ac
   return sections.join('\n\n') + '\n';
 }
 
-const PR_STAGE_COMMANDS = ['git add -A', 'git reset -q -- .devflow-tmp'];
+const PR_STAGE_COMMANDS = ['devflow-stage'];
 const PR_PUSH_LOG_NAME = 'push-output.log';
 const PR_PUSH_WAIT_SEC = 450;
 const PR_PUSH_MAX_WAIT_SEC = 3600;
@@ -2132,7 +2132,7 @@ function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, l
     + `git add 等の後続手順を一切実行せず、failed_step:"commit"、failure_reason に \`"cwd branch mismatch: expected ${branch}, got <rev-parse の実際の出力>"\` を入れて中断する`
     + `（pr_url は空文字、pr_number は 0、committed は false、head_sha は空文字）。\n`
     + `一致したら以下を順に bare 単文で実行せよ${PR_BARE_NOTE}。手順 1〜4 のいずれかが失敗（exit 非0）したら**そこで中断**し、後続の手順を実行せず、failed_step にその手順名（1〜2 → "commit"、3 → "push"、4 → "pr-create"）、failure_reason に失敗したコマンドの stderr 末尾 1〜3 行を**一字一句そのまま**（要約・言い換え禁止。手順 3 は手順 3 の指示に従う）入れて返す。中断時は pr_url は空文字、pr_number は 0、committed は手順 2 が成功済みなら true・それ以外は false、head_sha は committed が true なら手順 6 の \`git rev-parse HEAD\` だけを実行してその stdout・それ以外は空文字:\n`
-    + `1. ${PR_STAGE_COMMANDS.map((c) => `\`${c}\``).join(' → ')}（run の一時ファイル置き場を stage から外す。どちらかの失敗は failed_step:"commit" で中断）\n`
+    + `1. ${PR_STAGE_COMMANDS.map((c) => `\`${c}\``).join(' → ')}（作業ツリーの変更を stage し、run の一時ファイル置き場を stage から外す。git の add を直接実行しない。失敗は failed_step:"commit" で中断）\n`
     + `2. \`git commit -F ${msgFile}\`（exit 非0 かつ stdout/stderr に "nothing to commit" があれば commit 済みとして続行。それ以外の失敗は failed_step:"commit" で中断）\n`
     + `3. \`pr-push start ${pushLog}\` → \`pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}\` の順に 1 回ずつ実行する（push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない。`
     + `どちらも stdout は JSON 1 行。どちらも Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない。`
@@ -2438,7 +2438,7 @@ function crossRepoReturnNote(artifacts) {
     const p = typeof a.path === 'string' && a.path !== '' ? a.path : '(path 不明)';
     return `- ${p} (repo_root: ${a.repo_root})`;
   });
-  return `${header}\n${lines.join('\n')}\n列挙されたファイルのみを stage すること（git add -A は使わない）。`;
+  return `${header}\n${lines.join('\n')}\n列挙されたファイルのみを stage すること（その repo の作業ツリー全体を stage しない）。`;
 }
 // ==== END inline: _lib/cross-repo-gate.mjs ====
 // ==== BEGIN inline: _lib/run-tests-prompt.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
@@ -2549,7 +2549,7 @@ function isPreCommitHookLogPath(p) {
 }
 
 function preCommitHookFixNote(failure) {
-  return `pre-commit hook が exit ${failure.exit ?? '?'} で失敗した（PR phase の commit と同じ stage 内容 = \`git add -A\` のあと .devflow-tmp を外したもの、に対して実行）。`
+  return `pre-commit hook が exit ${failure.exit ?? '?'} で失敗した（PR phase の commit と同じ stage 内容 = \`devflow-stage\` が stage するもの、に対して実行）。`
     + `hook は stage したファイル全体を検査する — 指摘が今回変更していない既存行にあっても、そのファイルを変更に含める限り直せ。`
     + `hook のスクリプト・hook が読む設定を緩めて通すこと、hook を飛ばす・無効化することは禁止（テスト弱体化と同じ扱い）。\n`
     + (failure.log

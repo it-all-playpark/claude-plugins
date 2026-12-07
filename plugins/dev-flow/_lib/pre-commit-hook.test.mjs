@@ -205,9 +205,9 @@ test('[pre-commit-hook] script が決める場所以外のログのパスは受�
 
 // ---- stage 内容: PR phase の stage と同じ git 操作を一時 index に対して行う ----
 
-test('[pre-commit-hook] script は PR_STAGE_COMMANDS と同じ git 操作を一時 index（GIT_INDEX_FILE）で行い、git hook run で起動する', () => {
+test('[pre-commit-hook] script は PR_STAGE_COMMANDS と同じ stage（devflow-stage）を一時 index（GIT_INDEX_FILE）で行い、git hook run で起動する', () => {
   for (const cmd of PR_STAGE_COMMANDS) {
-    assert.ok(scriptSrc.includes(`GIT_INDEX_FILE="$INDEX" ${cmd}`), `script に一時 index での \`${cmd}\` が無い`);
+    assert.ok(scriptSrc.includes(`GIT_INDEX_FILE="$INDEX" bash "$SCRIPT_DIR/${cmd}.sh"`), `script に一時 index での \`${cmd}\` が無い`);
   }
   assert.ok(scriptSrc.includes('GIT_INDEX_FILE="$INDEX" git hook run pre-commit'), 'hook を一時 index で git hook run から起動していない');
 });

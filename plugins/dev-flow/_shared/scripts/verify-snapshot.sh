@@ -9,10 +9,11 @@
 # 検証は「worktree の今の状態から PR phase と同じ stage の規則で作った commit」を取り出した clone で走らせる。
 #
 # commit: 検証用の commit を作り、stdout に {"commit":"<sha>","tree":"<tree id>"} を 1 行出す。
-#   実 index の写しに PR phase の stage（PR_STAGE_COMMANDS = add -A → .devflow-tmp を外す）を掛けて write-tree し、
-#   worktree の HEAD を親に commit-tree する。写しは実 index から作る — HEAD の tree から作ると skip-worktree ビットが落ち、
-#   取り出していないパスを add -A が削除として載せる。.devflow-tmp は add -A の後に reset で外す — add の除外 pathspec は
-#   ignore 済みのパスで exit 1 になる。worktree の HEAD・index・作業ツリー・refs は書かない（object を足すだけ）。
+#   実 index の写しに PR phase の stage（PR_STAGE_COMMANDS = devflow-stage。`.devflow-tmp` と消せない残骸の一覧のパスを外す。
+#   規則は devflow-stage.sh）を掛けて write-tree し、worktree の HEAD を親に commit-tree する。stage は devflow-stage.sh を
+#   GIT_INDEX_FILE 付きで呼ぶ — 規則をここに写すと、判定が見る tree と commit される tree が食い違う。
+#   写しは実 index から作る — HEAD の tree から作ると skip-worktree ビットが落ち、取り出していないパスを stage が削除として
+#   載せる。worktree の HEAD・index・作業ツリー・refs は書かない（object を足すだけ）。
 #
 # clone: <dir>（呼び出し側が worktree と repo の外に作った空のディレクトリ）に <commit> を取り出し、stdout に
 #   {"clone":"<dir>"} を 1 行出す。object は複製せず worktree の repo を alternates で参照する（--shared）。
@@ -31,6 +32,7 @@
 set -uo pipefail
 
 USAGE="usage: verify-snapshot commit <worktree> | clone <worktree> <commit> <base> <dir>"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 fail() {
     echo "verify-snapshot: $1" >&2
@@ -47,8 +49,7 @@ cmd_commit() {
     # 写しには実 index の mtime を残す（-p）。git は index より後に更新されたかもしれない entry だけ中身を比べ直すので、
     # 写しの mtime が新しくなると、index と同じ秒に同じサイズで書き換えたファイルを変更なしと読む
     cp -p "$real_index" "$index" 2>"$tmp/log" || fail "cannot copy the index: $(tail -n 1 "$tmp/log")"
-    { GIT_INDEX_FILE="$index" git add -A \
-        && GIT_INDEX_FILE="$index" git reset -q -- ':(literal).devflow-tmp'; } >"$tmp/log" 2>&1 \
+    GIT_INDEX_FILE="$index" bash "$SCRIPT_DIR/devflow-stage.sh" >"$tmp/log" 2>&1 \
         || fail "cannot stage the worktree into a temporary index: $(tail -n 1 "$tmp/log")"
     tree=$(GIT_INDEX_FILE="$index" git write-tree 2>"$tmp/log") || fail "git write-tree failed: $(tail -n 1 "$tmp/log")"
     commit=$(GIT_AUTHOR_NAME=dev-flow GIT_AUTHOR_EMAIL=dev-flow@example.com \

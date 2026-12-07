@@ -260,7 +260,7 @@ test('crossRepoReturnNote: path 欠落の dirty artifact でも throw せず rep
   assert.doesNotMatch(note, /undefined/);
 });
 
-test('crossRepoReturnNote: dirty artifact ありの場合は git add -A への注意書きを含む', () => {
+test('crossRepoReturnNote: dirty artifact ありの場合は作業ツリー全体を stage しない注意書きを含む', () => {
   const note = crossRepoReturnNote([{ path: '/x/r/a.ts', repo_root: '/x/r', dirty: true }]);
-  assert.match(note, /git add -A/);
+  assert.match(note, /列挙されたファイルのみを stage すること（その repo の作業ツリー全体を stage しない）/);
 });

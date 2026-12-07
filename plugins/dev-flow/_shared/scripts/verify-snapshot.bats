@@ -70,6 +70,20 @@ worktree_state() {
     [ "$(git -C "$WT" ls-tree -r --name-only "$commit")" = "$(printf '%s\n' .gitignore new.txt)" ]
 }
 
+@test "commit: 消せない残骸の一覧に改行入り・* 入り・ignore 済みのパスがある -> それらと .devflow-tmp を外して exit 0、HEAD か index で追跡されているパスは一覧にあっても外さない" {
+    bash "$BATS_TEST_DIRNAME/../../_lib/test-helpers/leftover-list.sh" stage-fixture "$WT"
+    before="$(worktree_state)"
+
+    run --separate-stderr bash "$SCRIPT" commit "$WT"
+    [ "$status" -eq 0 ]
+    commit="$(jq -r '.commit' <<< "$output")"
+    # `a*b` を外しても glob で axb を外さない。tracked.txt（HEAD で追跡）と staged.txt（index で追跡）は一覧にあっても入る
+    [ "$(git -C "$WT" ls-tree -r --name-only "$commit")" = "$(printf '%s\n' .gitignore axb new.txt staged.txt tracked.txt)" ]
+    [ "$(git -C "$WT" show "$commit:tracked.txt")" = worktree ]
+    [ "$(git -C "$WT" show "$commit:staged.txt")" = staged ]
+    [ "$(worktree_state)" = "$before" ]
+}
+
 @test "commit: commit の直後に同じサイズで書き換えたファイルも worktree の中身で入る" {
     echo 'exit 1' > "$WT/run.sh"
     commit_all base

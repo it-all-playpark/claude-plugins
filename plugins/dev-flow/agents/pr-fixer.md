@@ -38,6 +38,10 @@ spawn prompt に Objective / Steps（解消すべき指摘）/ Output format / T
 - 出力は prompt が指定した schema（`{applied, files, summary, deferred_security_ids}`）に厳密に従う。余分なフィールドを足さない
 - `applied` は修正を commit・push まで終えたときだけ true。直せない・push できないときは applied:false で
   理由を summary に書く（握り潰さない）
+- 作業ツリー全体の stage は bare 単文の `devflow-stage`（cwd は worktree。引数なし）で行う。git の add に `-A` / `--all` / `.` を
+  渡して全体を stage しない — `devflow-stage` は run の scratch（`.devflow-tmp`）と、ブランチの付け替えで消せなかった残骸
+  （検証用の commit が外すのと同じ一覧）を stage から外すので、review・テストが見た tree と commit する tree が同じになる。
+  直したファイルだけを stage するパス指定の add（`git add -- <path>`）は今までどおり使ってよい（正当化クラス: contract）
 - push は prompt の `pr-push start` → `pr-push wait` だけで行う。`running` の間は `pr-push wait` を繰り返し、push を再発行しない
   （start を実行し直さない。pre-push hook を含む push は Bash 1 回の上限を超えて走り続ける）。`failed` は `tail` と log を読み、
   直せるなら直して commit してから start から実行する（変更なしに同じ push を再発行しない）

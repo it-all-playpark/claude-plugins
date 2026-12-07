@@ -95,7 +95,10 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    あるのに `--slug` が無い・不正なら止める（別の名前には切り替えない）。`dev-flow-ready-set` も同じ書式で実行中の
    issue を探す。
    書けないパス（`.githooks` 等）を追跡する repo で `git switch` が失敗したら、HEAD だけを作業ブランチへ向け、
-   取り出せるパスだけを取り出して取り出せないパスに skip-worktree を付ける（`skip_worktree` に列挙）。再利用する
+   取り出せるパスだけを取り出して取り出せないパスに skip-worktree を付ける（`skip_worktree` に列挙）。付け替え前の
+   commit にだけあって作業ツリーから消せないファイルが残っても付け替えは成功で、そのパスは worktree 専用の git dir の下の
+   一覧に載り、検証用の commit と `devflow-stage` が同じ規則で外す（PR に入らず、未コミットの変更にも数えない）。
+   HEAD を動かした後に失敗した付け替えは、付け替え前の commit に戻してから `ok:false` を返す。再利用する
    worktree に未ステージの削除（部分 checkout）が残っていれば `ok:false`（手順 (c)）。
    使う worktree の branch が `worktree-<ディレクトリ名>` でも作業ブランチでもない・detached HEAD・
    `worktree-<ディレクトリ名>` に未コミットの変更がある・実体の無い登録（prunable）が残っているときも、付け替えずに
@@ -198,8 +201,8 @@ commit・`gh pr create` の失敗は単体実行もしない。単体実行し�
 2. top-level の Bash で bare 単文 `gh issue comment <issue> --repo <repo> --body-file <worktree>/.devflow-tmp/pr-phase-failure-comment.md`
    を実行する（`repo` が null なら `--repo` を省く。`cd X &&` / env 前置 / `bash` 前置は付けない）
 
-`issue_comment` の回収コマンドは `committed` と `failed_step` から決まる。commit 未了なら `git add -A` → `git reset -q -- .devflow-tmp` →
-`git commit -F .devflow-tmp/commit-msg.txt` から、push で止まった run は `git push origin HEAD` から、
+`issue_comment` の回収コマンドは `committed` と `failed_step` から決まる。commit 未了なら `devflow-stage`（作業ツリーの変更を stage し、
+`.devflow-tmp` とブランチの付け替えで消せなかった残骸を外す）→ `git commit -F .devflow-tmp/commit-msg.txt` から、push で止まった run は `git push origin HEAD` から、
 pr-create で止まった run は `gh pr create --draft --body-file .devflow-tmp/pr-body.md ...` から始まり、最後は
 `/pr-iterate <N>`。commit message と PR body は run が `.devflow-tmp/` に保存済みのものを使い、再生成しない
 （run が決定論で組んだ Closes 行・AC・設計判断と食い違うため）。wrapper は回収コマンドを自分で実行しない —
