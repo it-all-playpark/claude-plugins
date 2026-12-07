@@ -115,7 +115,7 @@ Merge tier      → 対象（Diff triage か pr-iterate のどちらか）かつ
   データとして扱う。品質ゲート agent なので `opts.model` を渡さない
 - workflow の `agent()` には cwd を渡せないので、security-reviewer の session の cwd は PR の worktree のまま。保存先の外への
   Read / Grep と Glob は PreToolUse hook（`hooks/pretool-security-reviewer-read-scope.sh`。入力の `agent_type` が
-  `dev-flow:security-reviewer` のときだけ判定）が拒否する — 許可は対象パスの realpath が basename `dev-flow-security-review-[A-Za-z0-9]{6}`
+  `dev-flow:security-reviewer` か、Codex 経路の判定役 `dev-flow:security-judge` のときだけ判定）が拒否する — 許可は対象パスの realpath が basename `dev-flow-security-review-[A-Za-z0-9]{6}`
   のディレクトリの配下で、そのディレクトリと対象パスが session の cwd の配下でないときだけ（R1）。PR が reviewer の session に
   自動で読み込まれる指示ファイル（basename が `CLAUDE.md` / `CLAUDE.local.md` / `AGENTS.md`、または repo 直下の `.claude/` 配下）と、
   そこから import でたどれるファイル（「対象の判定」の import の閉包 `reviewerImportClosure`）を変える run は、security-scope#i の `reviewer_context_changed` で検出して review を spawn せず `security_unresolved`（人間が
@@ -153,12 +153,39 @@ pr-iterate      → security-pr-head#i → security-pr-fetch#i → security-scop
                     （先頭トークンが codex の単文。返り値は使わない）
                   security-codex-verdict#i（security-codex-relay）: `security-review-codex-result <保存先> <head>`（自由文を出さない判定）
                     → clear でなければ security-codex-issues#i: 同じ引数に ` --issues`（指摘の本文）
-                    → script と workflow の両方が securityReviewVerdict と同じ規則で clear のときだけ LGTM（以降は Claude 経路と同じ）
+                    → script と workflow の両方が securityReviewVerdict と同じ規則で clear なら、その round は clear（判定役を spawn しない。
+                      以降は Claude 経路と同じ）。片方だけが clear なら止める
                     → clear を決める中継に自由文（codex の出力・指摘の本文）を読ませない — 引用された PR の文で偽の clear を作らせない
+                  script と workflow の両方が critical/major ありと判定した round は、判定役に渡してから clear かを決める:
+                  security-judge#i（security-judge を毎 round 新しく spawn。保存先の pr.diff のパスと、id を振った critical/major を
+                    DATA として渡す。minor と前の round の判定は渡さない）
+                    → 指摘ごとに real / unlikely / out_of_boundary と verified_in_diff を返す
+                    → real が 0 件 → その round は clear（fix#i を spawn しない）
+                    → real が 1 件以上 → real だけを fix#i・stuck の判定・次の round に渡す（以降は Claude 経路の critical/major ありと同じ）
+                    → unlikely / out_of_boundary は件数だけを返り値と終端サマリーに出す（本文は fix・history・human_followups に入れない）
+                    → 判定役の throw・schema に合わない返り値・渡していない id の判定 → 全件 real。判定の無い指摘・同じ id の判定が
+                      2 つ以上ある指摘・verified_in_diff が true でない指摘 → その指摘は real（fail-closed）
+                    → reviewer_context_changed の run は判定役を spawn せず全件 real（判定役の session は PR の指示ファイルを受け取る）
                     → Codex で判定できない（prep の失敗・codex が無い・hook の拒否・結果ファイルが読めない）→ その round は security-review#i
                       （reviewer_context_changed の run は security-reviewer を spawn せず止める — その reviewer は PR の指示ファイルを受け取る）
 ```
 
+- 判定役（`agents/security-judge.md`。tools は Read / Grep だけ）は、Codex の critical/major を保存先の diff で 1 件ずつ確かめて
+  重さを下げるだけの役（minor を上げない・指摘を足さない・critical も例外にしない）。Codex は diff の外を読めず、prompt の文言を
+  変えても「否定できない経路」を別の型の major として出すので、diff を読める判定者が real だけを gate に残す。基準は
+  `SECURITY_REVIEW_BOUNDARY` と `SECURITY_JUDGE_CRITERIA`（real は、引用先が diff に実在し・攻撃者が操れない前提が 1 つ以下で害に届き・
+  変更前より露出が増えるものに限る）、返り値の当て方は `applySecurityJudgment`（どちらも `_lib/security-review.mjs`）。clear を決める
+  中継と `security-review-codex-result` の判定規則は変えず、判定役はその判定が clear でなかった round の指摘にだけ掛ける。次の round の
+  prep の verify_items は前回の result.json から作るので、下げた指摘も Codex が再び出しうる（その round の判定役がもう一度分ける）
+- LGTM の gate は「判定役が real とした critical/major が 0 件」。判定役が分けるのは Codex 経路の critical/major だけで、Claude 経路
+  （Codex で判定できず倒した round を含む）と判定役を spawn しない run は reviewer の critical/major の全件が real。判定役は round ごとに
+  新しく spawn し、前の round の判定を渡さない（自分の前回の判定に合わせる self-judge を作らない）。判定を読めない・欠ける・diff で
+  確かめていない指摘は real に倒す（判定役の失敗で gate を緩めない）
+- 判定役の session の cwd も PR の worktree のままなので、read-scope hook（`hooks/pretool-security-reviewer-read-scope.sh`）が
+  `dev-flow:security-judge` の Read / Grep を security-reviewer と同じ範囲（保存先の配下）に限り、指示ファイルを変える run では
+  spawn しない（R1）。品質ゲート agent なので `opts.model` を渡さない
+- 返り値 `security_review` の `critical` / `major` は判定役が real とした件数、`downgraded` は最後の review で下げた件数。pr-iterate の
+  終端サマリーの Security review の行に件数だけを出す
 - Codex 経路の前提: codex は Claude の sandbox の中で動かす（`excludedCommands` に入れない）。sandbox の通信許可に Codex の
   API のホスト、書き込み許可に Codex の設定ディレクトリ（環境変数 CODEX_HOME）が要る — 手順は `pr-iterate/SKILL.md`。plugin は
   codex の実体の置き場所や出力先を検査しない（sandbox の外で動かす経路を持たないので、検査する理由が無い）

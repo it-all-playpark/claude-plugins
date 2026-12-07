@@ -3,7 +3,8 @@
 `.claude/rules/dev-flow.md`「正当化クラス（W7）」のクラスに属する distrust 機構と agent への指示の一覧。クラスの定義と
 クラス単位の理由は rules に置き、ここは機構の列挙だけを持つ。ここの機構はすべて永続で、モデル更新で撤去しない。
 capability-bound へ移さず、`capability-bound.md` に載せない（capability-bound は sunset で撤去されうるため、移すと gate が抜ける）。
-敵対的 security review の機構は rules と `security-review.md` が持つ。
+敵対的 security review の機構（Codex 経路の判定役 `security-judge` の毎 round の新 spawn と fail-closed を含む）は rules と
+`security-review.md` が持つ。
 
 ## incentive-structural
 

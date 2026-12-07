@@ -21,6 +21,9 @@
 //   (I) fix#i が渡された security の指摘を deferred_security_ids で人の判断に返したら、applied を見る前にその場で
 //       security_unresolved で終え、次の review・security review を spawn しない。件数は終端サマリーと security_review.deferred に
 //       載り、topic は載らない（issue #1121）。AC がある run で AC とぶつかる指摘を返した場合も同じ（issue #1163）
+//   (K) Codex 経路の clear でなかった round は、判定役（security-judge#i）が critical/major を real / unlikely / out_of_boundary に
+//       分け、real だけを fix・stuck・LGTM の gate に渡す。判定役の失敗・欠落・未確認は real（fail-closed）。指示ファイルを変える
+//       PR では spawn しない（issue #1472）
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
@@ -78,7 +81,7 @@ test('[security-review][A] security-scope#0 が対象の単体起動は、round 
   assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-review#1']);
   assert.equal(calls.find((c) => c.label === 'security-review#1').agentType, 'dev-flow:security-reviewer');
   assert.equal(result.status, 'lgtm');
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0 });
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 });
 });
 
 test('[security-review][A] security-scope#0 も LGTM 前の判定も対象外なら security-reviewer を spawn せず lgtm（対象外を返り値に出す）', async () => {
@@ -110,7 +113,7 @@ test('[security-review][A] run 中の 1 回目の判定が対象なら、2 回�
   assert.deepEqual(calls.filter((c) => /^security-(scope|review)#/.test(c.label)).map((c) => c.label),
     ['security-scope#0', 'security-scope#1', 'security-review#1', 'security-scope#2', 'security-review#2']);
   assert.equal(result.status, 'lgtm');
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0 });
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 });
 });
 
 test('[security-review][A] args.security_review は nested.caller が dev-flow / standalone / nested 無しのどれでも、agent を起動する前に明示 throw', async () => {
@@ -271,7 +274,7 @@ test('[security-review][B] critical/major 0 件でも reviewed_sha が渡した 
 test('[security-review][B] minor だけなら clear、結果が返らなければ clear にしない', async () => {
   const minorOnly = await run({ overrides: { 'security-review#1': reviewWith([finding('hardening', 'minor')]) } });
   assert.equal(minorOnly.result.status, 'lgtm');
-  assert.deepEqual(plain(minorOnly.result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 1, deferred: 0 });
+  assert.deepEqual(plain(minorOnly.result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 1, deferred: 0, downgraded: 0 });
   for (const review of [null, () => { throw new Error('StructuredOutput 未返却'); }]) {
     const { result } = await run({ overrides: { 'security-review#1': review } });
     assert.equal(result.status, 'security_unresolved');
@@ -300,7 +303,7 @@ test('[security-review][C] critical/major が上限回数まで残れば max_rea
     },
   });
   assert.equal(result.status, 'max_reached');
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: null, rounds: 2, critical: 0, major: 1, minor: 0, deferred: 0 });
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: null, rounds: 2, critical: 0, major: 1, minor: 0, deferred: 0, downgraded: 0 });
   assert.ok(summaryOf(calls).includes('**Security review**: ❌ 未完了（敵対的 review 2 回・最終 critical 0 / major 1 / minor 0）'));
 });
 
@@ -332,7 +335,7 @@ test('[security-review][C] 対象の run が ci_pending / ci_error で終われ�
     const { result, calls } = await run({ overrides });
     assert.equal(result.status, want);
     // security review は review#1 と並列に同じ head で走り、head は変わっていないので clear のまま返す
-    assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0 }, want);
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 }, want);
     assert.ok(summaryOf(calls).includes('**Security review**: ✅ clear（敵対的 review 1 回・最終 critical 0 / major 0 / minor 0）'), want);
   }
 });
@@ -341,7 +344,7 @@ test('[security-review][C] clear の後に fix へ進んで fix_failed で終わ
   const blocking = { decision: 'request-changes', issues: [{ severity: 'major', topic: 't', file: 'a.js', description: 'd', suggestion: 's' }], summary: 'ng' };
   const { result, calls } = await run({ overrides: { 'review#1': blocking, 'fix#1': { applied: false, summary: 'できない' } } });
   assert.equal(result.status, 'fix_failed');
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'not_run', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0 });
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'not_run', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 });
   assert.ok(summaryOf(calls).includes('**Security review**: ❌ 未完了（LGTM の前の review に到達していない）'));
 });
 
@@ -402,7 +405,7 @@ test('[security-review][D] PR が reviewer に読み込まれる指示ファイ�
   ]) {
     const { result, calls } = await run({ overrides: { 'security-scope#1': () => scope } });
     assert.equal(result.status, 'security_unresolved', JSON.stringify(scope));
-    assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: 'reviewer_context_changed', rounds: 0, critical: 0, major: 0, minor: 0, deferred: 0 });
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: 'reviewer_context_changed', rounds: 0, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 });
     assert.ok(!calls.some((c) => c.label.startsWith('security-review#')));
     // 終端サマリーは「clear にならなかった」ではなく「自動 review をしていない」と出す（指摘があったと読ませない）
     const body = summaryOf(calls);
@@ -482,7 +485,7 @@ test('[security-review][F] Codex 経路は reviewer_context_changed でも止め
     const { result, calls } = await run({ args: codexArgs, overrides: { ...overrides, ...codexRound(1, []) } });
     assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-codex-prep#1', 'security-review-codex#1', 'security-codex-verdict#1'], name);
     assert.equal(result.status, 'lgtm', name);
-    assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0 }, name);
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 }, name);
   }
 });
 
@@ -499,7 +502,7 @@ test('[security-review][F] reviewer_context_changed の round で Codex が判�
     });
     assert.ok(!calls.some((c) => c.label.startsWith('security-review#')), `${name}: Claude 経路の security-reviewer を spawn した`);
     assert.equal(result.status, 'security_unresolved', name);
-    assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: 'reviewer_context_codex_unavailable', rounds: 0, critical: 0, major: 0, minor: 0, deferred: 0 }, name);
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: 'reviewer_context_codex_unavailable', rounds: 0, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 }, name);
   }
 });
 
@@ -625,7 +628,7 @@ test('[security-review][F] Codex の critical/major は fix に回し、次の r
   assert.ok(calls.find((c) => c.label === 'security-review-codex#2').prompt.includes(`-o ${dir2}/result.json "`), 'round ごとに新しい保存先の result.json に書かせる');
   assert.ok(calls.find((c) => c.label === 'fix#1').prompt.includes('hardlink-write'), 'Codex の指摘を fix に渡す');
   assert.equal(result.status, 'lgtm');
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0 });
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 });
   const body = summaryOf(calls);
   assert.ok(!body.includes('ATTACK-PATH') && !body.includes('hardlink-write'), 'Codex の指摘の本文を公開コメントに載せない');
 });
@@ -846,7 +849,7 @@ test('[security-review][I] fix が applied:true で security の指摘を人に�
   assert.equal(result.status, 'security_unresolved');
   assert.equal(result.fixes_applied, 1);
   assert.equal(result.fix_terminal_reason, null);
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: null, rounds: 1, critical: 1, major: 1, minor: 0, deferred: 1 });
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: null, rounds: 1, critical: 1, major: 1, minor: 0, deferred: 1, downgraded: 0 });
   const body = summaryOf(calls);
   assert.ok(body.includes(`**Security review**: ❌ 未完了（敵対的 review 1 回・最終 critical 1 / major 1 / minor 0）— ${DEFERRED_LINE}。`), body.slice(0, 2000));
   for (const secret of ['ATTACK-PATH', 'hardlink-write', 'git-config-write']) {
@@ -935,7 +938,7 @@ test('[security-review][I] 渡した指摘の番号と一致しない（空・�
     });
     assert.deepEqual(nextRoundLabels(next.calls), ['review#2', 'security-scope#2', 'security-review#2'], JSON.stringify(ids));
     assert.equal(next.result.status, 'lgtm', JSON.stringify(ids));
-    assert.deepEqual(plain(next.result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0 });
+    assert.deepEqual(plain(next.result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0 });
   }
 });
 
@@ -1051,5 +1054,154 @@ test('[security-review][J] args.pr_intent の不正形は agent 起動前に明�
     const { error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
     assert.ok(error && /^pr-iterate: args\.pr_intent が不正形です/.test(error.message), error?.message);
     assert.equal(calls.length, 0);
+  }
+});
+
+// ---- (K) Codex 経路の判定役（security-judge#i。issue #1472）----
+// sandbox の既定は判定役に null を返す（判定を読めない → 全件 real）ので、上の (F) の Codex の test は判定役が無いときと同じ結果になる
+
+// round i の security-judge#i の返り値。verdicts は [id, verdict, verified_in_diff（省略は true）] の並び
+const judge = (i, verdicts) => ({
+  [`security-judge#${i}`]: { judgments: verdicts.map(([id, verdict, verified = true]) => ({ id, verdict, verified_in_diff: verified })) },
+});
+const fixPromptOf = (calls, i) => calls.find((c) => c.label === `fix#${i}`)?.prompt ?? null;
+
+test('[security-review][K] Codex の critical/major を判定役がすべて unlikely / out_of_boundary と返した round は clear — fix を spawn せず lgtm で、公開コメントと返り値には格下げの件数だけが載る', async () => {
+  const { result, calls } = await run({
+    args: codexArgs,
+    overrides: {
+      ...codexRound(1, [finding('cmd-injection'), finding('git-config-write', 'major'), finding('hardening', 'minor')]),
+      ...judge(1, [['J1', 'unlikely'], ['J2', 'out_of_boundary']]),
+    },
+  });
+  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-codex-prep#1', 'security-review-codex#1', 'security-codex-verdict#1', 'security-codex-issues#1', 'security-judge#1']);
+  assert.ok(!calls.some((c) => c.label.startsWith('fix#')), '全件が格下げの round で fix を spawn した');
+  assert.equal(result.status, 'lgtm');
+  // critical / major は real の件数、downgraded は判定役が下げた件数
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 1, deferred: 0, downgraded: 2 });
+  const body = summaryOf(calls);
+  assert.ok(body.includes('**Security review**: ✅ clear（敵対的 review 1 回・最終 critical 0 / major 0 / minor 1・判定役が real でないとして格下げ 2 件）'), body.slice(0, 2000));
+  for (const secret of ['ATTACK-PATH', 'cmd-injection', 'git-config-write']) {
+    assert.ok(!body.includes(secret), `終端サマリーに格下げした指摘の本文（${secret}）が載っている`);
+    assert.ok(!JSON.stringify(result).includes(secret), `返り値（history・human_followups を含む）に格下げした指摘の本文（${secret}）が載っている`);
+  }
+  // 判定役は品質ゲートの agent（model override なし）で、保存先の diff と critical/major だけを受け取る（minor は渡さない）
+  const j = calls.find((c) => c.label === 'security-judge#1');
+  assert.equal(j.agentType, 'dev-flow:security-judge');
+  assert.equal(j.model, null, '品質ゲートの判定に model override を渡さない');
+  assert.ok(j.prompt.includes(`diff_path: ${SECURITY_REVIEW_DIR}/pr.diff\n`), j.prompt);
+  assert.ok(j.prompt.includes('cmd-injection') && j.prompt.includes('git-config-write') && !j.prompt.includes('hardening'), j.prompt);
+});
+
+test('[security-review][K] 判定役が real と返した指摘だけを fix の prompt に渡し、unlikely / out_of_boundary の指摘は入れない。判定役は round ごとに新しく spawn し、前の round の指摘・判定を受け取らない', async () => {
+  const { result, calls } = await run({
+    args: codexArgs,
+    overrides: {
+      ...codexRound(1, [finding('real-path'), finding('unlikely-path', 'major'), finding('boundary-path')]),
+      ...judge(1, [['J1', 'real'], ['J2', 'unlikely'], ['J3', 'out_of_boundary']]),
+      ...codexRound(2, [finding('second-round-path', 'major')]),
+      ...judge(2, [['J1', 'unlikely']]),
+    },
+  });
+  const fix1 = fixPromptOf(calls, 1);
+  assert.ok(fix1.includes('real-path'), 'real の指摘が fix#1 に無い');
+  assert.ok(!fix1.includes('unlikely-path') && !fix1.includes('boundary-path'), `格下げした指摘が fix#1 に入っている: ${fix1}`);
+  assert.ok(fix1.includes(SECURITY_FIX_GUIDANCE), 'real の指摘の fix に修正方針が無い');
+  const j2 = calls.find((c) => c.label === 'security-judge#2');
+  assert.ok(j2.prompt.includes('second-round-path'), j2.prompt);
+  for (const prev of ['real-path', 'unlikely-path', 'boundary-path']) assert.ok(!j2.prompt.includes(prev), `round 2 の判定役に前の round の ${prev} を渡した`);
+  assert.equal(result.status, 'lgtm');
+  assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 2, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 1 });
+});
+
+test('[security-review][K] 同じ指摘の stuck 判定には real の指摘だけを数える — real が続けば stuck、格下げが続いても stuck にしない', async () => {
+  const realTwice = await run({
+    args: codexArgs,
+    overrides: {
+      ...codexRound(1, [finding('same-path')]), ...judge(1, [['J1', 'real']]),
+      ...codexRound(2, [finding('same-path')]), ...judge(2, [['J1', 'real']]),
+    },
+  });
+  assert.equal(realTwice.result.status, 'stuck');
+  // same-path は 2 round 続けて出るが、どちらも格下げ。real は round ごとに別の指摘なので stuck にせず fix#2 へ進む
+  const downgradedTwice = await run({
+    args: codexArgs,
+    overrides: {
+      ...codexRound(1, [finding('same-path'), finding('real-one')]), ...judge(1, [['J1', 'unlikely'], ['J2', 'real']]),
+      ...codexRound(2, [finding('same-path'), finding('real-two')]), ...judge(2, [['J1', 'out_of_boundary'], ['J2', 'real']]),
+      ...codexRound(3),
+    },
+  });
+  assert.ok(fixPromptOf(downgradedTwice.calls, 2)?.includes('real-two'), '格下げが続いた指摘を stuck に数えて fix#2 に進まなかった');
+  assert.ok(!fixPromptOf(downgradedTwice.calls, 2).includes('same-path'));
+  assert.equal(downgradedTwice.result.status, 'lgtm');
+});
+
+test('[security-review][K] fail-closed: 判定役の throw・schema に合わない返り値・渡していない id は全件、判定の欠落・重複・verified_in_diff:false はその指摘を real として扱う', async () => {
+  const J = (id, verdict, verified = true) => ({ id, verdict, verified_in_diff: verified });
+  const BOTH = ['alpha-path', 'beta-path'];
+  for (const [name, judged, real] of [
+    ['throw', () => { throw new Error('StructuredOutput 未返却'); }, BOTH],
+    ['null', null, BOTH],
+    ['judgments が無い', {}, BOTH],
+    ['judgments が配列でない', { judgments: 'none' }, BOTH],
+    ['verdict が enum の外', { judgments: [J('J1', 'safe'), J('J2', 'unlikely')] }, BOTH],
+    ['verified_in_diff が boolean でない', { judgments: [J('J1', 'unlikely', 'yes'), J('J2', 'unlikely')] }, BOTH],
+    ['verified_in_diff が無い', { judgments: [{ id: 'J1', verdict: 'unlikely' }, J('J2', 'unlikely')] }, BOTH],
+    ['schema に無い key がある', { judgments: [J('J1', 'unlikely'), J('J2', 'unlikely')], all_clear: true }, BOTH],
+    ['渡していない id の判定がある', { judgments: [J('J1', 'unlikely'), J('J2', 'unlikely'), J('J3', 'unlikely')] }, BOTH],
+    ['topic を id に返した', { judgments: [J('alpha-path', 'unlikely'), J('beta-path', 'unlikely')] }, BOTH],
+    ['J1 の判定が無い', { judgments: [J('J2', 'unlikely')] }, ['alpha-path']],
+    ['判定が 1 件も無い', { judgments: [] }, BOTH],
+    ['J2 が verified_in_diff:false', { judgments: [J('J1', 'out_of_boundary'), J('J2', 'unlikely', false)] }, ['beta-path']],
+    ['J1 の判定が 2 つある', { judgments: [J('J1', 'unlikely'), J('J1', 'unlikely'), J('J2', 'unlikely')] }, ['alpha-path']],
+  ]) {
+    const { result, calls } = await run({
+      args: { ...codexArgs, max_iterations: 1 },
+      overrides: { ...codexRound(1, [finding('alpha-path'), finding('beta-path', 'major')]), 'security-judge#1': judged },
+    });
+    assert.ok(calls.some((c) => c.label === 'security-judge#1'), `${name}: 判定役を spawn していない`);
+    assert.notEqual(result.status, 'lgtm', name);
+    const fix1 = fixPromptOf(calls, 1);
+    assert.ok(fix1, `${name}: real の指摘を fix に回していない`);
+    for (const topic of BOTH) assert.equal(fix1.includes(topic), real.includes(topic), `${name}: fix#1 の ${topic}`);
+    assert.equal(result.security_review.status, 'unresolved', name);
+    assert.equal(result.security_review.critical + result.security_review.major, real.length, `${name}: critical/major は real の件数`);
+    assert.equal(result.security_review.downgraded, BOTH.length - real.length, name);
+  }
+});
+
+test('[security-review][K] reviewer_context_changed の run は判定役を spawn せず、Codex の critical/major をすべて real として fix に回す', async () => {
+  for (const [name, overrides] of [
+    ['security-scope#0 の判定', CONTEXT0],
+    ['run 中の判定', { 'security-scope#1': contextScope }],
+  ]) {
+    const { result, calls } = await run({
+      args: { ...codexArgs, max_iterations: 1 },
+      overrides: { ...overrides, ...codexRound(1, [finding('alpha-path'), finding('beta-path', 'major')]), ...judge(1, [['J1', 'unlikely'], ['J2', 'unlikely']]) },
+    });
+    assert.ok(!calls.some((c) => c.agentType === 'dev-flow:security-judge'), `${name}: 指示ファイルを変える PR で判定役を spawn した`);
+    const fix1 = fixPromptOf(calls, 1);
+    assert.ok(fix1?.includes('alpha-path') && fix1.includes('beta-path'), `${name}: 全件を fix に回していない`);
+    assert.notEqual(result.status, 'lgtm', name);
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'unresolved', stop_reason: null, rounds: 1, critical: 1, major: 1, minor: 0, deferred: 0, downgraded: 0 }, name);
+  }
+});
+
+test('[security-review][K] 判定役は Codex が clear としなかった round にだけ掛ける — Codex の clear の round と Claude 経路（Codex を起動できず倒した round を含む）では spawn しない', async () => {
+  const allDown = judge(1, [['J1', 'unlikely']]);
+  const codexClear = await run({ args: codexArgs, overrides: { ...codexRound(1, [finding('hardening', 'minor')]), ...allDown } });
+  assert.equal(codexClear.result.status, 'lgtm');
+  const claude = await run({ args: { pr: '5', max_iterations: 1 }, overrides: { 'security-review#1': reviewWith([finding('alpha-path')]), ...allDown } });
+  const fallback = await run({
+    args: { ...codexArgs, max_iterations: 1 },
+    overrides: { 'security-codex-prep#1': null, 'security-review#1': reviewWith([finding('alpha-path')]), ...allDown },
+  });
+  for (const [name, r] of [['Codex の clear', codexClear], ['Claude 経路', claude], ['Codex を起動できず Claude 経路に倒した round', fallback]]) {
+    assert.ok(!r.calls.some((c) => c.agentType === 'dev-flow:security-judge'), `${name}: 判定役を spawn した`);
+  }
+  for (const [name, r] of [['Claude 経路', claude], ['Codex を起動できず Claude 経路に倒した round', fallback]]) {
+    assert.ok(fixPromptOf(r.calls, 1)?.includes('alpha-path'), `${name}: security-reviewer の critical を fix に回していない`);
+    assert.equal(r.result.security_review.critical, 1, name);
   }
 });
