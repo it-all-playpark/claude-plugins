@@ -96,6 +96,12 @@ const AGENTS = [
     name: 'security-reviewer', model: 'opus', effort: 'high', maxTurns: 'finite',
     tools: { exact: ['Read', 'Grep'], exclude: ['Bash', 'Write', 'Edit', 'Skill', 'TodoWrite', 'Glob'] },
   },
+  // security-judge は Codex 経路の critical/major を diff で確かめる判定役。security-reviewer と同じく読み取りだけ
+  // （指摘の本文と diff は攻撃者が書ける。読み取りの範囲は同じ read-scope hook が diff の保存先に限る）
+  {
+    name: 'security-judge', model: 'opus', effort: 'high', maxTurns: 'finite',
+    tools: { exact: ['Read', 'Grep'], exclude: ['Bash', 'Write', 'Edit', 'Skill', 'TodoWrite', 'Glob'] },
+  },
   // security-codex-relay は Bash だけ（Read を持つと result.json の description 等の自由文を読める。Bash は hook が固定形に限る）
   {
     name: 'security-codex-relay', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite',

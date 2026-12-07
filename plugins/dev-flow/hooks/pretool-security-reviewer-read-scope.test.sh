@@ -214,6 +214,22 @@ run_raw "--agent: 保存先の diff は許可" silent "$(main_input Read "$(read
 run_raw "subagent（agent_id 付き）の checkout Read も deny" deny "$(jq -cn --arg a "$AGENT" --arg cwd "$NEUTRAL" --arg p "${WT}/CLAUDE.md" \
   '{session_id:"s", hook_event_name:"PreToolUse", cwd:$cwd, agent_id:"a1", agent_type:$a, tool_name:"Read", tool_input:{file_path:$p}}')"
 
+echo "[判定役（dev-flow:security-judge）— security-reviewer と同じ範囲]"
+# 判定役は Codex 経路の critical/major を diff で確かめる。cwd は PR の worktree なので、保存先の外を読ませない
+JUDGE="dev-flow:security-judge"
+run_tool "判定役: 保存先の diff を Read" silent "$JUDGE" Read "$(read_input "${D}/pr.diff")"
+run_tool "判定役: Grep の path が保存先の diff" silent "$JUDGE" Grep "$(jq -cn --arg p "${D}/pr.diff" '{pattern:"x", path:$p}')"
+run_tool "判定役: cwd 配下の CLAUDE.md" deny "$JUDGE" Read "$(read_input "${WT}/CLAUDE.md")"
+run_tool "判定役: cwd 配下の .claude/rules" deny "$JUDGE" Read "$(read_input "${WT}/.claude/rules/dev-flow.md")"
+run_tool "判定役: cwd 配下に作った同じ名前のディレクトリ" deny "$JUDGE" Read "$(read_input "${FAKE_D}/pr.diff")"
+run_tool "判定役: 保存先の中の symlink が cwd を指す" deny "$JUDGE" Read "$(read_input "${D}/escape-to-cwd")"
+run_tool "判定役: 保存先と無関係のファイル" deny "$JUDGE" Read "$(read_input "${WORKDIR}/outside.txt")"
+run_tool "判定役: Grep の path が cwd" deny "$JUDGE" Grep "$(jq -cn --arg p "$WT" '{pattern:"x", path:$p}')"
+run_tool "判定役: Grep の path 無し" deny "$JUDGE" Grep '{"pattern":"x"}'
+run_tool "判定役: Glob は保存先の配下でも deny" deny "$JUDGE" Glob "$(jq -cn --arg p "$D" '{pattern:"*.diff", path:$p}')"
+run_tool "namespace の無い security-judge は対象外" silent "security-judge-x" Read "$(read_input "${WT}/CLAUDE.md")"
+run_raw "判定役: JSON が読めない" deny '{"agent_type":"dev-flow:security-judge","tool_name":"Read",'
+
 echo "[判定できない入力 — deny + exit 0]"
 run_raw "JSON が読めない" deny '{"agent_type":"dev-flow:security-reviewer","tool_name":"Read",'
 run_raw "JSON が object でない" deny '["dev-flow:security-reviewer"]'

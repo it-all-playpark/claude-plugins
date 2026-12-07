@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# PreToolUse(Read|Grep|Glob) hook: security-reviewer の読み取りを diff の保存先の配下に限る（Glob は拒否）
+# PreToolUse(Read|Grep|Glob) hook: security review の判定者（security-reviewer と、Codex 経路の指摘を diff で確かめる
+# 判定役 security-judge）の読み取りを diff の保存先の配下に限る（Glob は拒否）
 #
 # 目的:
-#   security-reviewer の session の cwd は PR の worktree のまま（workflow の agent() は cwd を受け付けない）。
-#   reviewer が worktree のファイルを読むと、PR 側の `.claude/rules` 等が path に応じて session に注入され、
+#   判定者の session の cwd は PR の worktree のまま（workflow の agent() は cwd を受け付けない）。
+#   判定者が worktree のファイルを読むと、PR 側の `.claude/rules` 等が path に応じて session に注入され、
 #   攻撃者の文が gate の判定者に届く。agent 定義と prompt の文で頼むだけでは漏れるので、hook で毎回確定で止める。
 #   分類: incentive-structural（判定者が攻撃者の書いたファイルを読める限り誘導を否定できない。sunset しない）。
 #
 # 判定フロー:
-#   1. 入力に `security-reviewer` の文字列が無い → 無出力 exit 0（他の agent・メイン session の高速経路）
-#   2. JSON として読み、`agent_type` が `dev-flow:security-reviewer` でない（無い・他の agent）→ 無出力 exit 0
-#   3. ここから先は security-reviewer。判定できない入力（JSON が読めない・tool_input が無い・path が文字列でない・
+#   1. 入力に `security-reviewer` も `security-judge` も無い → 無出力 exit 0（他の agent・メイン session の高速経路）
+#   2. JSON として読み、`agent_type` が `dev-flow:security-reviewer` / `dev-flow:security-judge` のどちらでもない
+#      （無い・他の agent）→ 無出力 exit 0
+#   3. ここから先は判定者。判定できない入力（JSON が読めない・tool_input が無い・path が文字列でない・
 #      realpath が失敗する・存在しないパス）は deny
-#   4. Glob は deny（diff_path は prompt で渡している。reviewer の tools にも無い）
+#   4. Glob は deny（diff_path は prompt で渡している。判定者の tools にも無い）
 #   5. 対象パス: Read は file_path、Grep は path（無い・空は deny）。相対パスは入力の cwd から解決する
 #      Grep の glob は `/` か `~` 始まり、または `/` `{` `}` `,` で区切った要素に `..` があれば deny
 #   6. 対象パスの realpath T が、basename が `dev-flow-security-review-[A-Za-z0-9]{6}` のディレクトリ D
@@ -21,28 +23,29 @@
 #   保存先の中身を sandbox に残った PR のプロセスが書き換える攻撃は守る範囲の外（dev-flow/references/security-review.md の「守る要件と境界」）なので、
 #   保存先の中のどのファイルかは問わない
 #
-# fail-closed: exit 2 以外の非 0 終了は tool を通すので、security-reviewer の判定中に想定外で終わったら
+# fail-closed: exit 2 以外の非 0 終了は tool を通すので、判定者の判定中に想定外で終わったら
 # EXIT trap が deny を出して exit 0 にする。timeout で kill された場合は防げないので、外部コマンドは
 # jq / realpath / grep だけに絞る。
 # hook は deny を出力するだけで、ファイルの変更・プロセス操作・外部送信をしない。抜け道（環境変数・フラグ）は作らない。
-# deny の理由に入力のパスを埋め込まない（reviewer の session に入力由来の文字列を返さない）。
+# deny の理由に入力のパスを埋め込まない（判定者の session に入力由来の文字列を返さない）。
 
 export LC_ALL=C
 
 DECIDED=0
 REVIEWER_AGENT="dev-flow:security-reviewer"
+JUDGE_AGENT="dev-flow:security-judge"
 SAVE_DIR_RE='^dev-flow-security-review-[A-Za-z0-9]{6}$'
 
 emit_deny() {
   DECIDED=1
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"security-reviewer は diff の保存先（dev-flow-security-review-XXXXXX）の中の diff だけを Read / Grep できる（%s）。PR の worktree は読まず、prompt の diff_path を読め"}}\n' "$1"
+  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"security review の判定者（security-reviewer / security-judge）は diff の保存先（dev-flow-security-review-XXXXXX）の中の diff だけを Read / Grep できる（%s）。PR の worktree は読まず、prompt の diff_path を読め"}}\n' "$1"
   exit 0
 }
 
 on_exit() {
   if [[ $DECIDED -eq 0 ]]; then
     DECIDED=1
-    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"security-reviewer の読み取り範囲を判定できない"}}\n'
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"security review の判定者の読み取り範囲を判定できない"}}\n'
   fi
   exit 0
 }
@@ -54,7 +57,7 @@ pass_through() {
 
 INPUT=$(cat) || INPUT=""
 
-if ! grep -qF 'security-reviewer' <<<"$INPUT"; then
+if ! grep -qF -e 'security-reviewer' -e 'security-judge' <<<"$INPUT"; then
   pass_through
 fi
 
@@ -65,7 +68,7 @@ if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$INPUT"; then
 fi
 
 AGENT_TYPE=$(jq -r '.agent_type | if type == "string" then . else "" end' 2>/dev/null <<<"$INPUT") || emit_deny "agent_type を読めない"
-if [[ $AGENT_TYPE != "$REVIEWER_AGENT" ]]; then
+if [[ $AGENT_TYPE != "$REVIEWER_AGENT" && $AGENT_TYPE != "$JUDGE_AGENT" ]]; then
   pass_through
 fi
 
