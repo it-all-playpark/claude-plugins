@@ -47,5 +47,10 @@ if [[ -f "$LIST" ]]; then
     done < "$LIST"
 fi
 
-git add -A || fail "git add failed"
+# ignore されていない `.devflow-tmp` は add の走査からも外す。run-tests / pr-push の state dir（`.devflow-tmp/<job>`）では
+# 切り離した supervisor が heartbeat を一時ファイル → mv で書き続けるので、走査中に消えた一時ファイルで add が失敗する。
+# ignore 済みなら add は中に入らず、除外 pathspec は exit 1 になるので付けない。
+ADD_EXCLUDE=()
+git check-ignore -q -- .devflow-tmp/ || ADD_EXCLUDE=(':(exclude,literal).devflow-tmp')
+git add -A -- . ${ADD_EXCLUDE[@]+"${ADD_EXCLUDE[@]}"} || fail "git add failed"
 git reset -q -- "${DROP[@]}" || fail "cannot drop the scratch and leftover paths from the index"
