@@ -43,6 +43,10 @@ setup() {
     echo changed > "$WT/sub/a.txt"
     echo new > "$WT/top.txt"
     echo tmp > "$WT/.devflow-tmp/scratch.txt"
+    # add が読めないファイル（走査中に消える heartbeat の一時ファイルと同じく add を失敗させる）が .devflow-tmp にあっても、
+    # ignore されていない .devflow-tmp は add の走査に入れないので失敗しない
+    echo beat > "$WT/.devflow-tmp/heartbeat.tmp"
+    chmod 000 "$WT/.devflow-tmp/heartbeat.tmp"
 
     cd "$WT/sub"
     run --separate-stderr bash "$SCRIPT"

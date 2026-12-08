@@ -2,7 +2,7 @@
 // VM 実行で pin する（issue #1410）。
 //
 // worktree は一時の git repo で、撮影に関わる exec-proxy（worktree-diff-hash / local-verify start・wait・stop / PNG の一覧の
-// git diff）は prompt の最終行のコマンドをその repo に対して実際に実行する。宣言コマンドは stub の shell コマンド
+// git merge-base・git diff）は prompt の最終行のコマンドをその repo に対して実際に実行する。宣言コマンドは stub の shell コマンド
 // （src/x.ts の中身を基準画像に写す — source が変わったときだけ PNG が変わる）、pg-broker は LOCAL_VERIFY_PG_BROKER の stub。
 // 実装（dev-implementer）の変更は、stub が repo のファイルを書き換えて表す。それ以外の proxy は既定の応答のまま。
 //   (C)  宣言のある run は eval#1 の前に撮影し、PNG は評価される tree に入る。PR 直前の diff hash の照合は一致する
@@ -10,6 +10,7 @@
 //   (N)  宣言の無い run は撮らない
 //   (O)  コマンドが paths の外を書き換えたら、それも PNG も評価される tree と PR に入れず、理由を「画面の変化」に出す
 //   (F*) コマンドの失敗（exit 非 0・timeout・DB を確保できない）は表示だけ。PNG を入れず、評価と PR は続け、merge tier は変えない
+//   (B)  一覧は origin/<base> と HEAD の merge-base から作る。分岐後に base 側だけで変わった基準画像は出さない（issue #1474）
 //   (G)  shape の判定の glob（_lib/diff-triage.mjs）と、撮影の後始末・PNG の一覧が使う git の pathspec が同じファイルに一致する
 
 import { test, afterAll } from 'vitest';
@@ -47,6 +48,7 @@ function makeWorktree() {
   git(wt, 'config', 'user.email', 'test@example.com');
   writeFileSync(join(wt, 'src/x.ts'), 'screen v1\n');
   writeFileSync(join(wt, 'tests/visual/home.png'), 'screen v1\n');
+  writeFileSync(join(wt, 'tests/visual/settings.png'), 'settings v1\n');
   git(wt, 'add', '-A');
   git(wt, 'commit', '-q', '-m', 'init');
   git(wt, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -95,7 +97,7 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   };
   const trees = {};
   const tree = (key) => (call) => { const out = execJson(call); (trees[key] ??= []).push(out.hash); return out; };
-  const real = { 'diff-hash-eval': tree('eval'), 'diff-hash-pr': tree('pr'), 'visual-snapshots-list': execLines };
+  const real = { 'diff-hash-eval': tree('eval'), 'diff-hash-pr': tree('pr'), 'visual-snapshots-merge-base': execLines, 'visual-snapshots-list': execLines };
   for (let n = 1; n <= 4; n++) {
     real[`diff-hash-snapshot#${n}`] = tree('before');
     real[`diff-hash-snapshot-after#${n}`] = tree('after');
@@ -278,6 +280,47 @@ test('[visual-snapshots-routing] (F4) proxy の応答が無い・戻し切れて
   // 一覧が取れなかった run は、その旨を理由に足す
   assert.deepEqual(visualSnapshotsReport(null, null), { changed: [], notes: ['変わった基準画像の一覧を取得できなかった（Files changed で確かめる）'] });
   assert.deepEqual(visualSnapshotsReport({ ok: true, lines: ['a.png', 'a.png', ''] }, null), { changed: ['a.png'], notes: [] });
+}, TIMEOUT);
+
+// worktree を切った後に、origin/main だけが別の基準画像 BASE_PNG を撮り直した状態にする（worktree の HEAD は分岐点のまま）
+const BASE_PNG = 'tests/visual/settings.png';
+function advanceBase({ wt }) {
+  const forkPoint = git(wt, 'rev-parse', 'HEAD');
+  git(wt, 'checkout', '-q', '-b', 'base-ahead');
+  writeFileSync(join(wt, BASE_PNG), 'settings v2\n');
+  git(wt, 'add', '--', BASE_PNG);
+  git(wt, 'commit', '-q', '-m', 'test: settings の基準画像を撮り直す');
+  git(wt, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(wt, 'checkout', '-q', 'main');
+  return forkPoint;
+}
+
+test('[visual-snapshots-routing] (B) 一覧は origin/<base> と HEAD の merge-base から作る: 分岐後に base 側だけで変わった基準画像は出さず、PR 側で変えた PNG は base が進んでいても出す', async () => {
+  // 撮影しても基準画像が変わらない実装（base だけが分岐後に BASE_PNG を撮り直した）→ 一覧は空で、PR 本文に「画面の変化」を出さない
+  let forkPoint = null;
+  const none = await run({ visualSnapshots: declaration('true'), setup: (fx) => { forkPoint = advanceBase(fx); } });
+  assert.deepEqual(git(none.wt, 'diff', '--name-only', 'origin/main', none.prTree, '--', 'tests/visual').split('\n'), [BASE_PNG], 'base 側が分岐後に基準画像を変えた worktree になっていない');
+  assert.ok(none.labels.includes('pr#1'), none.labels.join(', '));
+  assert.equal(visualSection(none.prBody), null, none.prBody);
+  assert.ok(!none.prBody.includes(BASE_PNG), none.prBody);
+  // 差分の起点は分岐点（origin/main の先頭ではない）。一覧のコマンドは起点の sha と評価された tree の二点差分
+  assert.notEqual(forkPoint, git(none.wt, 'rev-parse', 'origin/main'));
+  assert.ok(none.at('visual-snapshots-merge-base') >= 0 && none.at('visual-snapshots-merge-base') < none.at('visual-snapshots-list'), none.labels.join(', '));
+  const list = none.calls.find((c) => c.label === 'visual-snapshots-list');
+  assert.ok(list.prompt.split('\n').at(-1).includes(` ${forkPoint} ${none.trees.eval.at(-1)} -- `), list.prompt);
+  for (const label of ['visual-snapshots-merge-base', 'visual-snapshots-list']) assert.equal(none.calls.find((c) => c.label === label).agentType, 'dev-flow:dev-runner-haiku-ro', label);
+
+  // PR 側で基準画像を変えた run は、base が分岐後に進んでいてもその PNG だけが並ぶ
+  const own = await run({ setup: advanceBase });
+  assert.equal(read(own.wt, 'tests/visual/home.png'), 'screen v2\n');
+  const section = visualSection(own.prBody);
+  assert.ok(section?.includes('- `tests/visual/home.png`'), own.prBody);
+  assert.ok(!section.includes(BASE_PNG) && !section.includes('⚠️'), section);
+
+  // 起点が取れない run は一覧を取らず、その旨を出して評価と PR を続ける（fail-open）
+  const lost = await run({ setup: advanceBase, overrides: { 'visual-snapshots-merge-base': { ok: false, error: 'fatal: Not a valid object name' } } });
+  assert.ok(lost.labels.includes('pr#1') && !lost.labels.includes('visual-snapshots-list'), lost.labels.join(', '));
+  assert.ok(visualSection(lost.prBody)?.includes('⚠️ 変わった基準画像の一覧を取得できなかった（Files changed で確かめる）'), lost.prBody);
 }, TIMEOUT);
 
 test('[visual-snapshots-routing] (G) shape の判定の glob と、撮影の後始末・PNG の一覧が使う git の pathspec（:(glob)<path>/**/*.png）は同じファイルに一致する', () => {

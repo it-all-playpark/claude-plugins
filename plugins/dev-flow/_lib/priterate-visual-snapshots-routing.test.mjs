@@ -2,7 +2,7 @@
 // （issue #1412）。
 //
 // worktree は一時の git repo（origin/main と PR の head branch feature/x）。tree の取得（worktree-diff-hash）・撮影
-// （local-verify start / wait / stop）・PNG の一覧（git diff）は prompt の最終行のコマンドをその repo に対して実際に実行する。
+// （local-verify start / wait / stop）・PNG の一覧（git merge-base と git diff）は prompt の最終行のコマンドをその repo に対して実際に実行する。
 // 宣言コマンドは stub の shell コマンド（src/x.ts の中身を基準画像に写す — source が変わったときだけ PNG が変わる）。
 // 撮り直しの commit（visual-snapshots-commit#i）と取り消し（visual-snapshots-revert#i）は、prompt に書かれた git コマンドを
 // stub がそのまま実行する（push は origin/feature/x の ref を進めることで表す）。pr-fixer の修正と conflict の自動解決は、
@@ -13,6 +13,7 @@
 //   (H)  撮り直しの commit を push した後の review・ci-check・security review は、その commit を含む head を対象にする
 //   (X*) 撮影・commit・push の失敗は表示だけ（fail-open）。撮り直しの前に戻し、status は変えない
 //   (M)  最後の修正の push の後に上限で終わった run は撮り直さず、「最終の画面は撮り直せていない」と出す
+//   (B)  一覧は origin/<base> と head の merge-base から作る。PR を切った後に base 側だけで変わった基準画像は出さない（issue #1474）
 //   (D)  dev-flow は宣言と Evaluate が最後に撮影した tree を pr-iterate に渡し、作り直す PR 本文に最終の一覧を載せる
 
 import { test, afterAll } from 'vitest';
@@ -39,6 +40,8 @@ afterAll(() => { for (const d of tmpDirs) rmSync(d, { recursive: true, force: tr
 const git = (wt, ...argv) => execFileSync('git', ['-C', wt, ...argv], { encoding: 'utf8' }).trim();
 const read = (wt, rel) => readFileSync(join(wt, rel), 'utf8');
 const PNG = 'tests/visual/home.png';
+// PR の head branch を切った後に、base 側だけが撮り直した基準画像
+const BASE_PNG = 'tests/visual/settings.png';
 
 // source の中身を基準画像に写す撮影コマンド（source が変わったときだけ PNG が変わる）
 const CAPTURE = 'mkdir -p tests/visual && cp src/x.ts tests/visual/home.png';
@@ -48,7 +51,8 @@ const declaration = (command = CAPTURE) => ({
 
 // origin/main に src/x.ts と基準画像（どちらも v1）、PR の head branch feature/x は source を v2 にした commit を持つ worktree。
 // captured:true なら基準画像も v2（Evaluate が撮り直して PR に入れた）、false なら v1 のまま（撮影していない PR）。
-function makeWorktree({ captured }) {
+// baseAhead:true なら、head branch を切った後に origin/main だけが別の基準画像 BASE_PNG を撮り直している（PR は base より遅れている）。
+function makeWorktree({ captured, baseAhead = false }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'priterate-visual-')));
   tmpDirs.push(root);
   const wt = join(root, 'wt');
@@ -59,6 +63,7 @@ function makeWorktree({ captured }) {
   git(wt, 'config', 'user.email', 'test@example.com');
   writeFileSync(join(wt, 'src/x.ts'), 'screen v1\n');
   writeFileSync(join(wt, PNG), 'screen v1\n');
+  writeFileSync(join(wt, BASE_PNG), 'settings v1\n');
   git(wt, 'add', '-A');
   git(wt, 'commit', '-q', '-m', 'init');
   git(wt, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -68,6 +73,13 @@ function makeWorktree({ captured }) {
   git(wt, 'add', '-A');
   git(wt, 'commit', '-q', '-m', 'feat: screen v2');
   git(wt, 'update-ref', 'refs/remotes/origin/feature/x', 'HEAD');
+  if (baseAhead) {
+    git(wt, 'checkout', '-q', 'main');
+    writeFileSync(join(wt, BASE_PNG), 'settings v2\n');
+    git(wt, 'commit', '-q', '-am', 'test: settings の基準画像を撮り直す');
+    git(wt, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(wt, 'checkout', '-q', 'feature/x');
+  }
   writeFileSync(join(wt, '.git/info/exclude'), '.devflow-tmp\n');
   const broker = join(root, 'pg-broker');
   writeFileSync(broker, '#!/usr/bin/env bash\ncase "$1" in\n  create) echo \'{"id":"db1","database_url":"postgresql://app@localhost/app"}\' ;;\n  delete) echo \'{"deleted":true}\' ;;\nesac\n');
@@ -78,8 +90,8 @@ function makeWorktree({ captured }) {
 const BLOCKING = { decision: 'request-changes', issues: [{ severity: 'major', topic: 'screen-copy', file: 'src/x.ts', description: '文言が違う', suggestion: '直す' }], summary: '要修正' };
 const APPROVE = { decision: 'approve', issues: [], summary: 'ok' };
 
-async function run({ captured = true, caller = 'dev-flow', decl = declaration(), passTree = caller === 'dev-flow', overrides = () => ({}), args = {}, baseRef = 'main' } = {}) {
-  const fx = makeWorktree({ captured });
+async function run({ captured = true, baseAhead = false, caller = 'dev-flow', decl = declaration(), passTree = caller === 'dev-flow', overrides = () => ({}), args = {}, baseRef = 'main' } = {}) {
+  const fx = makeWorktree({ captured, baseAhead });
   const { wt } = fx;
   const procEnv = {
     ...process.env,
@@ -131,7 +143,7 @@ async function run({ captured = true, caller = 'dev-flow', decl = declaration(),
     return { ok: true };
   };
   const tools = { wt, head, treeNow, commitSource, commitSnapshots, revertSnapshots };
-  const real = { 'diff-hash-snapshot-final': execJson, 'visual-snapshots-list': execLines };
+  const real = { 'diff-hash-snapshot-final': execJson, 'visual-snapshots-merge-base': execLines, 'visual-snapshots-list': execLines };
   for (let n = 1; n <= 4; n++) {
     real[`diff-hash-snapshot#${n}`] = execJson;
     real[`diff-hash-snapshot-after#${n}`] = execJson;
@@ -200,7 +212,7 @@ test('[priterate-visual-snapshots] (F) pr-fixer の修正の後: 次の review �
   assert.ok(start.startsWith(`local-verify start --worktree '${r.wt}' --state-dir '${r.wt}/.devflow-tmp/visual-snapshots' `), start);
   // tree と一覧は read-only の proxy、撮影と commit は書き込める proxy に渡す
   const agentOf = (label) => r.calls.find((c) => c.label === label)?.agentType;
-  for (const label of ['diff-hash-snapshot#2', 'diff-hash-snapshot-final', 'visual-snapshots-list']) assert.equal(agentOf(label), 'dev-flow:dev-runner-haiku-ro', label);
+  for (const label of ['diff-hash-snapshot#2', 'diff-hash-snapshot-final', 'visual-snapshots-merge-base', 'visual-snapshots-list']) assert.equal(agentOf(label), 'dev-flow:dev-runner-haiku-ro', label);
   for (const label of ['visual-snapshots-start#1', 'visual-snapshots-commit#2']) assert.equal(agentOf(label), 'dev-flow:dev-runner-haiku', label);
 
   // PR head は撮り直しの commit で、基準画像は修正後の source を写している
@@ -253,9 +265,37 @@ test('[priterate-visual-snapshots] (Q) 終了時の一覧取得は PR の base b
   const marker = join(mkdtempSync(join(tmpdir(), 'vs-base-')), 'pwn');
   const base = `base/$(touch${'${IFS}'}${marker})`;
   const r = await run({ baseRef: base });
-  assert.ok(r.labels.includes('visual-snapshots-list'), r.labels.join(', '));
+  // base branch 名が入るのは、差分の起点（merge-base）を取るコマンド
+  assert.ok(r.labels.includes('visual-snapshots-merge-base'), r.labels.join(', '));
   assert.ok(!existsSync(marker), 'base branch 名の $(…) が実行された');
-  assert.ok(r.prompt('visual-snapshots-list').includes(`'origin/${base}'`), r.prompt('visual-snapshots-list'));
+  assert.ok(r.prompt('visual-snapshots-merge-base').includes(`'origin/${base}'`), r.prompt('visual-snapshots-merge-base'));
+}, TIMEOUT);
+
+test('[priterate-visual-snapshots] (B) 一覧は origin/<base> と head の merge-base から作る: PR を切った後に base 側だけで変わった基準画像は出さず、PR 側で変えた PNG は base が進んでいても出す', async () => {
+  // PR は基準画像を変えていない（base だけが分岐後に BASE_PNG を撮り直した）→ 一覧は空で、終了レポートに「画面の変化」を出さない
+  const none = await run({ caller: 'standalone', passTree: true, captured: false, baseAhead: true });
+  assert.equal(none.result.status, 'lgtm');
+  assert.deepEqual(git(none.wt, 'diff', '--name-only', 'origin/main', 'HEAD', '--', 'tests/visual').split('\n'), [BASE_PNG], 'base 側が分岐後に基準画像を変えた worktree になっていない');
+  assert.deepEqual(captureStarts(none.labels), []);
+  assert.deepEqual(none.result.visual_snapshots, { changed: [], notes: [] });
+  assert.ok(!none.prompt('post-summary').includes('画面の変化') && !none.prompt('post-summary').includes(BASE_PNG), none.prompt('post-summary'));
+  // 差分の起点は分岐点（origin/main の先頭ではない）。一覧のコマンドは起点の sha と最終の head の二点差分
+  const forkPoint = git(none.wt, 'merge-base', 'origin/main', 'HEAD');
+  assert.notEqual(forkPoint, git(none.wt, 'rev-parse', 'origin/main'));
+  assert.ok(none.at('visual-snapshots-merge-base') >= 0 && none.at('visual-snapshots-merge-base') < none.at('visual-snapshots-list'), none.labels.join(', '));
+  assert.ok(none.prompt('visual-snapshots-list').split('\n').at(-1).includes(` ${forkPoint} ${none.head()} -- `), none.prompt('visual-snapshots-list'));
+
+  // PR 側で基準画像を変えた run は、base が分岐後に進んでいてもその PNG だけが並ぶ
+  const own = await run({ caller: 'standalone', passTree: true, captured: true, baseAhead: true });
+  assert.deepEqual(own.result.visual_snapshots, { changed: [PNG], notes: [] });
+  const post = own.prompt('post-summary');
+  assert.ok(post.includes('### 🖼 画面の変化') && post.includes(`- \`${PNG}\``) && !post.includes(BASE_PNG), post);
+
+  // 起点が取れない run は一覧を取らず、その旨を出して続ける（fail-open）
+  const lost = await run({ captured: true, baseAhead: true, overrides: () => ({ 'visual-snapshots-merge-base': { ok: true, lines: ['not-a-sha'] } }) });
+  assert.equal(lost.result.status, 'lgtm');
+  assert.ok(!lost.labels.includes('visual-snapshots-list'), lost.labels.join(', '));
+  assert.deepEqual(lost.result.visual_snapshots, { changed: [], notes: ['変わった基準画像の一覧を取得できなかった（Files changed で確かめる）'] });
 }, TIMEOUT);
 
 test('[priterate-visual-snapshots] (C) conflict の自動解決の後: 次の review の前に撮り直して push し、review には merge commit に加えて撮り直しの commit も読ませる', async () => {

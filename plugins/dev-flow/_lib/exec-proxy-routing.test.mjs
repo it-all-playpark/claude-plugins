@@ -57,6 +57,7 @@ const EXPECTED_DEV_FLOW = {
   // 基準画像の撮影の前後の tree と、PR の差分で変わった PNG の一覧（issue #1410。読み取りのみ）
   'diff-hash-snapshot#*': RO,
   'diff-hash-snapshot-after#*': RO,
+  'visual-snapshots-merge-base': RO,
   'visual-snapshots-list': RO,
   // pre-push hook の失敗を差し戻した後に未コミットの変更があるか（issue #1435。worktree-diff-hash を HEAD と比べる）
   'diff-hash-push-hook': RO,

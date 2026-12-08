@@ -302,6 +302,7 @@ const EXPECTED_DEV_FLOW = {
   'visual-snapshots-start#1': { config: DF_VISUAL_SNAPSHOTS, policy: 'continue', reason: 'failOpenAgent経由。撮影の起動結果が無ければその撮影のPNGを入れず評価とPRを続ける' },
   'visual-snapshots-wait#1.1': { config: DF_VISUAL_SNAPSHOTS, policy: 'continue', reason: 'failOpenAgent経由。撮影の結果が無ければその撮影のPNGを入れず評価とPRを続ける' },
   'visual-snapshots-stop#1': { config: DF_VISUAL_SNAPSHOTS, policy: 'continue', reason: 'failOpenAgent経由。停止確認の失敗はlogのみでDBの削除とworktreeの後始末はlocal-verifyのtrapに委ねる' },
+  'visual-snapshots-merge-base': { config: DF_VISUAL_SNAPSHOTS, policy: 'continue', reason: 'failOpenAgent経由。PRの差分の起点（merge-base）が取れなければ一覧を取らず「画面の変化」にその旨を出すだけ' },
   'visual-snapshots-list': { config: DF_VISUAL_SNAPSHOTS, policy: 'continue', reason: 'failOpenAgent経由。変わったPNGの一覧が取れなければ「画面の変化」にその旨を出すだけ' },
   'diff-hash-snapshot-after#1': { config: DF_VISUAL_SNAPSHOTS_LOST, policy: 'continue', reason: 'failOpenAgent経由。撮影後のtreeが取れなければ次の評価の前に撮り直すだけ' },
   'diff-hash-local-verify#2': { config: DF_LOCAL_VERIFY_REIMPL, policy: 'continue', reason: 'failOpenAgent経由。実行treeのhashが取れなければnullとしFinal reconcileで最終treeでの再実行に倒す' },

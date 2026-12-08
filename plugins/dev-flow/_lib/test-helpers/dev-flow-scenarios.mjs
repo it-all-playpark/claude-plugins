@@ -237,7 +237,8 @@ export const DEV_FLOW_SCENARIOS = {
     },
   },
   // repo の visual_snapshots 宣言 → Evaluate の各評価の前に tree を取り（diff-hash-snapshot#1）、local-verify start / wait / stop で
-  // 基準画像を撮り直す。評価の後に PR の差分で変わった PNG の一覧を取る（visual-snapshots-list。issue #1410）
+  // 基準画像を撮り直す。評価の後に PR の差分（origin/<base> と HEAD の merge-base から。visual-snapshots-merge-base）で変わった PNG の
+  // 一覧を取る（visual-snapshots-list。issue #1410）
   'visual-snapshots': {
     overrides: {
       'visual-snapshots-start#1': { ok: true, status: 'running', log_path: '/tmp/wt/.devflow-tmp/visual-snapshots/logs/command.log' },
@@ -246,13 +247,14 @@ export const DEV_FLOW_SCENARIOS = {
         snapshot: { tree_before: 'AAA', tree: 'AAA', discarded: false, restored: null, outside: [], outside_count: 0 },
       },
       'visual-snapshots-stop#1': { ok: true, stopped: false, was_running: false, db_deleted: true },
+      'visual-snapshots-merge-base': { ok: true, lines: ['b'.repeat(40)] },
       'visual-snapshots-list': { ok: true, lines: ['tests/visual/home.png'] },
     },
     extra: { args: devFlowArgs(1, { visual_snapshots: VISUAL_SNAPSHOTS }) },
   },
   // 撮影の応答に終了後の tree が無い（proxy の応答が無い）→ tree を取り直す（diff-hash-snapshot-after#1）
   'visual-snapshots-lost': {
-    overrides: { 'visual-snapshots-list': { ok: true, lines: [] } },
+    overrides: { 'visual-snapshots-merge-base': { ok: true, lines: ['b'.repeat(40)] }, 'visual-snapshots-list': { ok: true, lines: [] } },
     extra: { args: devFlowArgs(1, { visual_snapshots: VISUAL_SNAPSHOTS }) },
   },
   // cross-repo ラベル + 外部 repo の dirty 成果物 → graceful 終了（issue-labels / cross-repo-artifacts）

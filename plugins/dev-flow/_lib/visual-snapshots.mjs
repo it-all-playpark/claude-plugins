@@ -108,14 +108,30 @@ function visualSnapshotsShellArg(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`
 }
 
-// PR の差分（origin/<base> と tree の間）で、宣言の paths の下で変わった PNG の一覧を取る read-only exec-proxy の prompt。
+// PR の差分の起点（origin/<base> と head の merge-base）を取る read-only exec-proxy の prompt（応答は VISUAL_SNAPSHOTS_LINES で、
+// 1 行目が sha）。起点を origin/<base> の先頭にすると、PR を切った後に base 側で撮り直された PNG まで PR の変更として並ぶ。
+// head は tree の元になった commit（tree が worktree の tree OID なら HEAD）。
+export function visualSnapshotsMergeBasePrompt({ wt, base, head }) {
+  return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま入れて {"ok": true, "lines": [...]} で返せ`
+    + `（exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
+    + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
+    + `git -C ${wt} merge-base ${visualSnapshotsShellArg(`origin/${base}`)} ${visualSnapshotsShellArg(head)}`
+}
+// visualSnapshotsMergeBasePrompt の応答から merge-base の sha を取る（1 行目が sha の形でなければ null。コマンドに入れる値なので形を確かめる）。
+export function visualSnapshotsMergeBaseOf(res) {
+  const line = res != null && res.ok === true && Array.isArray(res.lines) && typeof res.lines[0] === 'string' ? res.lines[0].trim() : ''
+  return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(line) ? line : null
+}
+
+// PR の差分（mergeBase と tree の間）で、宣言の paths の下で変わった PNG の一覧を取る read-only exec-proxy の prompt。
+// mergeBase は visualSnapshotsMergeBaseOf の sha（tree は commit とは限らないので `A...B` の三点記法は使えない）。
 // 一致の判定は git の pathspec（`:(glob)<path>/**/*.png`。local-verify の後始末と同じ規則）に任せる。
-export function visualSnapshotsListPrompt({ wt, base, tree, paths }) {
+export function visualSnapshotsListPrompt({ wt, mergeBase, tree, paths }) {
   const specs = paths.map((p) => visualSnapshotsShellArg(`:(top,glob)${String(p).replace(/\/+$/, '')}/**/*.png`)).join(' ')
   return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
     + `（stdout が空なら {"ok": true, "lines": []}。exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
     + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
-    + `git -C ${wt} -c core.quotePath=false diff --name-only --no-renames ${visualSnapshotsShellArg(`origin/${base}`)} ${tree} -- ${specs}`
+    + `git -C ${wt} -c core.quotePath=false diff --name-only --no-renames ${mergeBase} ${tree} -- ${specs}`
 }
 
 // 最後に撮影できた tree と最終の tree が違う run の「画面の変化」に出す 1 行（pr-iterate の終わり。表示だけで gate に使わない）。
@@ -228,15 +244,15 @@ async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn
   return { attempted: true, captured: outcome.captured, before, after }
 }
 
-// 「画面の変化」の材料を取る: origin/<base> と tree（tree OID か commit sha）の間で、宣言の paths の下で変わった PNG の一覧と、
-// 最後の撮影の理由 note・stale。base か tree が分からない・取得に失敗した run は一覧なしの理由を足す（fail-open）。
-export async function reportVisualSnapshots({ decl, wt, base, tree, note, stale = false, spawn, log }) {
+// 「画面の変化」の材料を取る: origin/<base> と head の merge-base から tree（tree OID か commit sha）までの間で、宣言の paths の下で
+// 変わった PNG の一覧と、最後の撮影の理由 note・stale。head は tree の元になった commit（省略は worktree の HEAD）。
+// base か tree が分からない・merge-base か一覧の取得に失敗した run は一覧なしの理由を足す（fail-open）。
+export async function reportVisualSnapshots({ decl, wt, base, tree, head = 'HEAD', note, stale = false, spawn, log }) {
   let list = null
   try {
-    list = !base || tree == null ? null : await spawn(
-      visualSnapshotsListPrompt({ wt, base, tree, paths: decl.paths }),
-      { agentType: 'dev-runner-haiku-ro', schema: VISUAL_SNAPSHOTS_LINES, label: 'visual-snapshots-list', retryOnContractViolation: true },
-    )
+    const ro = (label) => ({ agentType: 'dev-runner-haiku-ro', schema: VISUAL_SNAPSHOTS_LINES, label, retryOnContractViolation: true })
+    const mergeBase = !base || tree == null ? null : visualSnapshotsMergeBaseOf(await spawn(visualSnapshotsMergeBasePrompt({ wt, base, head }), ro('visual-snapshots-merge-base')))
+    list = mergeBase == null ? null : await spawn(visualSnapshotsListPrompt({ wt, mergeBase, tree, paths: decl.paths }), ro('visual-snapshots-list'))
   } catch (e) { log(`⚠️ visual-snapshots-list が例外 — 一覧なしで続ける（fail-open）: ${e && e.message ? e.message : e}`) }
   return visualSnapshotsReport(list, note, stale)
 }

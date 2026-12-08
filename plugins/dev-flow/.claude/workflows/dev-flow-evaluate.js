@@ -1308,12 +1308,23 @@ function visualSnapshotsShellArg(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`
 }
 
-function visualSnapshotsListPrompt({ wt, base, tree, paths }) {
+function visualSnapshotsMergeBasePrompt({ wt, base, head }) {
+  return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま入れて {"ok": true, "lines": [...]} で返せ`
+    + `（exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
+    + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
+    + `git -C ${wt} merge-base ${visualSnapshotsShellArg(`origin/${base}`)} ${visualSnapshotsShellArg(head)}`
+}
+function visualSnapshotsMergeBaseOf(res) {
+  const line = res != null && res.ok === true && Array.isArray(res.lines) && typeof res.lines[0] === 'string' ? res.lines[0].trim() : ''
+  return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(line) ? line : null
+}
+
+function visualSnapshotsListPrompt({ wt, mergeBase, tree, paths }) {
   const specs = paths.map((p) => visualSnapshotsShellArg(`:(top,glob)${String(p).replace(/\/+$/, '')}/**/*.png`)).join(' ')
   return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
     + `（stdout が空なら {"ok": true, "lines": []}。exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
     + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
-    + `git -C ${wt} -c core.quotePath=false diff --name-only --no-renames ${visualSnapshotsShellArg(`origin/${base}`)} ${tree} -- ${specs}`
+    + `git -C ${wt} -c core.quotePath=false diff --name-only --no-renames ${mergeBase} ${tree} -- ${specs}`
 }
 
 const VISUAL_SNAPSHOTS_STALE_NOTE = '最終の画面は撮り直せていない（PNG は前の tree のもの）'
@@ -1395,13 +1406,12 @@ async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn
   return { attempted: true, captured: outcome.captured, before, after }
 }
 
-async function reportVisualSnapshots({ decl, wt, base, tree, note, stale = false, spawn, log }) {
+async function reportVisualSnapshots({ decl, wt, base, tree, head = 'HEAD', note, stale = false, spawn, log }) {
   let list = null
   try {
-    list = !base || tree == null ? null : await spawn(
-      visualSnapshotsListPrompt({ wt, base, tree, paths: decl.paths }),
-      { agentType: 'dev-runner-haiku-ro', schema: VISUAL_SNAPSHOTS_LINES, label: 'visual-snapshots-list', retryOnContractViolation: true },
-    )
+    const ro = (label) => ({ agentType: 'dev-runner-haiku-ro', schema: VISUAL_SNAPSHOTS_LINES, label, retryOnContractViolation: true })
+    const mergeBase = !base || tree == null ? null : visualSnapshotsMergeBaseOf(await spawn(visualSnapshotsMergeBasePrompt({ wt, base, head }), ro('visual-snapshots-merge-base')))
+    list = mergeBase == null ? null : await spawn(visualSnapshotsListPrompt({ wt, mergeBase, tree, paths: decl.paths }), ro('visual-snapshots-list'))
   } catch (e) { log(`⚠️ visual-snapshots-list が例外 — 一覧なしで続ける（fail-open）: ${e && e.message ? e.message : e}`) }
   return visualSnapshotsReport(list, note, stale)
 }
@@ -2889,7 +2899,7 @@ async function captureVisualSnapshotsBeforeEval(dhPrompt, i) {
   })
 }
 
-// PR 本文の「画面の変化」の材料を決める: 評価が終わった tree と origin/<base> の間で、宣言の paths の下で変わった PNG の一覧と、
+// PR 本文の「画面の変化」の材料を決める: origin/<base> と HEAD の merge-base から評価が終わった tree までの間で、宣言の paths の下で変わった PNG の一覧と、
 // 最後の撮影の理由。一覧に載る PNG は plan の宣言外の変更だが、撮影が入れたものなので Final reconcile が pr-iterate の fix 由来の
 // 宣言外変更と取り違えないよう state.undeclared に足す。取得失敗は fail-open（理由を足すだけ）。
 async function reportVisualSnapshotsOfEval(state) {

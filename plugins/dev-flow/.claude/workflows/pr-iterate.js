@@ -2276,12 +2276,23 @@ function visualSnapshotsShellArg(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`
 }
 
-function visualSnapshotsListPrompt({ wt, base, tree, paths }) {
+function visualSnapshotsMergeBasePrompt({ wt, base, head }) {
+  return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま入れて {"ok": true, "lines": [...]} で返せ`
+    + `（exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
+    + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
+    + `git -C ${wt} merge-base ${visualSnapshotsShellArg(`origin/${base}`)} ${visualSnapshotsShellArg(head)}`
+}
+function visualSnapshotsMergeBaseOf(res) {
+  const line = res != null && res.ok === true && Array.isArray(res.lines) && typeof res.lines[0] === 'string' ? res.lines[0].trim() : ''
+  return /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(line) ? line : null
+}
+
+function visualSnapshotsListPrompt({ wt, mergeBase, tree, paths }) {
   const specs = paths.map((p) => visualSnapshotsShellArg(`:(top,glob)${String(p).replace(/\/+$/, '')}/**/*.png`)).join(' ')
   return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
     + `（stdout が空なら {"ok": true, "lines": []}。exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
     + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
-    + `git -C ${wt} -c core.quotePath=false diff --name-only --no-renames ${visualSnapshotsShellArg(`origin/${base}`)} ${tree} -- ${specs}`
+    + `git -C ${wt} -c core.quotePath=false diff --name-only --no-renames ${mergeBase} ${tree} -- ${specs}`
 }
 
 const VISUAL_SNAPSHOTS_STALE_NOTE = '最終の画面は撮り直せていない（PNG は前の tree のもの）'
@@ -2373,13 +2384,12 @@ async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn
   return { attempted: true, captured: outcome.captured, before, after }
 }
 
-async function reportVisualSnapshots({ decl, wt, base, tree, note, stale = false, spawn, log }) {
+async function reportVisualSnapshots({ decl, wt, base, tree, head = 'HEAD', note, stale = false, spawn, log }) {
   let list = null
   try {
-    list = !base || tree == null ? null : await spawn(
-      visualSnapshotsListPrompt({ wt, base, tree, paths: decl.paths }),
-      { agentType: 'dev-runner-haiku-ro', schema: VISUAL_SNAPSHOTS_LINES, label: 'visual-snapshots-list', retryOnContractViolation: true },
-    )
+    const ro = (label) => ({ agentType: 'dev-runner-haiku-ro', schema: VISUAL_SNAPSHOTS_LINES, label, retryOnContractViolation: true })
+    const mergeBase = !base || tree == null ? null : visualSnapshotsMergeBaseOf(await spawn(visualSnapshotsMergeBasePrompt({ wt, base, head }), ro('visual-snapshots-merge-base')))
+    list = mergeBase == null ? null : await spawn(visualSnapshotsListPrompt({ wt, mergeBase, tree, paths: decl.paths }), ro('visual-snapshots-list'))
   } catch (e) { log(`⚠️ visual-snapshots-list が例外 — 一覧なしで続ける（fail-open）: ${e && e.message ? e.message : e}`) }
   return visualSnapshotsReport(list, note, stale)
 }
@@ -3969,17 +3979,18 @@ if (NESTED?.caller !== 'dev-flow' && PRIOR_DEVFLOW?.tier === 'HOLD' && PRIOR_DEV
 }
 
 // 「画面の変化」の一覧（宣言のある run だけ。返り値 visual_snapshots と単体起動の終了レポートに載る）: 終わり方を問わず、最終の head の
-// PR の差分（origin/<base> と最終の head の間）で paths の下で変わった PNG から作る。最後に撮影できた tree が最終の tree と違えば
+// PR の差分（origin/<base> と最終の head の merge-base から最終の head まで）で paths の下で変わった PNG から作る。最後に撮影できた tree が最終の tree と違えば
 // （最後の修正の push の後に上限で終わった・撮り直しに失敗した等）「最終の画面は撮り直せていない」と 1 行出す。ここでは撮り直しも
 // push もしない（review を通していない head を作らない）。表示だけで、status・merge tier には使わない（fail-open）。
 let visualSnapshotsFinal = null
 if (VISUAL_SNAPSHOTS) {
   const finalTree = await visualTree('diff-hash-snapshot-final')
   const notes = [visualRun.note, finalTree == null ? '最終の worktree の tree を取得できず、PNG が最終の画面のものか確かめられていない' : null].filter((n) => n != null)
+  // 最終の head。head を確かめられていない run は worktree の HEAD
+  const finalHead = isFullCommitSha(shaNow) && !endHeadUnsettled ? shaNow.trim() : 'HEAD'
   visualSnapshotsFinal = await reportVisualSnapshots({
     decl: VISUAL_SNAPSHOTS, wt: isoWt, base: prMeta?.base_ref || '',
-    // 最終の head。head を確かめられていない run は worktree の HEAD
-    tree: isFullCommitSha(shaNow) && !endHeadUnsettled ? shaNow.trim() : 'HEAD',
+    tree: finalHead, head: finalHead,
     note: notes.length ? notes.join(' / ') : null,
     stale: finalTree != null && finalTree !== visualCapturedTree,
     spawn: visualSpawn, log,
