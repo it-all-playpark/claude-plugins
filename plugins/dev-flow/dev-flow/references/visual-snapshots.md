@@ -41,8 +41,9 @@ phase 全体の地図は `pipeline.md`、不変条件は `.claude/rules/dev-flow
 - **撮影が残してよい変化は `paths` の下の PNG だけ**: `local-verify` が command の前後で worktree 全体の tree を比べ、それ以外の変化
   （追跡ファイルの変更・削除、新しいファイル、`paths` の下の PNG でないファイル）があれば、その撮影の結果を PNG ごとすべて捨てて
   worktree を command の前に戻す（実 index は書かない）。command は PR のコードなので、PNG 以外に書いたものを評価される tree と PR に入れない
-- **PR 本文**: 評価の後に、PR の差分（`origin/<base>` と評価した tree の間）で `paths` の下で変わった PNG の一覧を取り
-  （`reportVisualSnapshots`）、「画面の変化」にパスを並べる（`visualSnapshotsSection`）。変わった PNG も理由も無ければ節を出さない
+- **PR 本文**: 評価の後に、PR の差分（`origin/<base>` と HEAD の merge-base から評価した tree まで）で `paths` の下で変わった PNG の一覧を取り
+  （`reportVisualSnapshots`）、「画面の変化」にパスを並べる（`visualSnapshotsSection`）。変わった PNG も理由も無ければ節を出さない。
+  起点は merge-base — `origin/<base>` の先頭と比べると、PR を切った後に base 側で撮り直された PNG まで PR の変更として並ぶ
 - **pr-iterate**: 各 round の review の前に worktree の tree を取り、最後に撮影した tree と違えば（pr-fixer の修正・conflict の自動解消など
   理由を問わない。単体起動の最初は撮影した tree が無いので必ず）、Evaluate と同じ `captureVisualSnapshots` で今の tree を撮影する。
   変わった PNG があれば「画面の変化（撮り直し）」の commit として PR ブランチに push し（stage と commit は `paths` の下の PNG だけ）、
@@ -50,7 +51,7 @@ phase 全体の地図は `pipeline.md`、不変条件は `.claude/rules/dev-flow
   自動解消の直後の review には撮り直しの commit も読ませる）。review の後には撮り直さない — review を通した head と merge する head を
   食い違わせない。撮り直しの commit は `fixes_applied` に数える（Final reconcile が最終 tree の test を取り直し、PR 本文を作り直す）
 - **最終の一覧**: pr-iterate は終わるとき（LGTM・上限到達など終わり方を問わない）に、最終の head の PR の差分（`origin/<base>` と最終の head の
-  間）で `paths` の下で変わった PNG の一覧を作り、返り値 `visual_snapshots` に載せる。最後に撮影できた tree が最終の tree と違えば
+  merge-base から最終の head まで）で `paths` の下で変わった PNG の一覧を作り、返り値 `visual_snapshots` に載せる。最後に撮影できた tree が最終の tree と違えば
   「最終の画面は撮り直せていない（PNG は前の tree のもの）」を 1 行足す（この時点では撮り直しも push もしない）。nested の run は
   finalize が PR 本文を作り直すときにこの一覧を載せ、PR 作成時の一覧を再掲しない（`visualSnapshotsAfterIterate`）。head が変わらなくても
   一覧か理由が PR 作成時と違う run（撮り直しの失敗等）は、本文の「画面の変化」だけを差し替える（`visual-snapshots-body-sync`。
@@ -82,5 +83,5 @@ phase 全体の地図は `pipeline.md`、不変条件は `.claude/rules/dev-flow
 - shape: `withoutVisualSnapshotPngs`（`_lib/diff-triage.mjs`）
 - PR 本文: `buildPrBody`・`visualSnapshotsAfterIterate`（`_lib/pr-artifacts.mjs`）。終了レポート: `buildTerminalSummaryBody`（`_lib/pr-comment-format.mjs`）
 - label: `diff-hash-snapshot#<i>`・`visual-snapshots-start#<n>`・`visual-snapshots-wait#<n>.<k>`・`visual-snapshots-stop#<n>`・
-  `diff-hash-snapshot-after#<i>`・`visual-snapshots-list`。pr-iterate だけ: `visual-snapshots-changed#<i>`・`visual-snapshots-commit#<i>`・`visual-snapshots-revert#<i>`・
+  `diff-hash-snapshot-after#<i>`・`visual-snapshots-merge-base`・`visual-snapshots-list`。pr-iterate だけ: `visual-snapshots-changed#<i>`・`visual-snapshots-commit#<i>`・`visual-snapshots-revert#<i>`・
   `diff-hash-snapshot-reverted#<i>`・`diff-hash-snapshot-final`。finalize だけ: `visual-snapshots-body-sync`

@@ -497,7 +497,7 @@ function diagramSection(plan, diagramCheck) {
 
 // `## 画面の変化` の節本文（issue #1410）。visualSnapshots は dev-flow-evaluate が返す { changed, notes }（宣言
 // "dev-flow".visual_snapshots の無い run は null）:
-//   changed: PR の差分（origin/<base> と head の間）で、宣言の paths の下で変わった PNG のパス
+//   changed: PR の差分（origin/<base> と head の merge-base から head まで）で、宣言の paths の下で変わった PNG のパス
 //   notes: 撮影できなかった・撮影の結果を捨てた理由（1 件 1 行）
 // どちらも空なら null = 節ごと出さない。パスは先頭 PR_BODY_VISUAL_PATHS_MAX 件を並べ、超過分は `（他 N 件）` 1 行に畳む
 // （画面の多い repo で本文を PNG の一覧で埋めない。全件は Files changed にある）。パスと理由は撮影コマンド（PR のコード）が
