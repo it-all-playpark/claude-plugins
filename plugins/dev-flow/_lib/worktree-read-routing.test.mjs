@@ -141,6 +141,7 @@ const ALLOWLIST = {
   '.claude/workflows/pr-iterate.js': { forms: ['diff-worktree', 'ls-files'], reason: inline(`${DELTA} / ${VISUAL}`, '_lib/review-delta.mjs・_lib/visual-snapshots.mjs') },
   'agents/pr-reviewer.md': { forms: ['diff-worktree'], reason: MENTION },
   'pr-iterate/SKILL.md': { forms: ['diff-worktree'], reason: MENTION },
+  'bin-sandbox.tsv': { forms: ['add-all'], reason: '各 bin の sandbox の分類の理由として devflow-stage の動き（git add -A）を書いているだけで、実行しない' },
 };
 
 function listFiles(dir, out = new Map()) {

@@ -1,0 +1,17 @@
+# bin/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
+# sandbox.excludedCommands を決めるときの正典で、bin/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
+#   inside  : sandbox の中で動かす。excludedCommands に入れない（repo の任意コードを実行するものは外に出すと脱出口になる）
+#   outside : sandbox の中では動かない。bare 名 `<name>` と `<name> *` を excludedCommands に入れる
+# 列はタブ区切り: <name> TAB <inside|outside> TAB <理由>
+ga-analyzer-fetch	inside	GA4 API（*.googleapis.com）は sandbox 内から届く
+generate-thumbnail	inside	codex を shell なし read-only で sandbox 用の CODEX_HOME から起動し、画像の書き込みは script だけが行う（claude-plugins #1115）
+gmail-cleanup	inside	gws の資格情報（~/.config/gws）は sandbox 内で読める
+gmail-receipts	inside	gws の資格情報（~/.config/gws）は sandbox 内で読める
+mem-triage	outside	プロセス一覧（ps / top / lsof）は sandbox 内では読めない。repo のコードを実行せず、プロセスを止めない
+reply-watch-spec	inside	jq で spec を検証するだけで、gh / git もネットワークも使わない
+repo-dashboard	inside	読み取りの gh（repo view / issue list / pr list / api）と jq だけで、gh は sandbox 内で認証され .git/config を書かない
+skill-creator-init	inside	gh も git 書き込みも呼ばない
+sns-announce-check-length	inside	gh も git 書き込みも呼ばない
+sns-announce-extract-metadata	inside	gh も git 書き込みも呼ばない
+sns-announce-get-posting-time	inside	gh も git 書き込みも呼ばない
+sns-announce-load-config	inside	gh も git 書き込みも呼ばない

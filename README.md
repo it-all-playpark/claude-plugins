@@ -347,6 +347,7 @@ config = merge_config({"property_id": None}, "ga-analyzer")  # defaults → glob
 | スキル | 説明 |
 |--------|------|
 | `git-issue` | 議論からGitHub Issue作成（技術調査・レビュー付き） |
+| `issue-triage` | open issue を今のコードと PR に突き合わせて解消済み・有効・誤検知などに分け、ラベルの追加と着手順を案にして、OK をもらった操作だけ GitHub に書く |
 
 ### SEO/マーケティング分析
 
@@ -373,6 +374,7 @@ config = merge_config({"property_id": None}, "ga-analyzer")  # defaults → glob
 |--------|------|
 | `gmail-cleanup` | 古いプロモーション等を毎日ゴミ箱へ移す GAS を、repo の設定 JSON から各アカウントへデプロイ |
 | `gmail-receipts` | 領収書ラベルのメールを毎日 Drive の YYYY/MM へ保存してアーカイブする GAS を、repo の設定 JSON から各アカウントへデプロイ |
+| `reply-watch` | Gmail のスレッド・送信元と Sheets のセルを定期的に読み、返信や回答が来たときだけ知らせて、最初の返信・全セルの回答・期限で自分で止まる（読むだけ） |
 
 ### ビジネス・戦略
 
@@ -427,7 +429,7 @@ skills/
 │   │   ├── _shared/scripts/              # dev-flow 共通スクリプト
 │   │   ├── bin/                          # dev-flow bare 名 wrapper
 │   │   └── dev-flow/, dev-flow-health/,
-│   │       git-issue/, pr-iterate/（各 SKILL.md）
+│   │       git-issue/, issue-triage/, pr-iterate/（各 SKILL.md）
 │   ├── playpark-skills/                  # 個人用スキル plugin（dependencies: playpark-core）
 │   │   ├── bin/                          # playpark-skills bare 名 wrapper（<skill>-<action> 命名）
 │   │   ├── _lib/config.py                # Python共通設定ローダー

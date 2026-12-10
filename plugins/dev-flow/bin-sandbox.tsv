@@ -1,0 +1,39 @@
+# bin/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
+# sandbox.excludedCommands を決めるときの正典で、bin/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
+#   inside  : sandbox の中で動かす。excludedCommands に入れない（repo の任意コードを実行するものは外に出すと脱出口になる）
+#   outside : sandbox の中では動かない。bare 名 `<name>` と `<name> *` を excludedCommands に入れる
+# 列はタブ区切り: <name> TAB <inside|outside> TAB <理由>
+ac-lint	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+analyze-issue	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+check-ci	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+ci-wait	inside	gh も git 書き込みも呼ばない
+conflict-autoresolve	inside	worktree 内のローカル merge だけで push / fetch / gh を呼ばない
+cross-repo-artifacts	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+detect-and-install	inside	repo の依存を install する（postinstall は repo の任意コード）。sandbox 外に出すと脱出口になる（skills #868）
+detect-stack	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+dev-flow-prerun	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+dev-flow-ready-set	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+devflow-stage	inside	worktree で git add -A と reset を行い index だけを書く。gh も .git/config の書き込みも無い（claude-plugins #1459）
+diff-risk-classify	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+diff-triage	inside	worktree の git status / git diff --numstat を読むだけで、push / fetch / gh を呼ばず .git/config を書かない
+ensure-worktree-deps	inside	detect-and-install を呼ぶ。sandbox 外に出すと脱出口になる（skills #868）
+issue-triage	inside	読み取りの gh api と jq だけで、repo のコードを実行せず .git/config を書かない
+local-verify	inside	repo が宣言した検証コマンドを worktree で bash -c 実行する。sandbox 外に出すと脱出口になる（skills #863）
+merge-tier-facts	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+porcelain-verdict	inside	node で porcelain 行を判定するだけで、git / gh を呼ばない（claude-plugins #1284）
+pr-closes-check	inside	読み取りの gh pr view だけで、gh は sandbox 内で認証され .git/config を書かない（claude-plugins #1311）
+pr-iterate-prerun	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+pr-push	inside	push と pre-push hook（repo の任意コード）を sandbox 内で走らせる（skills #871）
+pre-commit-hook	inside	repo の pre-commit hook（repo の任意コード）を git hook run で実行する。sandbox 外に出すと脱出口になる（claude-plugins #1188）
+pre-push-hook	inside	repo の pre-push hook（repo の任意コード）を git hook run で実行する。sandbox 外に出すと脱出口になる（claude-plugins #1435）
+redgreen-verify	inside	repo のテストを実行する。sandbox 外に出すと脱出口になる（skills #868）
+run-tests	inside	repo の tests/run-*.sh や pnpm test を実行する。sandbox 外に出すと脱出口になる
+security-review-codex-prep	inside	保存先（TMPDIR の配下）に prompt.md・schema.json・cwd/ を node で書くだけで、git / gh・ssh・Keychain を使わない
+security-review-codex-result	inside	保存先の result.json を node で読んで判定するだけで、git / gh・ssh・Keychain を使わない
+security-review-isolated	inside	claude -p を起動するので sandbox 外に出さない。人間がターミナルで実行する CLI（claude-plugins #1083）
+security-review-scope	inside	worktree の git diff を node で判定するだけで、.git/config を書かず ssh / Keychain / ソケットも使わない
+test-commands-prepare	inside	git show / ls-tree で origin/<base> を読み TMPDIR の配下にだけ書く。.git/config を書かない（claude-plugins #1278）
+verify-snapshot	inside	clone に detect-and-install（postinstall は repo の任意コード）を走らせる。sandbox 外に出すと脱出口になる（claude-plugins #1457）
+workspace-prebuild	inside	repo の pnpm build を実行する。sandbox 外に出すと脱出口になる
+worktree-diff-hash	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
+worktree-teardown	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）

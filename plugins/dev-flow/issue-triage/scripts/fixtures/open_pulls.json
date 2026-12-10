@@ -1,0 +1,4 @@
+[
+  {"number": 13, "title": "feat: CSV 出力", "html_url": "https://github.com/acme/widgets/pull/13", "draft": true, "user": {"login": "bob"}, "body": "Closes #11"},
+  {"number": 14, "title": "chore: 依存更新", "html_url": "https://github.com/acme/widgets/pull/14", "draft": false, "user": {"login": "dependabot[bot]"}, "body": "see #110 and #1"}
+]

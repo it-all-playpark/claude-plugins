@@ -1,0 +1,6 @@
+# bin/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
+# sandbox.excludedCommands を決めるときの正典で、bin/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
+#   inside  : sandbox の中で動かす。excludedCommands に入れない（repo の任意コードを実行するものは外に出すと脱出口になる）
+#   outside : sandbox の中では動かない。bare 名 `<name>` と `<name> *` を excludedCommands に入れる
+# 列はタブ区切り: <name> TAB <inside|outside> TAB <理由>
+meeting	inside	launchctl / osascript / claude -p を呼ぶので sandbox 外に出さない。setup / install は人間がターミナルで実行する（サブコマンドだけを外に出す登録は plugins/meeting/README.md を見る）

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # Invariant (#571): bin/ exec ラッパーは playpark-core (journal 1本) と
-# dev-flow (33本) に分割される。plugin install 環境では skills が
+# dev-flow に分割される。plugin install 環境では skills が
 # plugin root 配下に入るため、絶対パス runtime 依存を断つ。
 #
 # 分割後もラッパーは plugin 境界を跨がない: exec 行（dev-flow は 4 行目、他は 3 行目）の target は
@@ -46,6 +46,7 @@ devflow-stage
 diff-risk-classify
 diff-triage
 ensure-worktree-deps
+issue-triage
 local-verify
 merge-tier-facts
 porcelain-verdict
@@ -75,6 +76,7 @@ generate-thumbnail
 gmail-cleanup
 gmail-receipts
 mem-triage
+reply-watch-spec
 repo-dashboard
 skill-creator-init
 sns-announce-check-length
@@ -120,6 +122,7 @@ target_for() {
         dev-flow-ready-set) echo "dev-flow/scripts/ready-set.sh" ;;
         pr-push) echo "dev-flow/scripts/pr-push.sh" ;;
         ac-lint) echo "_lib/scripts/ac-lint.sh" ;;
+        issue-triage) echo "issue-triage/scripts/issue-triage.sh" ;;
         *) echo "" ;;
     esac
 }
@@ -132,6 +135,7 @@ skills_target_for() {
         gmail-cleanup) echo "bash gmail-cleanup/scripts/gmail-cleanup.sh" ;;
         gmail-receipts) echo "bash gmail-receipts/scripts/gmail-receipts.sh" ;;
         mem-triage) echo "bash mem-triage/scripts/mem-triage.sh" ;;
+        reply-watch-spec) echo "bash reply-watch/scripts/reply-watch-spec.sh" ;;
         repo-dashboard) echo "bash repo-dashboard/scripts/repo-dashboard.sh" ;;
         skill-creator-init) echo "python3 skill-creator/scripts/init_skill.py" ;;
         sns-announce-check-length) echo "bash sns-announce/scripts/check-length.sh" ;;
@@ -143,7 +147,7 @@ skills_target_for() {
 }
 
 # 逆参照の検査: <plugins_root>/<plugin>/bin の各 entry について、bare 名が plugins_root 配下の
-# 非テストファイル（*.bats・*.test.mjs・*.test.sh・test-helpers/ と tests/ 配下を除く）のうち、
+# 非テストファイル（*.bats・*.test.mjs・*.test.sh・bin-sandbox.tsv（全 bin を列挙する分類表）・test-helpers/ と tests/ 配下を除く）のうち、
 # その plugin の bin/ と wrapper の実行対象ファイル以外のどれかに語として現れるかを調べ、
 # 現れない wrapper を `<plugin>/bin/<name>` の形で 1 行ずつ出す（1 本でもあれば exit 1）。
 # 最後の呼び出し元を消した変更を落とすためのもので、README・docs・tests/ は plugins_root の外なので数えない。
@@ -154,7 +158,7 @@ unreferenced_wrappers() {
     list="$(mktemp "${TMPDIR:-/tmp}/binwrap-files-XXXXXX")"
     # root からの相対パスで絞る（root より上のディレクトリ名が tests でも巻き込まない）
     (cd "$root" && find . -type f \
-        ! -name '*.bats' ! -name '*.test.mjs' ! -name '*.test.sh' \
+        ! -name '*.bats' ! -name '*.test.mjs' ! -name '*.test.sh' ! -name 'bin-sandbox.tsv' \
         ! -path '*/test-helpers/*' ! -path '*/tests/*' ! -path '*/node_modules/*') > "$list"
     for plugin in "$@"; do
         for file in "$root/$plugin/bin"/*; do
@@ -217,7 +221,7 @@ unreferenced_wrappers() {
     [ "$actual" = "$expected" ]
 }
 
-@test "plugins/dev-flow/bin の entry は対象33本と完全一致する" {
+@test "plugins/dev-flow/bin の entry は devflow_expected_names の一覧と完全一致する" {
     expected="$(devflow_expected_names)"
     actual="$(/bin/ls -1 "$REPO_ROOT/plugins/dev-flow/bin" | sort)"
     [ "$actual" = "$expected" ]
