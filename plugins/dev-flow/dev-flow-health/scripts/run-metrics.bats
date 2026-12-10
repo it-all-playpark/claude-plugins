@@ -276,6 +276,22 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     [ "$(run_field wf_A '.transcripts')" = '{"expected":3,"found":3}' ]
 }
 
+@test "token は agentType ごとにも分け、summary は agentType ごとの定価換算の合計を出す" {
+    write_record wf_A 2026-10-04T10:20:00Z
+    write_default_agents wf_A
+    run metrics
+    [ "$status" -eq 0 ]
+    [ "$(run_field wf_A '.tokens.by_agent_type | keys')" = '["dev-implementer","dev-runner-haiku-wo","security-codex-relay"]' ]
+    [ "$(run_field wf_A '.tokens.by_agent_type["dev-implementer"]')" \
+        = '{"claude-big":{"input":2000,"cache_write_5m":0,"cache_write_1h":0,"cache_read":200000,"output":10000,"requests":2}}' ]
+    [ "$(run_field wf_A '.tokens.by_agent_type["dev-runner-haiku-wo"]["claude-small-20260101"]')" \
+        = '{"input":110,"cache_write_5m":600,"cache_write_1h":400,"cache_read":5000,"output":70,"requests":2}' ]
+    # dev-implementer 1.22 / haiku-wo (110 + 1200 + 1600 + 500 + 700) / 1e6 = 0.00411 / codex-relay (20 + 200) / 1e6 = 0.00022
+    [ "$(printf '%s' "$output" | jq -c '.summary["dev-flow"] | [.list_price_usd_total, .list_price_usd_by_agent_type]')" \
+        = '[1.2243,{"dev-implementer":1.22,"dev-runner-haiku-wo":0.0041,"security-codex-relay":0.0002}]' ]
+    [ "$(printf '%s' "$output" | jq -c '.summary["pr-iterate"] | [.list_price_usd_total, .list_price_usd_by_agent_type]')" = '[0,{}]' ]
+}
+
 @test "中継の所要から Bash の実行時間を引いた残りを relay_overhead にする" {
     write_record wf_A 2026-10-04T10:20:00Z
     write_default_agents wf_A
@@ -316,7 +332,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     write_record wf_A 2026-10-04T10:20:00Z
     run metrics
     [ "$status" -eq 0 ]
-    [ "$(run_field wf_A '[.tokens.by_model, .list_price_usd, .unpriced_models, .transcripts]')" = '[{},null,[],{"expected":3,"found":0}]' ]
+    [ "$(run_field wf_A '[.tokens, .list_price_usd, .unpriced_models, .transcripts]')" = '[{"by_model":{},"by_agent_type":{}},null,[],{"expected":3,"found":0}]' ]
     [ "$(run_field wf_A '.spawns.total')" = '3' ]
     [ "$(printf '%s' "$output" | jq -c '.summary["dev-flow"] | [.relay_overhead_seconds.median, .list_price_usd.median, .duration_seconds.median]')" = '[null,null,1200]' ]
 }
@@ -356,6 +372,9 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     [ "$status" -eq 0 ]
     [ "$(run_field wf_A '[.list_price_usd, .unpriced_models]')" = '[null,["claude-mystery-9"]]' ]
     [ "$(run_field wf_A '.tokens.by_model | keys')" = '["claude-big","claude-mystery-9","claude-small-20260101"]' ]
+    # 単価表に無い model を使った agentType の合計は null（当たる model の分だけを足した額を出さない）
+    [ "$(printf '%s' "$output" | jq -c '.summary["dev-flow"] | [.list_price_usd_total, .list_price_usd_by_agent_type["dev-implementer"], .list_price_usd_by_agent_type["security-codex-relay"]]')" \
+        = '[0,null,0.0002]' ]
 }
 
 @test "既定の list-prices.json は読める形で、cache の書き込みは input の 1.25 倍と 2 倍" {

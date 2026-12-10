@@ -23,7 +23,8 @@
 #   spawns        : total・relay・non_relay・by_agent_type。relay は決定論 script を写す中継（dev-runner 系と *-relay）
 #   agent_seconds : total・relay・relay_bash・relay_overhead（読めた transcript の分だけ）。relay_overhead は中継の所要から
 #                   Bash の実行時間（hook を含む）を引いた残りで、中継が直列に走った場合の「橋を渡るだけの時間」の上限
-#   tokens        : by_model.<model ID>.{input, cache_write_5m, cache_write_1h, cache_read, output, requests}
+#   tokens        : by_model.<model ID>.{input, cache_write_5m, cache_write_1h, cache_read, output, requests} と、
+#                   同じ形を agentType ごとに分けた by_agent_type.<agentType>.<model ID>（費用がどの役に寄っているかを見る）
 #   list_price_usd: --prices の単価で換算した額。単価表に無い model が token を使っていれば null にし、unpriced_models に挙げる
 #                   （一部だけ足した額を合計として出さない）。transcript が 1 本も読めない run も null。
 #                   定額プランの請求額ではなく、費用がどこに寄っているかの目安
@@ -53,7 +54,8 @@
 #
 # 出力: stdout に JSON 1 つ {generated_at, window, source, prices_as_of, runs, summary, scan}。
 #   summary.<workflow> は runs（件数）・duration_seconds / spawns / relay_spawns / relay_overhead_seconds / list_price_usd の
-#   中央値と p90・merge_tier / result_status / hold_codes の件数・by_repo。--pr-outcomes のときは summary.hold_followup
+#   中央値と p90・list_price_usd_total（窓の合計）・list_price_usd_by_agent_type（agentType ごとの合計。単価表に無い model を
+#   使った agentType は null）・merge_tier / result_status / hold_codes の件数・by_repo。--pr-outcomes のときは summary.hold_followup
 #   （holds・merged・merged_unchanged・closed・open・unknown。merged_unchanged は merge 済みで、run の後の commit が 0 件で、
 #   後の単体 pr-iterate も無い HOLD）。
 set -euo pipefail
@@ -237,6 +239,13 @@ def union_ms: sort_by(.s) | reduce .[] as $i ({total: 0, end: null};
 # 入力は tokens.by_model、$found は読めた transcript の数、$prices は単価表。走査でも --from-log でも同じ式を通す
 # shellcheck disable=SC2016
 PRICE_DEFS='
+# {<model ID>: {input, ...}} の配列を model ごとに足し合わせる
+def merge_models: [.[] | to_entries[]] | group_by(.key)
+  | map({key: .[0].key,
+         value: (map(.value) | {input: (map(.input) | add), cache_write_5m: (map(.cache_write_5m) | add),
+                                cache_write_1h: (map(.cache_write_1h) | add), cache_read: (map(.cache_read) | add),
+                                output: (map(.output) | add), requests: (map(.requests) | add)})})
+  | from_entries;
 # model ID に当たる単価（ID が prefix と一致するか、prefix の後ろが - で続くもの。複数当たれば長い prefix）
 def price($m): [ $prices.models[] | select(.prefix as $p | $m == $p or ($m | startswith($p + "-"))) ]
                | sort_by(.prefix | length) | last;
@@ -259,12 +268,10 @@ def relay: test("^(dev-runner(-.*)?|.*-relay)$");
 def round1: . * 10 | round | . / 10;
 ($metas | map({key: .id, value: .agent_type}) | from_entries) as $type_of
 | ($agents | map(. + {agent_type: ($type_of[.id] // "unknown")})) as $as
-| ([$as[] | .by_model | to_entries[]] | group_by(.key)
-   | map({key: .[0].key,
-          value: (map(.value) | {input: (map(.input) | add), cache_write_5m: (map(.cache_write_5m) | add),
-                                 cache_write_1h: (map(.cache_write_1h) | add), cache_read: (map(.cache_read) | add),
-                                 output: (map(.output) | add), requests: (map(.requests) | add)})})
-   | from_entries) as $by_model
+| ($as | map(.by_model) | merge_models) as $by_model
+| ($as | group_by(.agent_type)
+   | map({key: .[0].agent_type, value: (map(.by_model) | merge_models)})
+   | map(select(.value | length > 0)) | from_entries) as $by_type
 | ($rec | del(.agents_expected)) + {
     agent_seconds: {
       total: ([$as[].seconds] | add // 0 | round1),
@@ -272,7 +279,7 @@ def round1: . * 10 | round | . / 10;
       relay_bash: ([$as[] | select(.agent_type | relay) | .bash_seconds] | add // 0 | round1),
       relay_overhead: ([$as[] | select(.agent_type | relay) | (.seconds - .bash_seconds)] | add // 0 | round1)
     },
-    tokens: {by_model: $by_model}
+    tokens: {by_model: $by_model, by_agent_type: $by_type}
   }
   + ($by_model | priced($as | length))
   + {transcripts: {expected: $rec.agents_expected, found: ($as | length)}}
@@ -443,7 +450,7 @@ fi
 
 # --- 要約 -------------------------------------------------------------------------
 # shellcheck disable=SC2016
-SUMMARY_FILTER='
+SUMMARY_FILTER="$PRICE_DEFS"'
 def median: map(select(. != null)) | sort
   | if length == 0 then null
     elif length % 2 == 1 then .[(length - 1) / 2]
@@ -460,6 +467,10 @@ def per_workflow: {
     relay_spawns: (map(.spawns.relay) | dist),
     relay_overhead_seconds: (map(select(.transcripts.found > 0) | .agent_seconds.relay_overhead) | dist),
     list_price_usd: (map(.list_price_usd) | dist),
+    list_price_usd_total: (map(.list_price_usd | numbers) | add // 0 | . * 10000 | round | . / 10000),
+    list_price_usd_by_agent_type: ([.[] | (.tokens.by_agent_type? // {}) | to_entries[]] | group_by(.key)
+                                   | map({key: .[0].key, value: (map(.value) | merge_models | priced(1) | .list_price_usd)})
+                                   | from_entries),
     merge_tier: (map(.outcome.merge_tier) | counts),
     result_status: (map(.outcome.result_status) | counts),
     hold_codes: (map(.outcome.hold_codes[]?) | counts),
@@ -499,5 +510,5 @@ PRICES_AS_OF="$(printf '%s' "$PRICES_JSON" | jq -c '.as_of')"
 printf '%s' "$ROWS" | jq -s \
     --arg now "$NOW" --arg since "$SINCE" --arg source "$SOURCE" --argjson prices_as_of "$PRICES_AS_OF" \
     --argjson unreadable "$UNREADABLE" --argjson unfinished "$UNFINISHED" --arg error "$SCAN_ERROR" \
-    --argjson appended "$APPENDED" --argjson pr_outcomes "$PR_OUTCOMES" \
+    --argjson appended "$APPENDED" --argjson pr_outcomes "$PR_OUTCOMES" --argjson prices "$PRICES_JSON" \
     "sort_by(.ended_at, .run_id) | $SUMMARY_FILTER"
