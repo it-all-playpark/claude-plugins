@@ -345,6 +345,55 @@ write_previous_report() {
     [ ! -e "$OUT/classifications.jsonl" ]
 }
 
+# 窓の中（mtime = $2）に終わった dev-flow run の実行記録を $1 の projects dir に置く
+write_run_record() {
+    local dir="$1/acme-app/session-1/workflows" t="${2//[-:TZ]/}"
+    mkdir -p "$dir"
+    jq -n --arg ended "$2" '{runId: "wf_1", workflowName: "dev-flow-run", status: "completed", timestamp: $ended,
+        startTime: ((($ended | fromdateiso8601) - 600) * 1000), durationMs: 600000, agentCount: 1,
+        args: {issue: 123, setup: {repo: "acme/app"}}, result: {issue: "123", pr_number: 456, merge_tier: "REVIEW"},
+        workflowProgress: [{type: "workflow_agent", agentId: "a1", agentType: "dev-flow:dev-runner-haiku"}]}' > "$dir/wf_1.json"
+    TZ=UTC touch -t "${t:0:12}.${t:12:2}" "$dir/wf_1.json"
+}
+
+@test "同じ窓に終わった run の計測を run-metrics.jsonl に 1 run 1 行で追記し、窓が重なっても 2 行にしない" {
+    # --projects-dir を省いた既定（$HOME の下）から読む
+    write_run_record "$HOME/.claude/projects" 2026-10-05T12:00:00Z
+    run daily --now 2026-10-06T00:00:00Z
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq '.run_metrics_appended')" = "1" ]
+    [ "$(jq -c '[.run_id, .workflow, .repo, .duration_seconds, .spawns.relay, .outcome.merge_tier]' "$OUT/run-metrics.jsonl")" \
+        = '["wf_1","dev-flow","acme/app",600,1,"REVIEW"]' ]
+
+    # 直前のレポートより前に窓を戻して同じ run をもう一度読ませても、行は増えない
+    rm "$OUT/2026-10-06T000000Z.json"
+    run daily --now 2026-10-06T00:00:00Z
+    [ "$(printf '%s' "$output" | jq '.run_metrics_appended')" = "0" ]
+    [ "$(wc -l < "$OUT/run-metrics.jsonl" | tr -d ' ')" = "1" ]
+}
+
+@test "--projects-dir は run-metrics.sh にも渡り、窓の外の run は追記しない" {
+    write_run_record "$BATS_TEST_TMPDIR/projects" 2026-10-05T12:00:00Z
+    run daily --now 2026-10-06T00:00:00Z --projects-dir "$BATS_TEST_TMPDIR/projects"
+    [ "$(printf '%s' "$output" | jq '.run_metrics_appended')" = "1" ]
+
+    write_run_record "$BATS_TEST_TMPDIR/projects" 2026-10-05T12:00:00Z
+    rm "$OUT/run-metrics.jsonl"
+    run daily --now 2026-10-07T00:00:00Z --projects-dir "$BATS_TEST_TMPDIR/projects"
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq '.run_metrics_appended')" = "0" ]
+    [ ! -s "$OUT/run-metrics.jsonl" ]
+}
+
+@test "run の計測に失敗しても実行は止まらず、run_metrics_appended は null" {
+    # run-metrics.jsonl を書けない場所にする（同名のディレクトリ）
+    mkdir -p "$OUT/run-metrics.jsonl"
+    run daily --now 2026-10-05T00:00:00Z
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq '.run_metrics_appended')" = "null" ]
+    [ "$(printf '%s' "$output" | jq '.llm_invoked')" = "true" ]
+}
+
 @test "claude が exit 3 で終わっても llm_exit 3 を記録し、出力に振り分けブロックがあれば記録する" {
     stub_claude_classify target_repo 3
     run daily --now 2026-10-05T00:00:00Z

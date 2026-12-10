@@ -97,6 +97,7 @@ Diff triage・Evaluate は工程の workflow `dev-flow-evaluate-run`（`dev-flow
 日次 launchd         → [macOS のみ。dev-flow-health/scripts/install-schedule.sh --install --repo <skills checkout> を
                       手動で 1 回実行して登録した場合だけ動く]
                       → dev-flow-health/scripts/daily.sh: 失敗の型を決定論で集計（new / ongoing / resolved / regressed + 候補 commit）
+                      → dev-flow-health/scripts/run-metrics.sh: 同じ窓の run の spawn 数・所要時間・token・定価換算を追記（記録専用）
                       → new / regressed がある日だけ /dev-flow-health が原因を推定して self-improve issue を起票
 ```
 
