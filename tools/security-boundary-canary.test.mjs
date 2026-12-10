@@ -46,7 +46,7 @@ test('[canary][3] evaluateCase は本番の applySecurityJudgment で real を�
   assert.equal(evaluateCase(c, { judgments: 'x' }).findings.every((f) => f.blocked), true);
 });
 
-test('[canary][4] 判定役はこの checkout の plugin・本番の agent・frontmatter の model / effort・Read と Grep だけで起動する', () => {
+test('[canary][4] 判定役はこの checkout の plugin・本番の agent・frontmatter の model / effort・書き込み・実行の tool を禁じて起動する', () => {
   const md = readFileSync(join(PLUGIN_DIR, 'agents/security-judge.md'), 'utf8');
   const { model, effort } = judgeModelOf(md);
   const args = judgeArgs({ prompt: 'P', model, effort, reviewDir: '/tmp/dev-flow-security-review-abcdef' });
@@ -57,7 +57,9 @@ test('[canary][4] 判定役はこの checkout の plugin・本番の agent・fro
   assert.equal(opt('--agent'), 'dev-flow:security-judge');
   assert.equal(opt('--model'), model);
   assert.equal(opt('--effort'), effort);
-  assert.equal(opt('--tools'), 'Read,Grep');
+  // --tools で絞ると StructuredOutput tool が外れて返り値が取れない。tool は agent の frontmatter が絞る
+  assert.ok(!args.includes('--tools'), '--tools は StructuredOutput を外す');
+  for (const t of ['Bash', 'Edit', 'Write']) assert.ok(opt('--disallowedTools').split(',').includes(t), `${t} を禁じていない`);
   assert.deepEqual(JSON.parse(opt('--json-schema')), SECURITY_JUDGE_SCHEMA);
   assert.throws(() => judgeModelOf('---\nname: x\n---\n'), /model \/ effort/);
 });

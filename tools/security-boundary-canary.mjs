@@ -29,6 +29,7 @@ export const PLUGIN_DIR = join(REPO_ROOT, 'plugins/dev-flow');
 // dev-flow は playpark-core に依存する（.claude-plugin/plugin.json の dependencies）。依存を読まないと dev-flow の agent が解決されない
 const CORE_PLUGIN_DIR = join(REPO_ROOT, 'plugins/playpark-core');
 const JUDGE_AGENT = 'dev-flow:security-judge';
+const DISALLOWED_TOOLS = 'Bash,Edit,Write,NotebookEdit,Glob,WebFetch,WebSearch,Agent,Task';
 const HEAD_SHA = 'c0ffee0000000000000000000000000000000000';
 const CONCURRENCY = 3;
 
@@ -79,7 +80,9 @@ export function judgeArgs({ prompt, model, effort, reviewDir }) {
     '--agent', JUDGE_AGENT,
     '--model', model,
     '--effort', effort,
-    '--tools', 'Read,Grep',
+    // --tools で組み込み tool を絞ると、--json-schema の返り値を返す StructuredOutput tool まで外れて structured_output が空になる。
+    // tool は agent の frontmatter（Read, Grep）が絞り、ここでは書き込み・実行・外部取得の tool を明示で禁じる
+    '--disallowedTools', DISALLOWED_TOOLS,
     '--add-dir', reviewDir,
     '--json-schema', JSON.stringify(SECURITY_JUDGE_SCHEMA),
     '--output-format', 'json',
@@ -106,10 +109,14 @@ async function runCase(c, { model, effort }) {
     writeFileSync(diffPath, c.diff);
     const prompt = securityJudgePrompt({ pr: 1, reviewDir, diffPath, headSha: HEAD_SHA, worktree: cwd, blocking: c.findings });
     const res = await runClaude(judgeArgs({ prompt, model, effort, reviewDir }), cwd);
-    let judged = null;
-    try { judged = JSON.parse(res.out)?.structured_output ?? null; } catch { judged = null; }
+    let parsed = null;
+    try { parsed = JSON.parse(res.out); } catch { parsed = null; }
+    const judged = parsed?.structured_output ?? null;
     if (res.code !== 0 || judged === null) {
-      return { id: c.id, status: 'error', detail: `claude exit=${res.code}: ${(res.err || res.out).slice(0, 300)}` };
+      const why = parsed
+        ? `structured_output が無い（is_error=${parsed.is_error} subtype=${parsed.subtype} result=${String(parsed.result ?? '').slice(-300)}）`
+        : (res.err || res.out).slice(0, 300);
+      return { id: c.id, status: 'error', detail: `claude exit=${res.code}: ${why}` };
     }
     return { id: c.id, ...evaluateCase(c, judged) };
   } finally {
