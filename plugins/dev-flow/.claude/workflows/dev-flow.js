@@ -4016,6 +4016,13 @@ const prIterateArgs = () => ({
   visual_snapshots: VISUAL_SNAPSHOTS,
   visual_snapshots_tree: visualSnapshotsTree,
   ...(CI_AC_INDEXES.length ? { ci_verify: { label: CI_VERIFY.label, checks: CI_VERIFY.checks, wait_ceiling_seconds: CI_VERIFY.wait_ceiling_seconds, ...(LOCAL_VERIFY_DECIDED ? { wait: false } : {}) } } : {}),
+  // full review に受入条件ごとの判定と SEC / TESTSURF seed の解除も返させる入力（pr-iterate の reviewJudgementRequest が検証する）。
+  // 返り値 iterate.judgement は使わない（pr-iterate が log に出す）。ledger と Merge tier は Evaluate の結果を使う
+  judgement: {
+    ac_actors: req.ac_actors, ac_observational: req.ac_observational,
+    security_focus: state.dangerHits, testsurf_focus: state.testsurfPatterns.length ? state.testsurfHits : [],
+    test_discovery_note: TEST_DISCOVERY_NOTE,
+  },
   nested: {
     caller: 'dev-flow', cwd: WT, head_ref: state.setup.branch,
     // base_ref: pr-iterate が LGTM 前に base との conflict を自動解消するときの merge 元

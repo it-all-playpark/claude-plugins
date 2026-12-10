@@ -42,6 +42,8 @@ pr-iterate workflow が prompt で渡す（正当化クラス: contract）:
 - `base 取り込み merge commit <sha>`（前 round で pr-iterate が base との conflict を自動解消して push した
   round のみ）: 読む diff を `git show --remerge-diff <sha>`（conflict の解消で入った行）に限定する。
   base 側・PR 側それぞれの変更は前 round までに review / CI を通っている
+- 受入条件ごとの判定の一覧・`security_focus`・`testsurf_focus`（dev-flow から起動した full review の round のみ）:
+  下記「受入条件ごとの判定と seed の解除」に従い、issues とは別に判定を返す
 
 ## ワークフロー
 
@@ -196,6 +198,16 @@ decision 判定:
 
 decision は表示・記録専用で、経路（fix に回すか CI gate に進むか）は critical / major の件数だけで決まる。
 decision と issues が食い違っても（`approve` なのに critical / major がある等）、critical / major は fix に回る。
+
+## 受入条件ごとの判定と seed の解除（prompt が求めた round のみ）
+
+prompt に判定の一覧・`security_focus`・`testsurf_focus` があるときだけ、`ac_results`・`security_clearance`・
+`testsurf_clearance` を issues とは別に返す。返す項目と条件は prompt の契約に従う（正当化クラス: contract）。
+
+- 根拠はレビューと同じく実 diff・実コード・実行したテストに置き、PR の title・body の「達成した」という記述を根拠にしない。
+  確かめられなかった項目は `satisfied:false` / `cleared:false` にする（正当化クラス: incentive-structural）
+- 判定は指摘の代わりにならない。未達と判定した問題は issues にも載せる — 修正に回るのは issues に載った指摘だけ（正当化クラス: contract）
+- prompt が求めない round（fix delta・conflict の解消だけを読む round、単体起動）では返さない（正当化クラス: contract）
 
 ## 文体ルール（日本語主体）
 

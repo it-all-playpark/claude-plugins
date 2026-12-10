@@ -5,14 +5,13 @@
 // 直接 workflow 側を編集しない。一致は _lib/workflow-inlines.sync.test.mjs が検証する。
 //
 // なぜ必要か: pr-reviewer は「PR の title/body（buildPrBody が AC / plan から確定した宣言意図）と実 diff の照合」しか
-// しておらず、issue の AC を渡されていなかった。evaluator（requirements/AC 忠実性）と
-// pr-reviewer（commit 後 PR の品質 + CI）は評価軸が直交しており統合すべきではないが、
-// pr-reviewer が AC を「見ないまま approve する」状態は縮められる。
+// しておらず、issue の AC を渡されていなかった。AC を渡すと、pr-reviewer が AC を「見ないまま approve する」状態を縮められる。
 // 実測（journal 145 run）で lgtm 後の merge tier HOLD 理由の最頻値は「AC 未達」8 件 —
 // pr-reviewer が approve したものを evaluator 系ゲートが止めている。
 //
 // ゲート境界は変えない（本ブロックは pr-reviewer への **入力の追加のみ**）。AC 未達を blocking に
-// する判定は既存の merge tier HOLD が引き続き担う。
+// する判定は既存の merge tier HOLD が引き続き担う。AC ごとの判定そのものを full review に返させる入力は
+// _lib/review-judgement.mjs が持つ。
 //
 // dev-flow lite route（pr-review-lite）と pr-iterate（review#i）の双方が同一文言を使うため
 // canonical 化する（片側だけ直すと 2 経路で reviewer の見るものが食い違う）。
