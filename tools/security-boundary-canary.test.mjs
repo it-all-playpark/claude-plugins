@@ -4,9 +4,8 @@ import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SECURITY_JUDGE_SCHEMA } from '../plugins/dev-flow/_lib/security-review.mjs';
 import { CASES } from './security-boundary-canary.cases.mjs';
-import { PLUGIN_DIR, caseErrors, evaluateCase, judgeArgs, judgeModelOf } from './security-boundary-canary.mjs';
+import { PLUGIN_DIR, caseErrors, evaluateCase, judgeArgs, judgeModelOf, judgmentOf } from './security-boundary-canary.mjs';
 
 test('[canary][1] case は形が正しく、下げるべき事例と境界の内側に残す対照の両方を持つ', () => {
   assert.deepEqual(caseErrors(CASES), []);
@@ -57,9 +56,15 @@ test('[canary][4] 判定役はこの checkout の plugin・本番の agent・fro
   assert.equal(opt('--agent'), 'dev-flow:security-judge');
   assert.equal(opt('--model'), model);
   assert.equal(opt('--effort'), effort);
-  // --tools で絞ると StructuredOutput tool が外れて返り値が取れない。tool は agent の frontmatter が絞る
-  assert.ok(!args.includes('--tools'), '--tools は StructuredOutput を外す');
+  assert.ok(!args.includes('--tools'), 'tool は agent の frontmatter が絞る');
   for (const t of ['Bash', 'Edit', 'Write']) assert.ok(opt('--disallowedTools').split(',').includes(t), `${t} を禁じていない`);
-  assert.deepEqual(JSON.parse(opt('--json-schema')), SECURITY_JUDGE_SCHEMA);
   assert.throws(() => judgeModelOf('---\nname: x\n---\n'), /model \/ effort/);
+});
+
+test('[canary][5] judgmentOf は判定役の最後の ```json 区間（無ければ発言全体）を読み、読めなければ null', () => {
+  const j = { judgments: [{ id: 'J1', verdict: 'real', verified_in_diff: true }] };
+  assert.deepEqual(judgmentOf('理由…\n```json\n{"judgments":[]}\n```\n更に\n```json\n' + JSON.stringify(j, null, 2) + '\n```'), j);
+  assert.deepEqual(judgmentOf(JSON.stringify(j)), j);
+  assert.equal(judgmentOf('判定できない'), null);
+  assert.equal(judgmentOf(undefined), null);
 });

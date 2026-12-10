@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  SECURITY_JUDGE_SCHEMA, applySecurityJudgment, securityJudgePrompt,
+  applySecurityJudgment, securityJudgePrompt,
 } from '../plugins/dev-flow/_lib/security-review.mjs';
 import { CASES } from './security-boundary-canary.cases.mjs';
 
@@ -73,6 +73,16 @@ export function evaluateCase(c, judged) {
   return { status: findings.every((f) => f.ok) ? 'ok' : 'fail', findings };
 }
 
+// 判定役の最後の発言から判定の JSON を取る。--agent で起動した session には --json-schema が効かず（structured_output が空）、
+// 判定役は prompt の Output format どおり最後に JSON を書く。最後の ```json 区間か、発言全体が JSON ならそれを読む。
+// 形は evaluateCase の applySecurityJudgment が SECURITY_JUDGE_SCHEMA で厳密に確かめる（合わなければ全件 real）。
+export function judgmentOf(result) {
+  if (typeof result !== 'string') return null;
+  const blocks = [...result.matchAll(/```json\s*\n([\s\S]*?)\n```/g)].map((m) => m[1]);
+  const text = blocks.length > 0 ? blocks[blocks.length - 1] : result.trim();
+  try { return JSON.parse(text); } catch { return null; }
+}
+
 export function judgeArgs({ prompt, model, effort, reviewDir }) {
   return ['-p', prompt,
     '--plugin-dir', PLUGIN_DIR,
@@ -80,11 +90,9 @@ export function judgeArgs({ prompt, model, effort, reviewDir }) {
     '--agent', JUDGE_AGENT,
     '--model', model,
     '--effort', effort,
-    // --tools で組み込み tool を絞ると、--json-schema の返り値を返す StructuredOutput tool まで外れて structured_output が空になる。
     // tool は agent の frontmatter（Read, Grep）が絞り、ここでは書き込み・実行・外部取得の tool を明示で禁じる
     '--disallowedTools', DISALLOWED_TOOLS,
     '--add-dir', reviewDir,
-    '--json-schema', JSON.stringify(SECURITY_JUDGE_SCHEMA),
     '--output-format', 'json',
     '--no-session-persistence'];
 }
@@ -111,10 +119,10 @@ async function runCase(c, { model, effort }) {
     const res = await runClaude(judgeArgs({ prompt, model, effort, reviewDir }), cwd);
     let parsed = null;
     try { parsed = JSON.parse(res.out); } catch { parsed = null; }
-    const judged = parsed?.structured_output ?? null;
-    if (res.code !== 0 || judged === null) {
+    const judged = judgmentOf(parsed?.result);
+    if (res.code !== 0 || parsed?.is_error !== false || judged === null) {
       const why = parsed
-        ? `structured_output が無い（is_error=${parsed.is_error} subtype=${parsed.subtype} result=${String(parsed.result ?? '').slice(-300)}）`
+        ? `判定が読めない（is_error=${parsed.is_error} subtype=${parsed.subtype} result=${String(parsed.result ?? '').slice(-300)}）`
         : (res.err || res.out).slice(0, 300);
       return { id: c.id, status: 'error', detail: `claude exit=${res.code}: ${why}` };
     }
