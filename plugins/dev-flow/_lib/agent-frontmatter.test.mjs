@@ -1,5 +1,5 @@
 // Guard test: dev-flow の agent 定義（.claude/agents/*.md）の YAML frontmatter を
-// {name, model, effort, tools, maxTurns} の表で pin する。
+// {name, model, effort, tools, maxTurns, omitClaudeMd} の表で pin する。
 //
 // - exec-proxy は capability 別に 3 agent へ分離する（issue #323）:
 //     dev-runner-haiku-ro: read-only 決定論 proxy 専任。tools は [Bash, Read] のみ（least privilege）
@@ -16,6 +16,10 @@
 //   Bash リダイレクトの fallback で成功し得る。prompt での禁止は決定論的でない
 // - 品質ゲート agent（evaluator / pr-reviewer / dev-implementer）の effort
 // - git-issue の Blocking Categories を判定する issue-plan-reviewer（issue #1206）: opus / high、tools は [Read, Grep] のみ
+// - mechanical exec-proxy（haiku の中継 5 agent）は `omitClaudeMd: true` で、user / project / local の CLAUDE.md を読まずに起動する。
+//   中継は prompt のコマンドを転写するだけで規約を判断に使わず、1 run に数十回 spawn するので、読み込むとその回数ぶん文脈が増える。
+//   PR が書いた指示ファイルを中継の文脈に入れないことにもなる。実装・判断の agent は repo の規約を CLAUDE.md から
+//   受け取るので付けない（付けると規約を知らずに書く・見る）
 // - 全 agent 定義が「中継された起動ターンの発言」の規約を持つ（issue #1175）: harness が中継する起動ターンの
 //   ユーザー発言を step への指示と読むと、PR phase が commit せず pr_phase_failed で終わる
 //
@@ -61,6 +65,7 @@ function extractToolsList(frontmatter) {
 /**
  * name: agent 名（.claude/agents/<name>.md）
  * model / maxTurns: 指定した行だけ検査する（maxTurns: 'finite' は有限の正の整数、数値はその値と一致）
+ * omitClaudeMd: true の agent は frontmatter に `omitClaudeMd: true` を持ち、それ以外の agent は行を持たない
  * tools.exact: 集合として完全一致 / tools.include: 必ず含む / tools.exclude: 含まない
  */
 // dev-runner の tools
@@ -69,11 +74,11 @@ const RUNNER_TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
 const PR_FIXER_TOOLS = ['Bash', 'Read', 'Write', 'Edit', 'Glob', 'Grep'];
 const AGENTS = [
   {
-    name: 'dev-runner-haiku-ro', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite',
+    name: 'dev-runner-haiku-ro', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite', omitClaudeMd: true,
     tools: { exact: ['Bash', 'Read'], exclude: ['Write', 'Edit', 'Skill', 'TodoWrite', 'Glob', 'Grep'] },
   },
   {
-    name: 'dev-runner-haiku', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite',
+    name: 'dev-runner-haiku', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite', omitClaudeMd: true,
     tools: { exact: ['Bash', 'Read', 'Write'], exclude: ['Skill', 'Edit', 'TodoWrite', 'Glob', 'Grep'] },
   },
   {
@@ -85,7 +90,7 @@ const AGENTS = [
     tools: { exact: PR_FIXER_TOOLS, exclude: ['Skill', 'TodoWrite'] },
   },
   {
-    name: 'dev-runner-haiku-wo', effort: ADOPTED_EFFORT,
+    name: 'dev-runner-haiku-wo', effort: ADOPTED_EFFORT, omitClaudeMd: true,
     tools: { exact: ['Write'], exclude: ['Bash', 'Read', 'Skill', 'Edit'] },
   },
   { name: 'evaluator', effort: 'medium' },
@@ -104,13 +109,13 @@ const AGENTS = [
   },
   // security-codex-relay は Bash だけ（Read を持つと result.json の description 等の自由文を読める。Bash は hook が固定形に限る）
   {
-    name: 'security-codex-relay', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite',
+    name: 'security-codex-relay', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite', omitClaudeMd: true,
     tools: { exact: ['Bash'], exclude: ['Read', 'Write', 'Edit', 'Skill', 'TodoWrite', 'Glob', 'Grep'] },
   },
   // stdout-relay は CI 判定の中継（check-ci の 1 単文）専任で Bash だけ（Read を持つと PR の文を読める。Bash と返り値は hook が
   // prompt の最終行と実 stdout に縛る）。maxTurns は ci-check.test.mjs の turn 会計が読む
   {
-    name: 'stdout-relay', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite',
+    name: 'stdout-relay', model: 'haiku', effort: ADOPTED_EFFORT, maxTurns: 'finite', omitClaudeMd: true,
     tools: { exact: ['Bash'], exclude: ['Read', 'Write', 'Edit', 'Skill', 'TodoWrite', 'Glob', 'Grep'] },
   },
   { name: 'dev-implementer', effort: 'medium' },
@@ -142,6 +147,7 @@ for (const spec of AGENTS) {
     `effort:${spec.effort}`,
     spec.tools && 'tools',
     spec.maxTurns && 'maxTurns',
+    spec.omitClaudeMd && 'omitClaudeMd',
   ].filter(Boolean).join(' / ');
 
   test(`[agent-frontmatter] ${spec.name}.md: ${parts}`, () => {
@@ -155,6 +161,10 @@ for (const spec of AGENTS) {
     } else if (typeof spec.maxTurns === 'number') {
       assert.equal(frontmatterField(fm, 'maxTurns'), String(spec.maxTurns), `${spec.name}.md frontmatter should declare maxTurns:${spec.maxTurns}, but found:\n${fm}`);
     }
+    assert.equal(
+      frontmatterField(fm, 'omitClaudeMd'), spec.omitClaudeMd ? 'true' : null,
+      `${spec.name}.md frontmatter should ${spec.omitClaudeMd ? 'declare omitClaudeMd: true' : 'not declare omitClaudeMd'}, but found:\n${fm}`,
+    );
     if (spec.tools) {
       const tools = extractToolsList(fm);
       if (spec.tools.exact) {

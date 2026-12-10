@@ -11,6 +11,7 @@ effort: low
 tools:
   - Write
 maxTurns: 5
+omitClaudeMd: true
 ---
 
 # dev-runner-haiku-wo

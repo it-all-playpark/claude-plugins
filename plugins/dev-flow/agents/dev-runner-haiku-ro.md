@@ -18,6 +18,7 @@ tools:
   - Bash
   - Read
 maxTurns: 15
+omitClaudeMd: true
 ---
 
 # dev-runner-haiku-ro
