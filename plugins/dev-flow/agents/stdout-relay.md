@@ -15,6 +15,7 @@ effort: low
 tools:
   - Bash
 maxTurns: 5
+omitClaudeMd: true
 ---
 
 # stdout-relay

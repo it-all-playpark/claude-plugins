@@ -18,6 +18,7 @@ effort: low
 tools:
   - Bash
 maxTurns: 5
+omitClaudeMd: true
 ---
 
 # security-codex-relay

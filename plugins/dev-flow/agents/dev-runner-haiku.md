@@ -25,6 +25,7 @@ tools:
   - Read
   - Write
 maxTurns: 25
+omitClaudeMd: true
 ---
 
 # dev-runner-haiku
