@@ -1,0 +1,101 @@
+[
+  {
+    "number": 10,
+    "title": "ログイン画面で 500 が出る",
+    "html_url": "https://github.com/acme/widgets/issues/10",
+    "user": {
+      "login": "alice"
+    },
+    "labels": [
+      {
+        "name": "bug"
+      }
+    ],
+    "assignees": [],
+    "milestone": null,
+    "comments": 2,
+    "created_at": "2026-10-01T00:00:00Z",
+    "updated_at": "2026-11-01T00:00:00Z",
+    "body": "再現手順あり"
+  },
+  {
+    "number": 11,
+    "title": "CSV 出力を足す",
+    "html_url": "https://github.com/acme/widgets/issues/11",
+    "user": {
+      "login": "bob"
+    },
+    "labels": [],
+    "assignees": [
+      {
+        "login": "bob"
+      }
+    ],
+    "milestone": {
+      "title": "v1"
+    },
+    "comments": 0,
+    "created_at": "2026-11-20T00:00:00Z",
+    "updated_at": "2026-11-25T00:00:00Z",
+    "body": null
+  },
+  {
+    "number": 12,
+    "title": "README の誤字",
+    "html_url": "https://github.com/acme/widgets/issues/12",
+    "user": {
+      "login": "carol"
+    },
+    "labels": [
+      {
+        "name": "docs"
+      },
+      {
+        "name": "good first issue"
+      }
+    ],
+    "assignees": [],
+    "milestone": null,
+    "comments": 1,
+    "created_at": "2026-09-01T00:00:00Z",
+    "updated_at": "2026-09-02T00:00:00Z",
+    "body": "#10 とは別"
+  },
+  {
+    "number": 15,
+    "title": "通知の文言を見直す",
+    "html_url": "https://github.com/acme/widgets/issues/15",
+    "user": {
+      "login": "alice"
+    },
+    "labels": [
+      {
+        "name": "enhancement"
+      }
+    ],
+    "assignees": [],
+    "milestone": null,
+    "comments": 0,
+    "created_at": "2026-08-01T00:00:00Z",
+    "updated_at": "2026-08-15T00:00:00Z",
+    "body": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+    "number": 13,
+    "title": "PR は一覧から除く",
+    "html_url": "https://github.com/acme/widgets/pull/13",
+    "user": {
+      "login": "bob"
+    },
+    "labels": [],
+    "assignees": [],
+    "milestone": null,
+    "comments": 0,
+    "created_at": "2026-11-30T00:00:00Z",
+    "updated_at": "2026-11-30T00:00:00Z",
+    "body": "",
+    "pull_request": {
+      "url": "x"
+    }
+  }
+]

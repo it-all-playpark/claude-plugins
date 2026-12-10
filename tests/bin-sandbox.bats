@@ -1,0 +1,92 @@
+#!/usr/bin/env bats
+# bin-sandbox.bats - 各 plugin の bin-sandbox.tsv が bin/ の全エントリを過不足なく分類していることを確かめる。
+#
+# bin-sandbox.tsv は、Claude Code の sandbox を有効にした環境で sandbox.excludedCommands を決める正典
+# （inside = 入れない / outside = bare 名と `<name> *` を入れる）。設定側（dotfiles 等）はこのファイルを読んで
+# excludedCommands と突き合わせるので、bin を足した PR で分類も一緒に足せば、設定側に後追いの変更は要らない。
+# 分類の無い bin は、設定側で sandbox の外に出してよいかを判断できないので CI で落とす。
+
+setup() {
+    REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+}
+
+# <plugin_dir> の bin/ と bin-sandbox.tsv のずれ・書式の誤りを 1 行ずつ出す。ずれが無ければ 0
+bin_sandbox_errors() {
+    local dir="$1" tsv="$1/bin-sandbox.tsv" errs=0 listed actual
+    if [ ! -f "$tsv" ]; then
+        echo "$dir: bin-sandbox.tsv がない"
+        return 1
+    fi
+    while IFS= read -r line; do
+        case "$line" in '' | '#'*) continue ;; esac
+        if ! awk -F'\t' 'NF == 3 && $1 ~ /^[a-z0-9-]+$/ && ($2 == "inside" || $2 == "outside") && $3 != "" { ok = 1 } END { exit !ok }' <<<"$line"; then
+            echo "$tsv: 書式の誤り（<name> TAB inside|outside TAB <理由>）: $line"
+            errs=1
+        fi
+    done <"$tsv"
+    listed="$(grep -vE '^(#|$)' "$tsv" | cut -f1 | sort)"
+    actual="$(/bin/ls -1 "$dir/bin" | sort)"
+    if [ -n "$(uniq -d <<<"$listed")" ]; then
+        echo "$tsv: 重複: $(uniq -d <<<"$listed" | tr '\n' ' ')"
+        errs=1
+    fi
+    while IFS= read -r n; do
+        [ -n "$n" ] && { echo "$tsv: 分類が無い bin: $n"; errs=1; }
+    done < <(comm -13 <(sort -u <<<"$listed") <(echo "$actual"))
+    while IFS= read -r n; do
+        [ -n "$n" ] && { echo "$tsv: bin/ に無い: $n"; errs=1; }
+    done < <(comm -23 <(sort -u <<<"$listed") <(echo "$actual"))
+    return "$errs"
+}
+
+@test "bin/ を持つ全 plugin の bin-sandbox.tsv は bin/ の全エントリを過不足なく分類する" {
+    found=0
+    for dir in "$REPO_ROOT"/plugins/*/; do
+        [ -d "$dir/bin" ] || continue
+        found=1
+        run bin_sandbox_errors "${dir%/}"
+        echo "$output"
+        [ "$status" -eq 0 ]
+    done
+    [ "$found" -eq 1 ]
+}
+
+@test "bin/ の無い plugin は bin-sandbox.tsv を持たない" {
+    for dir in "$REPO_ROOT"/plugins/*/; do
+        [ -d "$dir/bin" ] && continue
+        [ ! -e "$dir/bin-sandbox.tsv" ]
+    done
+}
+
+@test "fixture: 分類の無い bin・bin/ に無い行・書式の誤り・重複を検出する" {
+    d="$BATS_TEST_TMPDIR/p"
+    mkdir -p "$d/bin"
+    touch "$d/bin/a" "$d/bin/b"
+    printf '# header\n\na\tinside\tok\n' >"$d/bin-sandbox.tsv"
+    run bin_sandbox_errors "$d"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"分類が無い bin: b"* ]]
+
+    printf 'a\tinside\tok\nb\toutside\tok\nc\tinside\tok\n' >"$d/bin-sandbox.tsv"
+    run bin_sandbox_errors "$d"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"bin/ に無い: c"* ]]
+
+    printf 'a\tinside\tok\nb\tmaybe\tok\n' >"$d/bin-sandbox.tsv"
+    run bin_sandbox_errors "$d"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"書式の誤り"* ]]
+
+    printf 'a\tinside\t\nb\tinside\tok\n' >"$d/bin-sandbox.tsv"
+    run bin_sandbox_errors "$d"
+    [ "$status" -eq 1 ]
+
+    printf 'a\tinside\tok\na\tinside\tok\nb\tinside\tok\n' >"$d/bin-sandbox.tsv"
+    run bin_sandbox_errors "$d"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"重複: a"* ]]
+
+    printf 'a\tinside\tok\nb\toutside\tok\n' >"$d/bin-sandbox.tsv"
+    run bin_sandbox_errors "$d"
+    [ "$status" -eq 0 ]
+}

@@ -1,0 +1,5 @@
+[
+  {"number": 9, "title": "fix(auth): セッション切れで 500 を返さない", "html_url": "https://github.com/acme/widgets/pull/9", "draft": false, "user": {"login": "alice"}, "merged_at": "2026-11-28T00:00:00Z", "body": "Fixes #10"},
+  {"number": 8, "title": "docs: 誤字", "html_url": "https://github.com/acme/widgets/pull/8", "draft": false, "user": {"login": "carol"}, "merged_at": "2026-09-03T00:00:00Z", "body": "related to acme/widgets#12"},
+  {"number": 7, "title": "閉じただけ", "html_url": "https://github.com/acme/widgets/pull/7", "draft": false, "user": {"login": "carol"}, "merged_at": null, "body": "Fixes #12"}
+]

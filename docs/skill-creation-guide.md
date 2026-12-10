@@ -208,6 +208,11 @@ ${CLAUDE_PLUGIN_ROOT}/skill-name/scripts/script-name.sh [args]
 `references/*.md` からの呼び出しは `${CLAUDE_PLUGIN_ROOT}` が展開されないため、必ず bin/ の bare 名
 （`<skill>-<action>`、`plugins/playpark-skills/bin/` に 3 行 exec wrapper を追加）を使う。
 
+bin/ に wrapper を足したら、同じ plugin の `bin-sandbox.tsv` に `<name> TAB inside|outside TAB <理由>` を 1 行足す
+（`tests/bin-sandbox.bats` が過不足を検査する）。repo の任意コード（テスト・install・hook）を実行するものと、
+gh / git を sandbox 内の認証で済ませるものは `inside`。sandbox の中では動かないものだけ `outside` にする。
+sandbox の設定側はこの表を読むので、ここで分類すれば設定側への後追いの変更は要らない。
+
 ### スクリプト化すべき処理
 
 - ファイル検索・パターンマッチング

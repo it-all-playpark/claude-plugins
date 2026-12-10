@@ -1,0 +1,11 @@
+{
+  "name": "acme QA",
+  "since": "2026-12-03T10:34:00Z",
+  "until": "2026-12-10",
+  "stop_when": "all_done",
+  "gmail": {"account": "me@example.com", "threads": ["新規開発のご相談"], "from": ["example.com"]},
+  "sheets": [
+    {"spreadsheet_id": "abc_DEF-123", "range": "QA一覧!I4", "label": "No.2 の回答", "done_when": "【追加回答"},
+    {"spreadsheet_id": "abc_DEF-123", "range": "QA一覧!I23", "label": "No.21 の回答", "done_when": "【追加回答"}
+  ]
+}
