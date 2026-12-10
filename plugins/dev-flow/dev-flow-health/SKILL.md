@@ -31,6 +31,7 @@ launchd 07:00（日次ジョブ）／ journal に entry が書かれた時（即
   → lock（~/.claude/logs/dev-flow-health/.lock）を取って 1 本ずつ実行。重なった実行は待つ
   → scripts/health-report.sh（LLM 不使用。窓は直前の実行の generated_at から今まで）
     → ~/.claude/logs/dev-flow-health/YYYY-MM-DDTHHMMSSZ.json（実行ごとに別ファイル）
+  → scripts/run-metrics.sh（LLM 不使用。同じ窓に終わった run を run-metrics.jsonl に 1 run 1 行で追記）
   → needs_llm（summary.new + summary.regressed > 0 か model_changes が 1 件以上）の実行だけ
     claude -p "/dev-flow:dev-flow-health <report>"
     → new / regressed がある実行は、出力の振り分けブロック（手順 7）を scripts/record-classification.sh に渡し
@@ -54,6 +55,25 @@ bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/install-schedule.sh --install
 
 手元で今日のレポートだけ見たいときは `bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/health-report.sh`
 （`--since` / `--now` / `--resolve-after` / `--repo` は script 冒頭の Usage 参照）。
+
+## run ごとの計測
+
+`scripts/run-metrics.sh` は dev-flow / pr-iterate の run ごとに、spawn 数（中継とそれ以外）・所要時間・中継の所要から
+Bash の実行時間を引いた残り・model ごとの token・定価換算・merge tier と HOLD 理由を JSON で出す。dev-flow の構成を
+変える前後を同じ物差しで比べるための記録で、本 skill の手順・signature・gate の入力にはしない。入力は Claude Code の
+Workflow の実行記録と agent の transcript で、どちらも保存期間が過ぎると消えるため、`daily.sh` が毎回の窓の run を
+`~/.claude/logs/dev-flow-health/run-metrics.jsonl` に貯める。
+
+```bash
+# 貯めた行から直近 30 日を集計（中央値・p90・HOLD 理由の件数）。--pr-outcomes を付けると HOLD の PR のその後を gh で引く
+bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/run-metrics.sh \
+  --from-log ~/.claude/logs/dev-flow-health/run-metrics.jsonl --window-hours 720
+# daily.sh を登録する前の run を、実行記録が残っているうちに貯める（1 回だけ）
+bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/run-metrics.sh \
+  --window-hours 720 --append-to ~/.claude/logs/dev-flow-health/run-metrics.jsonl
+```
+
+フィールドの意味と、定価換算の単価表（`scripts/list-prices.json`。請求額ではなく費用の寄り方の目安）は script 冒頭を参照。
 
 ## レポートの読み方
 
