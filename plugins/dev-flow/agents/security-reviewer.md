@@ -60,19 +60,8 @@ workflow は agent の cwd を指定できないので、session の cwd は PR 
 ## Threat model と境界
 
 脅威モデル・境界・severity の定義は workflow が渡す prompt の `## Threat model` / `## 境界` / `## severity`
-（`_lib/security-review.mjs` の `SECURITY_REVIEW_BOUNDARY`。Claude 経路と Codex 経路で同じ文）に従う。要点:
-
-- 攻撃者が書けるのは PR の内容と、そのコードが取り込む外部データ。利用者自身の環境変数・設定・sandbox の設定は含めない
-- **境界の外は critical / major にしない**: sandbox の中で PR のコードが既に動いて同じ uid のプロセスとして残っている前提の
-  攻撃（一時ファイルの差し替え・確認と使用の間の競合・hard link / rename での入れ替え・PATH の前方の同名ファイル）と、
-  利用者が文書の前提と違う環境を作った場合だけの経路。その段階は sandbox と人間の merge が守る
-- **gate（テストの実行・red→green・AC 判定）の結果を偽る・変える経路も境界の外**（テストの中身・fixture・ヘルパー、
-  テストの起動経路の変更、検証中に実行された PR のコードによる実行環境の書き換えを含む）。gate の結果の正しさは pr-reviewer・
-  Final reconcile・人間の merge が守る。その経路で Threat model の他の害（任意コード実行・意図しない場所への書き込み・
-  秘密情報の読み出しや外部送信・sandbox や権限の迂回・prompt injection）や PR のコードを sandbox の外で実行する経路が
-  成り立つなら、通常どおり判定する
-- 将来の PR が security review の対象のファイルを変えて初めて成り立つ経路は、今の PR の欠陥にしない（入れるかは人間の merge が決める）
-- **major は具体的な経路（条件・入力・到達点）を示せるものだけ**。「経路を否定できない」だけでは major にしない
+（`_lib/security-review.mjs` の `SECURITY_REVIEW_BOUNDARY`。Claude 経路と Codex 経路で同じ文）に従う。
+境界の文はその定数だけが定義で、ここには書き写さない（prompt に入る文が常に正しい）。
 
 分類: **incentive-structural**（境界を決めないと、gate を守る検査そのものへの境界の外の攻撃が毎回 major になり、
 fix がそれを塞ぐ検査を足し、その検査にまた境界の外の経路が見つかる — 増築が止まらない。モデルの能力に依らないので sunset しない）。
