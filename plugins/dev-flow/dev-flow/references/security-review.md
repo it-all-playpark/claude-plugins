@@ -21,23 +21,15 @@
   `reviewed_sha` は渡した head_sha の写しかを見る出力の整合で、R2 の根拠にしない（reviewer は渡された値を写せるだけ）
 - R3 review の仕組みが、PR に制御される入力を sandbox の外で実行しない — Codex 経路の codex も Claude の sandbox の中で動かす前提にし、
   中継の Bash は固定形の allowlist に限る（flag を変えた codex・別のコマンドを中継に実行させない）
-- **境界の外（塞がない。issue にもしない）**: sandbox の中で PR のコードが既に実行され、同じ uid のプロセスとして残っている前提の
-  攻撃 — 保存先（`$TMPDIR` 配下）の差し替え、確認と使用の間の競合、hard link・rename での入れ替え、PATH の前方への同名ファイルの設置。
-  同じ権限のプロセスに対する path の検査は必ず競合が残り、検査を積むほど運用（人の手作業・設定項目）だけが重くなる。この段階は
-  sandbox の境界と人間の merge が守る。利用者が文書の前提（codex を sandbox の中で動かす等）と違う環境を作った場合だけの経路も外
-- **将来の PR の変更を要する経路は今の PR の欠陥にしない**: 将来の PR が対象のファイル（`isSecurityReviewExemptPath` が false）を
-  変えて初めて成り立つ経路は、今の PR の critical / major にしない。前提は「merge は人間が行う」ことで、「全 PR が security review を
-  通る」ことではない（pr-iterate を通らない PR は review を受けない）
-- **gate の結果の偽装は境界の外**: gate（テストの実行・red→green・AC 判定）の結果を偽る・変える経路は critical / major にしない。
-  テストの中身・fixture・ヘルパー、テストの起動経路の変更、検証中に実行された PR のコードによる実行環境の書き換えを含む。
-  R1〜R3 のどれにも当たらず、gate の結果の偽装を security review で扱うと、除外を足すたびに次の層が major になって止まり続ける
-  （PR のコードを実行する検証では、1 層を除外しても次の層に同じ形の経路が残る）。gate の結果は run-tests の `changed_runners`
-  （merge tier が green の根拠から外す）・Final reconcile の再テスト・evaluator・pr-reviewer（テストの起動経路の変更を確かめる）・
-  人間の merge が持つ。その経路で Threat model の他の害（任意コード実行・意図しない場所への書き込み・秘密情報の読み出しや外部送信・
-  sandbox や権限の迂回・prompt injection）や PR のコードを sandbox の外で実行する経路（R3）が成り立つなら、通常どおり判定する
-- reviewer の prompt（`SECURITY_REVIEW_BOUNDARY`）は境界の外を critical / major にさせず、fix の prompt（`SECURITY_FIX_GUIDANCE`）は
-  人に手作業を課す修正・同じ入力に同じ種類の検査を重ねる修正をさせない（縛られていない入力元を縛る修正は対象外）。どちらも
-  `_lib/security-review.mjs` の 1 か所に置く
+- **境界（critical / major にしない経路）の正本は `_lib/security-review.mjs` の `SECURITY_REVIEW_BOUNDARY`** — reviewer
+  （Claude 経路・Codex 経路）と判定役（security-judge）の prompt に入る文がそのまま定義で、ここにも agent 定義にも書き写さない
+  （写しは境界を直すたびに揃え直しが要り、ずれた側が判定を誤らせる）。各項目を置く理由は同じファイルの定数の上のコメントに書く
+- **境界を変える PR は canary で確かめてから merge する**: `tools/security-boundary-canary.mjs` が、境界を引き直すきっかけになった
+  指摘（`tools/security-boundary-canary.cases.mjs`）と、境界の内側に残す攻撃の対照を判定役に通し、期待どおりに分けるかを見る。
+  文面を直した後に、前に収めた事例がまた real に戻る・本物の攻撃まで境界の外に落ちる退行を、文面の読み比べではなく判定で見つけるため。
+  LLM の判定なので CI には入れない。新しい型の指摘で境界を直すときは、その指摘を case に足してから直す
+- fix の prompt（`SECURITY_FIX_GUIDANCE`、`_lib/security-review.mjs`）は人に手作業を課す修正・同じ入力に同じ種類の検査を重ねる修正を
+  させない（縛られていない入力元を縛る修正は対象外）
 - fix#i は指摘を「破れた不変条件と攻撃経路」として読み、塞ぎ方をそこから設計する。security の指摘は対処案を持たず、workflow は reviewer が
   余分な key を返しても指摘行に入れない（対処案は「検査を 1 つ足す」形に寄り、fix がそれに引かれる）。PR の意図を取り消す変更（PR の
   変更を戻す・PR が足した機能を外す）は修正とみなさず、意図を保ったまま経路を塞ぐ設計を先に探す。`deferred_security_ids`（指摘行に workflow が振った番号）で

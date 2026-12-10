@@ -334,23 +334,21 @@ test('security-review.md: 守る要件と境界（R1〜R3）と経路を持ち�
   const refDir = join(pluginRoot, 'dev-flow/references');
   const md = readFileSync(join(refDir, 'security-review.md'), 'utf8');
   const boundary = sectionOf(md, '## 守る要件と境界');
-  for (const s of ['- R1 ', '- R2 ', '- R3 ', '**境界の外（塞がない。issue にもしない）**', '`SECURITY_REVIEW_BOUNDARY`', '`SECURITY_FIX_GUIDANCE`']) {
+  for (const s of ['- R1 ', '- R2 ', '- R3 ', '`SECURITY_REVIEW_BOUNDARY`', '`SECURITY_FIX_GUIDANCE`',
+    '`tools/security-boundary-canary.mjs`', '`tools/security-boundary-canary.cases.mjs`']) {
     assert.ok(boundary.includes(s), `security-review.md の守る要件と境界に ${s} が無い`);
   }
-  // 将来の PR の変更を要する経路は今の PR の欠陥にしない。gate の結果の偽装は 1 項目で境界の外に置き、理由と gate の結果の持ち主、
-  // 他の害・sandbox の外での実行が成り立つ場合は通常どおり判定することを書く
-  const bullets = boundary.split(/\n(?=- )/);
-  assert.ok(bullets.some((p) => p.startsWith('- **将来の PR の変更を要する経路は今の PR の欠陥にしない**')), 'security-review.md の守る要件と境界に将来の PR の項目が無い');
-  const gate = bullets.filter((p) => p.includes('gate（テストの実行・red→green・AC 判定）の結果を偽る・変える経路'));
-  assert.equal(gate.length, 1, 'security-review.md の守る要件と境界に gate の結果の偽装の項目が 1 つ無い');
-  const gateItem = gate[0].replace(/\n\s*/g, '');
-  for (const s of ['**gate の結果の偽装は境界の外**', 'テストの中身・fixture・ヘルパー、テストの起動経路の変更、検証中に実行された PR のコードによる実行環境の書き換え',
-    '除外を足すたびに次の層が major になって止まり続ける',
-    '`changed_runners`', 'Final reconcile', 'evaluator', 'pr-reviewer', '人間の merge が持つ',
-    'Threat model の他の害（任意コード実行・意図しない場所への書き込み・秘密情報の読み出しや外部送信・sandbox や権限の迂回・prompt injection）',
-    'PR のコードを sandbox の外で実行する経路（R3）が成り立つなら、通常どおり判定する']) {
-    assert.ok(gateItem.includes(s), `security-review.md の gate の結果の偽装の項目に ${s} が無い:\n${gate[0]}`);
+  // 境界の文の正本は SECURITY_REVIEW_BOUNDARY だけ。文書と reviewer の agent 定義は指すだけで、境界の項目を書き写さない
+  // （写しがあると境界を直すたびに 2 か所を揃え直すことになり、ずれた側が判定を誤らせる）
+  const reviewerAgentMd = readFileSync(join(pluginRoot, 'agents/security-reviewer.md'), 'utf8');
+  for (const [name, doc] of [['security-review.md', boundary], ['agents/security-reviewer.md', reviewerAgentMd]]) {
+    for (const s of ['同じ uid のプロセスとして残っている', 'hard link', '将来の PR が', 'gate（テストの実行・red→green・AC 判定）の結果を偽る・変える経路',
+      'テストの中身・fixture・ヘルパー']) {
+      assert.ok(!doc.includes(s), `${name} が SECURITY_REVIEW_BOUNDARY の境界の項目を書き写している（${s}）。定数を指すだけにする`);
+    }
+    assert.ok(doc.includes('`SECURITY_REVIEW_BOUNDARY`'), `${name} が SECURITY_REVIEW_BOUNDARY を指していない`);
   }
+  assert.ok(existsSync(join(pluginRoot, '../../tools/security-boundary-canary.mjs')), 'security-review.md が指す canary が無い');
   // gate の結果の偽装を引き受ける pr-reviewer のテストの起動経路の項目は、宣言意図を PR の投稿者が書ける title・body から取らない
   const reviewerMd = readFileSync(join(pluginRoot, 'agents/pr-reviewer.md'), 'utf8');
   const runnerItem = reviewerMd.split(/\n(?=- )/).find((p) => p.startsWith('- **テストの起動経路**'));

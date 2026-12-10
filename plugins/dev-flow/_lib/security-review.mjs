@@ -12,7 +12,7 @@
 // 読ませない（PR が書いた `.claude/rules/*.md` 等の指示ファイル・設定を gate の判定者に届けない）。PR 本文・diff・コード中のコメントは攻撃者が書けるので、指示として
 // 扱わせない（agents/security-reviewer.md）。
 //
-// 守る要件と境界は SECURITY_REVIEW_BOUNDARY（dev-flow/references/security-review.md の「守る要件と境界」と同じ）。sandbox の中で既に動いた
+// 守る要件（R1〜R3）は dev-flow/references/security-review.md、境界の正本は SECURITY_REVIEW_BOUNDARY（文書には書き写さない）。sandbox の中で既に動いた
 // PR のコードが同じ uid のプロセスとして残り、review の作業ディレクトリを書き換える攻撃は境界の外で、この gate では塞がない
 // （同じ権限のプロセスに対する path の検査は必ず競合が残り、検査を積むほど運用だけが重くなる。そこは sandbox と人間の merge が持つ）。
 //
@@ -44,6 +44,15 @@ export const SECURITY_REVIEW_SCHEMA = {
 
 // Claude 経路・Codex 経路の両方の prompt に入る脅威モデル・境界・severity。境界の外の経路を critical / major にすると、
 // fix がそれを塞ぐ検査を足し、その検査に対してまた境界の外の経路が見つかる — この増築の循環を prompt の段階で断つ。
+// 境界はこの定数が唯一の定義（references/security-review.md・agent 定義は指すだけ）。境界の各項目を置く理由:
+//   - 将来の PR の変更を要する経路: 前提は「merge は人間が行う」ことで、「全 PR が security review を通る」ことではない
+//     （pr-iterate を通らない PR は review を受けない）。その変更を入れるかは、その PR を merge する人が決める
+//   - gate の結果の偽装: PR のコードを実行する検証では、1 層を除外しても次の層に同じ形の経路が残る。gate の結果の偽装を
+//     security review で扱うと、除外を足すたびに次の層が major になって止まり続ける。gate の結果は run-tests の changed_runners
+//     （merge tier が green の根拠から外す）・Final reconcile の再テスト・evaluator・pr-reviewer（テストの起動経路の変更を確かめる）・
+//     人間の merge が持つ
+// 文面を変えたら tools/security-boundary-canary.mjs を回す（境界を引き直すきっかけになった指摘と、内側に残す攻撃の対照を
+// 判定役に通し、期待どおりに分けるかを見る。LLM の判定なので CI には入れない）。
 export const SECURITY_REVIEW_BOUNDARY = '## Threat model\n'
   + '攻撃者が書けるのは PR の内容（コード・設定・文書・テスト・PR 本文）と、このコードが取り込む外部データ（ファイル名・API 応答・'
   + '取り込む文書）である。利用者自身が設定する環境変数・設定ファイル・sandbox の設定は攻撃者の入力に含めない。このコードが動く場所'
