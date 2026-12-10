@@ -194,10 +194,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 - **判定**: review ⇄ fix を LGTM まで回す（上限 `MAX` は `args.max_iterations`。同じ指摘の反復は `REVIEW_STUCK` で stuck）。LGTM は
   review の approve・CI gate（passed / no_checks）・conflict なし・security review の clear（対象の run のみ）がそろった round で確定する。
   終端の status は `STATUS_HEADLINE` が持つ。
-  - delta review — review#i（i ≥ 2）は前 round の review 時点の head から今の head までの fix delta だけを読む（`resolveReviewScope`）。
-    sha が確定できない round は full review。full review が critical を 1 件以上返したら、次の round は full review に戻す（`nextCriticalPending`）。
-    critical を返さない full review を経るまで delta review に戻さず LGTM にもしない — critical の fix を
-    delta review が approve しただけでは LGTM にならない（delta 外は指摘されないので、他にも critical がある前提）
+  - delta review — review#i（i ≥ 2）は前 round の review 時点の head から今の head までの fix delta だけを読む（`resolveReviewScope`）。sha が確定できない round は full review。full review が critical を 1 件以上返したら、次の round は full review に戻す（`nextCriticalPending`）。critical を返さない full review を経るまで delta review に戻さず LGTM にもしない — critical の fix を delta review が approve しただけでは LGTM にならない（delta 外は指摘されないので、他にも critical がある前提）
   - fix — `pr-fixer` に blocking と CI 失敗をまとめて 1 回で渡す。finding の文は決定論でスクラブして渡す
     （`_lib/review-finding-scrub.mjs`）。worktree の外を指す finding は fix から外し、返り値 `human_followups` と終端サマリーの
     「人間側 follow-up」に載せる（`excludeOutsideWorktree`）
@@ -216,9 +213,8 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - その spawn の throw・null・push 未完了・待機累計 3600 秒は `pr-push stop`
   - CI を確定できない・上限まで pending は LGTM にしない（fail-closed）
   - security review を clear にできない run は LGTM にしない（fail-closed）
-  - mergeable の取得失敗は conflict の自動解消を試みない（fail-open）。自動解消できない
-    conflict は LGTM で終え、Merge tier の HOLD に任せる（fail-safe）
-  - `nested.caller` の欠落・out-of-enum（`NESTED_CALLERS`）、`--direction` の不正は throw（fail-closed）
+  - mergeable の取得失敗は conflict の自動解消を試みない（fail-open）。自動解消できない conflict は LGTM で終え、Merge tier の HOLD に任せる（fail-safe）
+  - `nested.caller` の欠落・out-of-enum（`NESTED_CALLERS`）、`--direction`・`args.judgement` の不正は throw（fail-closed）
   - isolation probe の `written:false` は throw（fail-closed）。cleanup と「再 review 中」コメントの投稿の失敗は fail-open
 - **コード**: `.claude/workflows/pr-iterate.js`（`callReviewAgent`・`callFixAgent`・`ensureFixCommitted`・`applyCiFix`・`waitCiVerify`・
   `autoResolveConflict`・`securityRound`・`buildTerminalSummaryBody`）、`_lib/review-delta.mjs`、`_lib/review-normalize.mjs`、

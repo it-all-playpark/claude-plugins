@@ -104,6 +104,23 @@ const TEST_LOG_REUSE = 'テストログに AC に関係するテストファイ�
   + TEST_LOG_EVIDENCE_LIMIT
   + 'ログに載っていない AC に関係するテストファイルは実行せよ。ログが読めなければ AC に関係するテストファイルを実行せよ。'
 
+const SECURITY_CLEARANCE_CONTRACT = [
+  'security_clearance 契約:',
+  '- security_focus が渡された場合、各 danger_class の変更が安全かを判定し、security_clearance:[{danger_class, cleared, evidence}] で返す。',
+  '- danger_class は渡された危険クラス名をそのまま返す。',
+  '- 安全確認できないものは cleared:false。',
+  '- cleared:true は具体的 evidence 必須。evidence のない cleared:true は無視され、SEC item は blocking のまま残る。',
+  '- cleared:false の SEC item は blocking のまま merge tier に反映される（SEC item の blocking は gate_policy で緩めない）。',
+].join('\n')
+const TESTSURF_CLEARANCE_CONTRACT = [
+  'testsurf_clearance 契約:',
+  '- testsurf_focus が渡された場合、各 pattern の test 変更が正当（refactor で網羅性維持 / 一時 skip でない 等）かを判定し、testsurf_clearance:[{pattern, cleared, evidence}] で返す。',
+  '- pattern は渡された検出パターン名をそのまま返す。',
+  '- 正当と確認できないものは cleared:false。',
+  '- cleared:true は具体的 evidence 必須（どのテストがどこで同等以上に担保されるか）。evidence のない cleared:true は無視され、TESTSURF item は blocking のまま残る。',
+  '- cleared:false の TESTSURF item は blocking のまま merge tier HOLD に反映される。',
+].join('\n')
+
 const EVALUATOR_OPERATIONAL_CONTRACT = {
   critical_resolutions: [
     'critical_resolutions 契約:',
@@ -113,14 +130,7 @@ const EVALUATOR_OPERATIONAL_CONTRACT = {
     '- 既出 critical の解消状況は feedback ではなく critical_resolutions で返す。feedback[] への再報告は不要。',
     '- critical_resolutions が解消判定の唯一の経路。返さない item は未解消のまま据え置かれ収束しない。',
   ].join('\n'),
-  security_clearance: [
-    'security_clearance 契約:',
-    '- security_focus が渡された場合、各 danger_class の変更が安全かを判定し、security_clearance:[{danger_class, cleared, evidence}] で返す。',
-    '- danger_class は渡された危険クラス名をそのまま返す。',
-    '- 安全確認できないものは cleared:false。',
-    '- cleared:true は具体的 evidence 必須。evidence のない cleared:true は無視され、SEC item は blocking のまま残る。',
-    '- cleared:false の SEC item は blocking のまま merge tier に反映される（SEC item の blocking は gate_policy で緩めない）。',
-  ].join('\n'),
+  security_clearance: SECURITY_CLEARANCE_CONTRACT,
   concern_resolutions: [
     'concern_resolutions 契約:',
     '- prompt に「未解消 concern 一覧」が渡された場合、各 item を実コードで再検証し、concern_resolutions:[{id, resolution, evidence}] で全件判定して返す。',
@@ -133,14 +143,7 @@ const EVALUATOR_OPERATIONAL_CONTRACT = {
     '- 対象は CONCERN-* のみ。ENV-* / SEC-* / AC-* は concern_resolutions の対象外（他経路で扱われる）。',
     '- concern は advisory であり収束を block しない。resolved は終端サマリーの要対応から除外され、triaged も要対応から除外されて要対応直後の折りたたみ「🔹 トリアージ済み N 件」に判断根拠を全文で残す（人間が誤トリアージを検算する。ゲート・merge tier・収束判定には影響しない）。',
   ].join('\n'),
-  testsurf_clearance: [
-    'testsurf_clearance 契約:',
-    '- testsurf_focus が渡された場合、各 pattern の test 変更が正当（refactor で網羅性維持 / 一時 skip でない 等）かを判定し、testsurf_clearance:[{pattern, cleared, evidence}] で返す。',
-    '- pattern は渡された検出パターン名をそのまま返す。',
-    '- 正当と確認できないものは cleared:false。',
-    '- cleared:true は具体的 evidence 必須（どのテストがどこで同等以上に担保されるか）。evidence のない cleared:true は無視され、TESTSURF item は blocking のまま残る。',
-    '- cleared:false の TESTSURF item は blocking のまま merge tier HOLD に反映される。',
-  ].join('\n'),
+  testsurf_clearance: TESTSURF_CLEARANCE_CONTRACT,
   final_ac_reconcile: [
     'final_ac_reconcile 契約:',
     '- prompt で「final AC 再検証」が指示された場合、渡された既存 acceptance_criteria のみを最終 PR tree に対して one-shot で再検証し、ac_results:[{ac_index, gist, satisfied, evidence, verified_by}] を全 AC 分ちょうど 1 回ずつ返す。',

@@ -260,6 +260,9 @@ const PR = resolvePositiveIntArg(args, 'pr')
 // issue context を持たないため未指定になり、acceptanceCriteriaBlock が空文字を返して
 // AC 無しでレビューする（fail-open — AC 取得のために gh 呼び出しを増やさない）。
 const ACCEPTANCE_CRITERIA = args?.acceptance_criteria
+// 受入条件ごとの判定と SEC / TESTSURF seed の解除を full review に返させる入力（_lib/review-judgement.mjs）。dev-flow が nested 起動時に渡す。
+// 単体起動は issue の文脈も seed も持たないので未指定 → null（判定を求めない）。形が不正なら throw（fail-closed）
+const JUDGEMENT = reviewJudgementRequest(args?.judgement, ACCEPTANCE_CRITERIA)
 // plugin の commit（12 桁 hex）。dev-flow は dev-flow-prerun の値を、単体起動の wrapper は pr-iterate-prerun の値を渡す。
 // nested 無しの直接起動は未指定 → null（取得のために exec-proxy を増やさない）。telemetry 記録専用で gate の入力にしない
 const PLUGIN_COMMIT = normalizePluginCommit(args?.plugin_commit)
@@ -685,6 +688,164 @@ function securityFixIntentBlock({ acceptanceCriteria, prIntent = null } = {}) {
     + '該当箇所（title・body のどの文か）と、指摘が示す破れた不変条件を書く（どちらを取るかは人が決める）\n';
 }
 // ==== END inline: _lib/review-ac.mjs ====
+// ==== BEGIN inline: _lib/evaluator-contract.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
+const SECURITY_CLEARANCE_CONTRACT = [
+  'security_clearance 契約:',
+  '- security_focus が渡された場合、各 danger_class の変更が安全かを判定し、security_clearance:[{danger_class, cleared, evidence}] で返す。',
+  '- danger_class は渡された危険クラス名をそのまま返す。',
+  '- 安全確認できないものは cleared:false。',
+  '- cleared:true は具体的 evidence 必須。evidence のない cleared:true は無視され、SEC item は blocking のまま残る。',
+  '- cleared:false の SEC item は blocking のまま merge tier に反映される（SEC item の blocking は gate_policy で緩めない）。',
+].join('\n')
+const TESTSURF_CLEARANCE_CONTRACT = [
+  'testsurf_clearance 契約:',
+  '- testsurf_focus が渡された場合、各 pattern の test 変更が正当（refactor で網羅性維持 / 一時 skip でない 等）かを判定し、testsurf_clearance:[{pattern, cleared, evidence}] で返す。',
+  '- pattern は渡された検出パターン名をそのまま返す。',
+  '- 正当と確認できないものは cleared:false。',
+  '- cleared:true は具体的 evidence 必須（どのテストがどこで同等以上に担保されるか）。evidence のない cleared:true は無視され、TESTSURF item は blocking のまま残る。',
+  '- cleared:false の TESTSURF item は blocking のまま merge tier HOLD に反映される。',
+].join('\n')
+
+const EVAL_EVIDENCE_MAX = 200
+const AC_GIST_MAX = 40
+// ==== END inline: _lib/evaluator-contract.mjs ====
+// ==== BEGIN inline: _lib/review-judgement.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
+function reviewJudgementArrayArg(raw, key) {
+  if (!Array.isArray(raw[key])) {
+    throw new Error(`pr-iterate: args.judgement.${key} は array が必須（受信: ${JSON.stringify(raw[key])}）`);
+  }
+  return raw[key];
+}
+
+function reviewJudgementRequest(raw, acceptanceCriteria) {
+  if (raw == null) return null;
+  const actorEnum = ['agent', 'human', 'ci'];
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`pr-iterate: args.judgement は object が必須（受信: ${JSON.stringify(raw)}）`);
+  }
+  const actors = reviewJudgementArrayArg(raw, 'ac_actors');
+  const observational = reviewJudgementArrayArg(raw, 'ac_observational');
+  const securityFocus = reviewJudgementArrayArg(raw, 'security_focus');
+  const testsurfFocus = reviewJudgementArrayArg(raw, 'testsurf_focus');
+  if (typeof raw.test_discovery_note !== 'string') {
+    throw new Error(`pr-iterate: args.judgement.test_discovery_note は string が必須（受信: ${JSON.stringify(raw.test_discovery_note)}）`);
+  }
+  const criteria = Array.isArray(acceptanceCriteria) ? acceptanceCriteria : [];
+  if (actors.length !== criteria.length || observational.length !== criteria.length) {
+    throw new Error('pr-iterate: args.judgement.ac_actors / ac_observational は args.acceptance_criteria と同じ長さが必須'
+      + `（AC ${criteria.length} 件 / ac_actors ${actors.length} 件 / ac_observational ${observational.length} 件）`);
+  }
+  const items = criteria.map((text, i) => {
+    if (!actorEnum.includes(actors[i])) {
+      throw new Error(`pr-iterate: args.judgement.ac_actors[${i}] は ${actorEnum.join(' / ')} のいずれか（受信: ${JSON.stringify(actors[i])}）`);
+    }
+    return { ac_index: i, text: typeof text === 'string' ? text.trim() : '', actor: actors[i], observational: observational[i] === true };
+  });
+  return { items, securityFocus, testsurfFocus, testDiscoveryNote: raw.test_discovery_note };
+}
+
+function reviewJudgementTargets(request) {
+  return request.items.filter((it) => it.actor !== 'ci' && it.text !== '');
+}
+
+function reviewJudgementSchemaProperties({ gistMax, evidenceMax }) {
+  return {
+    ac_results: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['ac_index', 'satisfied', 'gist'],
+        properties: {
+          ac_index: { type: 'number' },
+          gist: { type: 'string', maxLength: gistMax },
+          satisfied: { type: 'boolean' },
+          evidence: { type: 'string', maxLength: evidenceMax },
+          verified_by: { type: 'string', enum: ['test', 'inspection'] },
+          test_files: { type: 'array', items: { type: 'string' } },
+          impl_files: { type: 'array', items: { type: 'string' } },
+          unreachable_env: { type: 'boolean' },
+        },
+      },
+    },
+    security_clearance: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['danger_class', 'cleared'],
+        properties: {
+          danger_class: { type: 'string' },
+          cleared: { type: 'boolean' },
+          evidence: { type: 'string', maxLength: evidenceMax },
+        },
+      },
+    },
+    testsurf_clearance: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['pattern', 'cleared'],
+        properties: {
+          pattern: { type: 'string' },
+          cleared: { type: 'boolean' },
+          evidence: { type: 'string', maxLength: evidenceMax },
+        },
+      },
+    },
+  };
+}
+
+function reviewJudgementBlock({ request, scope, gistMax, contracts }) {
+  if (request == null || scope !== 'full') return '';
+  const targets = reviewJudgementTargets(request);
+  let block = '';
+  if (targets.length > 0) {
+    block += '受入条件ごとの判定（ac_results）: 下の一覧の全件を、issues とは別に判定して返せ。ac_index は一覧の値をそのまま返す'
+      + '（actor は agent: worktree 内で満たせる / human: 人手・staging・本番など worktree の外の作業が要る）。\n'
+      + `${JSON.stringify(targets)}\n`
+      + `- 各件に satisfied・gist（その AC が何を求めているかの要旨を日本語 ${gistMax} 字以内。識別子・パスは原文のまま。判定結果や根拠は書かない）・`
+      + 'evidence（file:line・テスト名）を返す。根拠は PR の title・body の記述ではなく、実 diff・実コード・実行したテストに置く。\n'
+      + '- verified_by: テストで実証できるなら "test"、コードを読んでしか判断できないなら "inspection"。"test" のときは test_files / impl_files'
+      + '（その AC を守るテストと対象実装。worktree 相対パス）を挙げる。red→green の証明は呼び出し側が別に行うので、申告だけでよい。\n'
+      + '- observational が true の AC（実行して出力・記録を観測しないと確かめられない）は、verified_by:"test" と test_files / impl_files を'
+      + '挙げたときだけ達成として扱われる。\n'
+      + '- 未達の理由が実装ではなく実行環境（DB コンテナ・ブラウザ等が sandbox 内で動かず、ここでは確かめられない。コード上に未達の根拠が無い）'
+      + 'なら unreachable_env:true を付ける。\n'
+      + '- 修正に回るのは issues に載った指摘だけである。actor が agent の AC を satisfied:false（unreachable_env:true を除く）にしたときは、'
+      + 'その未達を issues にも載せよ。\n'
+      + request.testDiscoveryNote;
+  }
+  if (request.securityFocus.length > 0) {
+    block += `security_focus（danger-grep が realized diff で検出した危険クラス）:\n${JSON.stringify(request.securityFocus)}\n`
+      + `${contracts.security_clearance}\n`;
+  }
+  if (request.testsurfFocus.length > 0) {
+    block += 'testsurf_focus（決定論 test-weakening 検出。test-surface 縮小の疑い — 正当な refactor なら evidence 付きで clear せよ）:\n'
+      + `${JSON.stringify(request.testsurfFocus)}\n`
+      + `${contracts.testsurf_clearance}\n`;
+  }
+  return block;
+}
+
+function reviewJudgementOf({ review, iteration, headSha }) {
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  return {
+    iteration,
+    head_sha: typeof headSha === 'string' && headSha.trim() !== '' ? headSha.trim() : null,
+    ac_results: arr(review?.ac_results),
+    security_clearance: arr(review?.security_clearance),
+    testsurf_clearance: arr(review?.testsurf_clearance),
+  };
+}
+
+function reviewJudgementLogLine({ judgement, request }) {
+  const targets = reviewJudgementTargets(request).length;
+  const unsatisfied = judgement.ac_results.filter((r) => r?.satisfied === false).length;
+  const cleared = (list) => list.filter((c) => c?.cleared === true).length;
+  return `review#${judgement.iteration} の判定（記録のみ）: AC ${judgement.ac_results.length}/${targets} 件（未達 ${unsatisfied}）・`
+    + `security 解除 ${cleared(judgement.security_clearance)}/${request.securityFocus.length}・`
+    + `testsurf 解除 ${cleared(judgement.testsurf_clearance)}/${request.testsurfFocus.length}`;
+}
+// ==== END inline: _lib/review-judgement.mjs ====
 // ==== BEGIN inline: _lib/review-delta.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 const SHA_RE = /^[0-9a-f]{7,40}$/i;
 
@@ -1526,6 +1687,12 @@ const REVIEW = {
     // 検証根拠の箇条書き（1 項目 1 文）。summary は結論 1-2 文に留める
     verification_evidence: { type: 'array', maxItems: 6, items: { type: 'string', maxLength: 120 } },
   },
+}
+
+// 判定を求める run の full review の schema。判定を返せるのは PR 全体を読む round だけなので、delta / remerge の round は REVIEW のまま
+const REVIEW_WITH_JUDGEMENT = {
+  ...REVIEW,
+  properties: { ...REVIEW.properties, ...reviewJudgementSchemaProperties({ gistMax: AC_GIST_MAX, evidenceMax: EVAL_EVIDENCE_MAX }) },
 }
 
 // deferred_security_ids: security review の指摘のうち、fix が直さずに人の判断に返したものの番号（指摘行の `[S1]` の S1。無ければ []）。
@@ -2598,6 +2765,8 @@ if (isoProbe && isoProbe.written === false) {
 if (!isoProbe) log('⚠️ isolation probe 自体が失敗 — 書き込み可否を診断できず（fail-open で続行）')
 
 let lastReview = null
+// 直近の full review が返した判定（JUDGEMENT のある run だけ。_lib/review-judgement.mjs の reviewJudgementOf）。head_sha はその review が見た head
+let reviewJudgement = null
 let lgtm = false
 let i = 0
 let terminal = null              // 早期終端理由（stuck / fix_failed）。null なら lgtm / max_reached で判定
@@ -2992,10 +3161,10 @@ async function callFixAgent(prompt, i) {
 // review agent の throw（StructuredOutput 契約違反等の harness 例外）と null（schema 不一致）を
 // 同一の契約失敗として扱い、呼び出しごと最大 1 回だけ同一 prompt で再試行する。
 // retry 後も失敗なら null を返し、呼び出し側が status:'review_contract_error' で graceful に終了する。
-async function callReviewAgent(prompt, label) {
+async function callReviewAgent(prompt, label, schema = REVIEW) {
   let review = null
   try {
-    review = await trackedAgent(prompt, { agentType: 'pr-reviewer', schema: REVIEW, label, phase: 'Iterate' })
+    review = await trackedAgent(prompt, { agentType: 'pr-reviewer', schema, label, phase: 'Iterate' })
   } catch (e) {
     log(`⚠️ ${label} が例外を投げた（StructuredOutput 契約違反等）: ${e?.message ?? e}`)
   }
@@ -3003,7 +3172,7 @@ async function callReviewAgent(prompt, label) {
     reviewNullRetries++
     log(`⚠️ ${label} が結果を返さず — 同一 prompt で 1 回だけ再試行する（schema-retry）`)
     try {
-      review = await trackedAgent(prompt, { agentType: 'pr-reviewer', schema: REVIEW, label: `${label}-schema-retry`, phase: 'Iterate' })
+      review = await trackedAgent(prompt, { agentType: 'pr-reviewer', schema, label: `${label}-schema-retry`, phase: 'Iterate' })
     } catch (e) {
       log(`⚠️ ${label}-schema-retry も例外: ${e?.message ?? e}`)
     }
@@ -3560,6 +3729,7 @@ for (i = 1; i <= MAX; i++) {
     + `summary は結論 1-2 文に留めよ。検証した根拠（テスト実行・diff 照合・edge case 確認等）は verification_evidence に 1 項目 1 文の配列で列挙せよ。\n`
     // remerge round も読む範囲が PR 全体ではないので、AC は delta round と同じく既出 findings の解消確認にだけ使わせる
     + acceptanceCriteriaBlock(ACCEPTANCE_CRITERIA, { scope: roundScope === 'full' ? 'full' : 'delta' })
+    + reviewJudgementBlock({ request: JUDGEMENT, scope: roundScope, gistMax: AC_GIST_MAX, contracts: { security_clearance: SECURITY_CLEARANCE_CONTRACT, testsurf_clearance: TESTSURF_CLEARANCE_CONTRACT } })
     + priorFindingsBlock({ prior, reason: reviewScope.reason })
   remergeSha = null
   // review#i と ci-check#i を parallel() で同時に起動する。ci-check は review の結果に依存しないので、
@@ -3574,7 +3744,8 @@ for (i = 1; i <= MAX; i++) {
   // 同じ head（shaNow）に対して起動し、review の decision を待たない（securityRound も throw しない）。結果は LGTM の
   // 候補の round では securityGate に、critical/major があれば下の fix#i に渡す
   const secParallel = securityTarget
-  const thunks = [() => callReviewAgent(reviewPrompt, `review#${i}`)]
+  const judgedRound = JUDGEMENT != null && roundScope === 'full'
+  const thunks = [() => callReviewAgent(reviewPrompt, `review#${i}`, judgedRound ? REVIEW_WITH_JUDGEMENT : REVIEW)]
   if (ciParallelLaunched) {
     thunks.push(async () => ciRelayResult(await failOpenAgent(
       ciCheckPrompt({ pr: PR, repo: REPO, exclude: CI_EXCLUDE }),
@@ -3605,6 +3776,10 @@ for (i = 1; i <= MAX; i++) {
     break
   }
   lastReview = review
+  if (judgedRound) {
+    reviewJudgement = reviewJudgementOf({ review, iteration: i, headSha: shaNow })
+    log(reviewJudgementLogLine({ judgement: reviewJudgement, request: JUDGEMENT }))
+  }
 
   // route は blocking（critical / major）の件数だけで決まる。decision は表示・記録専用で、approve と blocking が
   // 同居しても再 review せず fix loop に送る。history には reviewer が返した decision をそのまま残す。
@@ -4124,6 +4299,8 @@ return {
   security_review: securityReview,
   // 「画面の変化」の一覧 { changed, notes }（最終の head の PR の差分から作る。宣言の無い run は null）。dev-flow は PR 本文の作り直しに使う
   visual_snapshots: visualSnapshotsFinal,
+  // 直近の full review が返した受入条件ごとの判定と seed の解除（args.judgement を受けた run だけ。full review が応答しなかった run は null）
+  ...(JUDGEMENT ? { judgement: reviewJudgement } : {}),
   // LGTM 後の CI_VERIFY.checks の待ち結果（args.ci_verify を受けた run だけ）。dev-flow が ci の AC の判定に使う
   ...(CI_VERIFY ? {
     ci_verify: {
