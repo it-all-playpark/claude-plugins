@@ -2271,6 +2271,9 @@ function buildDevflowSummaryBody({
     referenceLines.push(`- テストコマンド: ${testCommandsLine(testCommands)}`);
   }
   referenceLines.push(...conflictResolvedLines(conflictAutoresolve));
+  if (securityReview && securityReview.target === true && securityReview.codex_fallback > 0) {
+    referenceLines.push(`- 敵対的 security review: ${Number.isFinite(securityReview.rounds) ? securityReview.rounds : 0} 回のうち ${securityReview.codex_fallback} 回は Codex で判定できず、Claude の security-reviewer が判定した`);
+  }
   if (finalReconcile != null && finalReconcile !== 'skipped') {
     const t = finalTestGreen === true ? finalGreenCell : finalTestGreen === false ? RED_CELL : '不明';
     referenceLines.push(`- Final reconcile (pr-iterate fix 後の最終 tree 再検証): ${finalReconcile} — final test: ${t}` + (finalAcReconcile != null ? `, final AC: ${finalAcReconcile}` : ''));
@@ -4226,6 +4229,8 @@ const securityReviewFinal = {
   minor: iterate?.security_review?.minor ?? 0,
   // fix が直さずに人の判断に返した security の指摘の件数。終端サマリーの security_review_unresolved の「現状」に件数だけを出す
   deferred: iterate?.security_review?.deferred ?? 0,
+  // Codex 経路の run で、Codex で判定できずに security-reviewer（Claude）が判定した round の数。終端サマリーの「参考」に回数だけを出す
+  codex_fallback: iterate?.security_review?.codex_fallback ?? 0,
 }
 const securityReviewUnresolved = securityReviewFinal.target && securityReviewFinal.status !== 'cleared'
 if (securityReviewUnresolved) log(`⚠️ security review: 対象だが今の PR head で clear になっていない（iterate status=${iterate?.status ?? 'null'} / security status=${securityReviewFinal.status}）— HOLD`)

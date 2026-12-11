@@ -9,6 +9,8 @@
 //   (e) pr-iterate が review 前に止めた理由（security_review.stop_reason）を引き継ぎ、終端サマリーを出し分ける（issue #1082）
 //   (f) fix が人の判断に返した security の指摘の件数（security_review.deferred）を引き継ぎ、終端サマリーに件数を出す（issue #1121）
 //   (g) prerun が読んだ security review の CLI の opt-in（args.setup.security_reviewer）を args.security_reviewer で渡す（issue #1125）
+//   (h) Codex で判定できずに security-reviewer が判定した round の数（security_review.codex_fallback）を引き継ぎ、clear の run でも
+//       終端サマリーの「参考」に回数を出す
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
@@ -131,4 +133,19 @@ test('[devflow-security-review] (f) securityReviewFinal は nested pr-iterate �
   // deferred の無い返り値は 0
   const none = await run({ iterate: { status: 'max_reached', iterations: 2, fixes_applied: 1, security_review: sr('unresolved') } });
   assert.equal(none.result.security_review.deferred, 0);
+});
+
+test('[devflow-security-review] (h) securityReviewFinal は nested pr-iterate の security_review.codex_fallback を受け取り、clear の run でも「参考」に回数を出す', async () => {
+  const LINE = '- 敵対的 security review: 2 回のうち 2 回は Codex で判定できず、Claude の security-reviewer が判定した';
+  const fallback = await run({ setup: { security_reviewer: 'codex' }, iterate: { status: 'lgtm', fixes_applied: 0, security_review: sr('cleared', { critical: 0, codex_fallback: 2 }) } });
+  assert.equal(fallback.result.security_review.codex_fallback, 2);
+  assert.ok(!codes(fallback.result).includes('security_review_unresolved'), '表示だけで gate には使わない');
+  const body = fallback.calls.find((c) => c.label === 'post-summary').prompt;
+  assert.ok(body.includes(LINE), body.slice(0, 4000));
+  // codex_fallback の無い返り値・0 の返り値は行を出さない
+  for (const extra of [{}, { codex_fallback: 0 }]) {
+    const none = await run({ setup: { security_reviewer: 'codex' }, iterate: { status: 'lgtm', fixes_applied: 0, security_review: sr('cleared', { critical: 0, ...extra }) } });
+    assert.equal(none.result.security_review.codex_fallback, 0);
+    assert.ok(!none.calls.find((c) => c.label === 'post-summary').prompt.includes('Codex で判定できず'));
+  }
 });

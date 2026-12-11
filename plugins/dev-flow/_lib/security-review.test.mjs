@@ -117,6 +117,20 @@ test('[security-review][2] Codex 用の diff と前回の未解消の指摘は�
   assert.ok(p.includes(`reviewed_sha は DATA 区間の head_sha（${HEAD}）を一字一句そのまま写す`));
 });
 
+test('[security-review][2] 中身を外した画像の一覧は DATA 区間の diff の前に置き、扱いを入力の節に書く。一覧が無い run の prompt は変えない', () => {
+  const diff = 'diff --git a/src/x.sh b/src/x.sh\n+echo hi\n';
+  const elidedImages = [{ path: 'shots/a b.png', status: 'M', kind: 'png', old_oid: 'a'.repeat(40), old_size: 10, new_oid: 'b'.repeat(40), new_size: 12 }];
+  const p = codexSecurityReviewPrompt({ pr: 5, headSha: HEAD, diff, elidedImages });
+  assert.ok(p.endsWith(`<<<SECURITY_REVIEW_DATA_BEGIN>>>\nhead_sha: ${HEAD}\nverify_items: []\nelided_images: ${JSON.stringify(elidedImages)}\ndiff:\n${diff}`), p.slice(-500));
+  const head = p.slice(0, p.lastIndexOf('\n<<<SECURITY_REVIEW_DATA_BEGIN>>>\n'));
+  assert.ok(head.includes('- elided_images: diff から中身を省いた画像ファイル'), '入力の節に一覧の説明が無い');
+  assert.ok(head.includes('中身は review できない') && head.includes('これらのファイルを実行する・source する・コードや設定として読み込む経路を作るなら、その変更を指摘する'));
+  assert.ok(!head.includes('shots/a b.png'), 'PR が決めた path は DATA 区間の外に置かない');
+  const plain = codexSecurityReviewPrompt({ pr: 5, headSha: HEAD, diff });
+  assert.equal(codexSecurityReviewPrompt({ pr: 5, headSha: HEAD, diff, elidedImages: [] }), plain);
+  assert.ok(!plain.includes('elided_images'));
+});
+
 // ---- (3) 起動形と hook ----
 
 test('[security-review][3] codexSecurityReviewCommand は先頭トークン codex の固定形で、-C・指示ファイル・schema・-o をすべて保存先の中に置く', () => {

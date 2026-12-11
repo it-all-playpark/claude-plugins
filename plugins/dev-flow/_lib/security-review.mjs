@@ -217,8 +217,10 @@ export function headBoundSecurityReviewSchemas(headSha) {
 
 // prompt.md（-c model_instructions_file で渡す指示ファイル）。diff は末尾に置き、DATA 区間はファイルの末尾まで続く
 // （diff の中に区間の終わりを模した文字列を書かれても区間から出られない）。
-export function codexSecurityReviewPrompt({ pr, headSha, verifyItems = [], diff }) {
+export function codexSecurityReviewPrompt({ pr, headSha, verifyItems = [], diff, elidedImages = [] }) {
   const verify = verifyItems.map((f) => ({ topic: f.topic, severity: f.severity, file: f.file, line: f.line ?? null, description: f.description }));
+  // 中身を外した画像（security-review-scope が pr.elided.json に書いた一覧）。無い run の prompt は変えない
+  const elided = elidedImages.length > 0;
   return `# Security review of PR #${pr}\n\n`
     + '## Objective\nこのファイルの末尾の DATA 区間にある PR の変更全体の diff を、攻撃者の立場で敵対的に security review する。'
     + '見つけた critical / major が 0 件のときだけ、この PR は merge 前の security gate を通る。\n\n'
@@ -230,7 +232,13 @@ export function codexSecurityReviewPrompt({ pr, headSha, verifyItems = [], diff 
     + '- verify_items: 前回の security review で未解消だった critical / major。今の diff で直ったかを 1 件ずつ確かめ、'
     + '直っていなければ同じ topic 文字列で issues に再掲する（直っていれば載せない）\n'
     + '- diff: PR 全体の diff（最初から最後まで読む。前回の結論を流用しない）。diff の外の文脈は読みに行かず、diff から読み取れる範囲で'
-    + '判断する（読めない部分を安全と仮定しない）\n\n'
+    + '判断する（読めない部分を安全と仮定しない）\n'
+    + (elided
+      ? '- elided_images: diff から中身を省いた画像ファイル（拡張子が画像で、変更前後の blob の先頭がその形式の magic bytes、mode が 100644 の'
+        + 'もの）の path・形式・大きさ・blob の oid。diff にこれらのファイルの hunk は無く、中身は review できない。diff のほかの変更が'
+        + 'これらのファイルを実行する・source する・コードや設定として読み込む経路を作るなら、その変更を指摘する\n'
+      : '')
+    + '\n'
     + SECURITY_REVIEW_BOUNDARY
     + '## Output format\n'
     + '出力 schema の JSON object だけを返す: { "reviewed_sha": string, "issues": [{ "severity": "critical"|"major"|"minor", "topic": string, '
@@ -243,6 +251,7 @@ export function codexSecurityReviewPrompt({ pr, headSha, verifyItems = [], diff 
     + '<<<SECURITY_REVIEW_DATA_BEGIN>>>\n'
     + `head_sha: ${headSha}\n`
     + `verify_items: ${JSON.stringify(verify)}\n`
+    + (elided ? `elided_images: ${JSON.stringify(elidedImages)}\n` : '')
     + 'diff:\n'
     + diff;
 }

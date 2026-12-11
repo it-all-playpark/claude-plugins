@@ -141,6 +141,7 @@ pr-iterate      → security-pr-head#i → security-pr-fetch#i → security-scop
                   中継のコマンドと返り値は hook が縛るので、中継が PR の CLAUDE.md を受け取っても判定を偽れない）:
                   security-codex-prep#i（security-codex-relay）: `security-review-codex-prep <保存先> <head> <PR>[ --verify-from <前回の保存先>]`
                     → 保存先に prompt.md（prompt + diff）・strict 形の schema.json・空の cwd/ を作る（どれかか result.json が既にあれば作らない）
+                    → 保存先に pr.elided.json があれば、diff は pr.codex.diff（中身を外した画像を除いた diff）を使い、一覧を DATA 区間に入れる
                   security-review-codex#i（security-codex-relay）: 固定形の `codex exec ... -C <保存先>/cwd ... -o <保存先>/result.json "<固定文>"`
                     （先頭トークンが codex の単文。返り値は使わない）
                   security-codex-verdict#i（security-codex-relay）: `security-review-codex-result <保存先> <head>`（自由文を出さない判定）
@@ -178,6 +179,17 @@ pr-iterate      → security-pr-head#i → security-pr-fetch#i → security-scop
   spawn しない（R1）。品質ゲート agent なので `opts.model` を渡さない
 - 返り値 `security_review` の `critical` / `major` は判定役が real とした件数、`downgraded` は最後の review で下げた件数。pr-iterate の
   終端サマリーの Security review の行に件数だけを出す
+- 返り値 `security_review` の `codex_fallback` は、Codex で判定できずに security-reviewer が判定した round の数。clear の表示と件数だけでは
+  設定した reviewer と別の reviewer の判定であることが読めないので、1 以上なら pr-iterate の終端サマリーの Security review の行と
+  dev-flow の終端サマリーの「参考」に回数を出す（gate には使わない）。`run-metrics.sh` が `outcome.security_review` に記録する
+- Codex の入力から画像の中身を外す: diff は `--text` で取るので画像の中身が行として入り、基準画像を多く変える PR では prompt.md が codex の
+  入力の上限を超え、コードの変更も 1 行も review されないまま Claude 経路に倒れる。`security-review-scope --save-diff` は、追加・変更・削除で
+  ある側の mode が 100644、拡張子が png / jpg / jpeg / gif / webp、ある側の blob の先頭がその形式の magic bytes のファイルだけを git の
+  pathspec で除いた `pr.codex.diff` と、その一覧 `pr.elided.json`（path・形式・大きさ・blob の oid）を保存先に書く。規則は
+  `_lib/security-review-scope.mjs` の `elidedImages`。拡張子と属性は PR が決められるので中身で確かめ、除いた後のファイル一覧が
+  「全体 − 外した画像」と一致しなければ書かない（画像の path を除く pathspec は、その path をディレクトリにした配下のファイルにも当たる）。対象の判定と `pr.diff`
+  （判定役と Claude 経路が読む全文）は変えない。外した画像の中身は Codex 経路では誰も読まないので、prompt は一覧を渡し、ほかの変更が
+  それを実行・読み込みする経路を指摘させる。一覧を読めない round は全文に戻さず、Claude 経路に倒す（`codex_fallback` に出る）
 - Codex 経路の前提: codex は Claude の sandbox の中で動かす（`excludedCommands` に入れない）。sandbox の通信許可に Codex の
   API のホスト、書き込み許可に Codex の設定ディレクトリ（環境変数 CODEX_HOME）が要る — 手順は `pr-iterate/SKILL.md`。plugin は
   codex の実体の置き場所や出力先を検査しない（sandbox の外で動かす経路を持たないので、検査する理由が無い）

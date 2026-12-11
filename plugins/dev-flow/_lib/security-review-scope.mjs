@@ -313,3 +313,94 @@ export function securityReviewScope({ patch, names, imports = [] } = {}) {
   if (reasons.length > 0) return targetOf(reasons, names, imported);
   return { target: false, reasons: [], codes: [], files: names, reviewer_context_changed: contextChanged(names, imported) };
 }
+
+// ---- Codex 経路の入力から中身を外す画像 ----
+// Codex の review は prompt.md に diff 全文を持つ。diff は --text で取るので画像の中身が行として入り、基準画像を多く変える
+// PR では codex の入力の上限を超えて、コードの変更も 1 行も review されないまま Claude 経路に倒れる。中身を外すのは下の条件を
+// すべて満たすファイルだけで、対象の判定（securityReviewScope）と保存する pr.diff（判定役と Claude 経路が読む全文）は変えない:
+//   - 追加・変更・削除（type の変更は除く）で、ある側の mode がどちらも 100644（実行ビット・symlink・submodule は外さない）
+//   - 拡張子が ELIDED_IMAGE_EXTS にあり、ある側の blob の先頭がその拡張子の形式の magic bytes
+//     （拡張子と git の属性は PR が決められるので、中身で確かめる。SVG は文字で script を持てるので入れない）
+// 外したファイルは path・形式・大きさ・blob の oid を Codex に渡し、ほかの変更がそれを実行・読み込みする経路を指摘させる。
+export const ELIDED_IMAGE_EXTS = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', webp: 'webp' };
+
+// blob の先頭 12 byte から画像の形式を返す（どれでもなければ null）。
+export function imageKindOfHead(head) {
+  if (!(head instanceof Uint8Array)) return null;
+  const at = (i, bytes) => bytes.every((b, k) => head[i + k] === b);
+  if (head.length >= 8 && at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'png';
+  if (head.length >= 3 && at(0, [0xff, 0xd8, 0xff])) return 'jpeg';
+  if (head.length >= 6 && at(0, [0x47, 0x49, 0x46, 0x38]) && (head[4] === 0x37 || head[4] === 0x39) && head[5] === 0x61) return 'gif';
+  if (head.length >= 12 && at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'webp';
+  return null;
+}
+
+// `git diff --raw -z --no-renames --no-abbrev <from> <to>` の出力を {path, status, oldMode, newMode, oldOid, newOid} の配列にする。
+// 読めない record があれば null（呼び出し側は中身を外さない）。
+export function parseRawDiff(raw) {
+  const parts = String(raw).split('\u0000');
+  if (parts[parts.length - 1] === '') parts.pop();
+  if (parts.length % 2 !== 0) return null;
+  const records = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const m = parts[i].match(/^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40,64}) ([0-9a-f]{40,64}) ([A-Z])$/);
+    if (!m || parts[i + 1] === '') return null;
+    records.push({ path: parts[i + 1], status: m[5], oldMode: m[1], newMode: m[2], oldOid: m[3], newOid: m[4] });
+  }
+  return records;
+}
+
+const ABSENT_MODE = '000000';
+const elidedExtKind = (path) => {
+  const base = String(path).split('/').pop();
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const ext = base.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(ELIDED_IMAGE_EXTS, ext) ? ELIDED_IMAGE_EXTS[ext] : null;
+};
+
+// 中身を外す候補（拡張子・status・mode まで。中身は見ていない）。返り値の sides は確かめる blob の oid。
+export function elidedImageCandidates(records) {
+  const out = [];
+  for (const r of Array.isArray(records) ? records : []) {
+    const kind = elidedExtKind(r.path);
+    if (kind == null) continue;
+    const modes = { A: [ABSENT_MODE, REGULAR_FILE_MODE], M: [REGULAR_FILE_MODE, REGULAR_FILE_MODE], D: [REGULAR_FILE_MODE, ABSENT_MODE] }[r.status];
+    if (modes == null || r.oldMode !== modes[0] || r.newMode !== modes[1]) continue;
+    out.push({ path: r.path, status: r.status, kind, oldOid: r.status === 'A' ? null : r.oldOid, newOid: r.status === 'D' ? null : r.newOid });
+  }
+  return out;
+}
+
+// 候補のうち、ある側の blob がすべて「type が blob で、先頭が kind の magic bytes」のものを返す。
+// blobOf(oid) は {type, size, head}（head は先頭 12 byte 以上）か、読めなければ null。
+export function elidedImages(candidates, blobOf) {
+  const out = [];
+  for (const c of candidates) {
+    const sides = [c.oldOid, c.newOid].map((oid) => (oid == null ? null : blobOf(oid)));
+    const ok = [c.oldOid, c.newOid].every((oid, i) => oid == null
+      || (sides[i] != null && sides[i].type === 'blob' && Number.isSafeInteger(sides[i].size) && imageKindOfHead(sides[i].head) === c.kind));
+    if (!ok) continue;
+    out.push({
+      path: c.path, status: c.status, kind: c.kind,
+      old_oid: c.oldOid, old_size: c.oldOid == null ? null : sides[0].size,
+      new_oid: c.newOid, new_size: c.newOid == null ? null : sides[1].size,
+    });
+  }
+  return out;
+}
+
+// pr.elided.json（security-review-scope が書き、Codex 経路の prep が読む）の形を確かめる。合わなければ null。
+export function parseElidedImages(value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const kinds = new Set(Object.values(ELIDED_IMAGE_EXTS));
+  const side = (oid, size) => (oid === null && size === null) || (typeof oid === 'string' && /^[0-9a-f]{40,64}$/.test(oid) && Number.isSafeInteger(size) && size >= 0);
+  const out = [];
+  for (const e of value) {
+    if (e == null || typeof e !== 'object' || typeof e.path !== 'string' || e.path === '' || !['A', 'M', 'D'].includes(e.status) || !kinds.has(e.kind)) return null;
+    if (!side(e.old_oid, e.old_size) || !side(e.new_oid, e.new_size) || (e.old_oid === null) !== (e.status === 'A') || (e.new_oid === null) !== (e.status === 'D')) return null;
+    out.push({ path: e.path, status: e.status, kind: e.kind, old_oid: e.old_oid, old_size: e.old_size, new_oid: e.new_oid, new_size: e.new_size });
+  }
+  return out;
+}
+
