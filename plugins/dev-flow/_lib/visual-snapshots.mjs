@@ -1,9 +1,9 @@
 // visual-snapshots: repo が "dev-flow".visual_snapshots（基準画像を撮り直すコマンドと基準画像のディレクトリ paths）を宣言した
-// run で、基準画像を撮り直す経路の部品。dev-flow-evaluate（Evaluate の各評価の前）と pr-iterate（各 review の前）が使う。
+// run で、基準画像を撮り直す経路の部品。dev-flow-evaluate（PR を作る前）と pr-iterate（各 review の前）が使う。
 //
 // 撮影の単位は worktree の tree OID（worktree-diff-hash。staged + unstaged + untracked）。撮影の前に tree を取り、最後に撮影した
 // tree と違えば、宣言コマンドを plugin bin/ の local-verify（paths のある宣言。切り離した実行・使い捨て DB・上限時間）で
-// head の worktree に対して実行する。evaluate は評価の前に撮るので、変わった PNG は評価される tree に入る。pr-iterate は
+// head の worktree に対して実行する。dev-flow-evaluate は PR を作る前に撮るので、変わった PNG は PR の最初の commit に入る。pr-iterate は
 // review の前に撮り、変わった PNG を commit・push してから review するので、review は撮り直した PNG を含む head を見る。
 //   passed: command が変えたのは paths の下の PNG だけ（local-verify が確かめた）→ PNG を worktree に残す
 //   failed / timeout / unavailable / error: 表示だけ（fail-open）。その撮影の PNG は入れず（local-verify が worktree を
@@ -85,17 +85,17 @@ export function visualSnapshotsOutcome(res, verdict, timeoutSeconds) {
   return { captured: false, tree, restored: typeof snap?.restored === 'boolean' ? snap.restored : null, note }
 }
 
-// evaluator の prompt に足す注記（宣言のある run だけ）。撮影が入れた PNG は plan にも PR 本文のプレビューにも無いので、
-// 実装エージェントの宣言外変更として指摘させない。画像の中身は evaluator ではなく人間が PR の画像差分で確かめる。
-export function visualSnapshotsEvalNote(decl) {
+// 判定を返す full review の prompt に足す注記（宣言のある run だけ）。撮影が入れた PNG は実装エージェントの変更ではないので、
+// 宣言外の変更・concern の未解消として指摘させない。画像の中身は判定役ではなく人間が PR の画像差分で確かめる。
+export function visualSnapshotsJudgeNote(decl) {
   if (decl == null || !Array.isArray(decl.paths)) return ''
-  return `visual_snapshots: realized diff のうち ${JSON.stringify(decl.paths)} の下の PNG は、パイプラインが評価の前に撮影コマンドで撮り直した基準画像で、`
-    + `実装エージェントの変更ではない。plan に無いことを指摘にせず、画像の中身も判定しない（人間が PR の Files changed の画像差分で確かめる）。\n`
+  return `visual_snapshots: PR の差分のうち ${JSON.stringify(decl.paths)} の下の PNG は、パイプラインが撮影コマンドで撮った基準画像で、`
+    + `実装エージェントの変更ではない。指摘にせず、画像の中身も判定しない（人間が PR の Files changed の画像差分で確かめる）。\n`
 }
 
 // コードを変える agent（dev-implementer・pr-fixer）の prompt に足す指示（宣言のある run だけ。無ければ空文字）。撮影シナリオは
 // repo が用意した分しか画面を写さないので、変えた画面を写すシナリオが無いと基準画像が変わらず、PR の画像差分に何も出ない。
-// シナリオの書き方・置き場所は repo のものに従わせ、PNG は書かせない（撮影と commit は Evaluate と pr-iterate の撮影が行う）。
+// シナリオの書き方・置き場所は repo のものに従わせ、PNG は書かせない（撮影と commit は PR の前の撮影と pr-iterate の撮り直しが行う）。
 export function visualSnapshotsScenarioNote(decl) {
   if (decl == null || !Array.isArray(decl.paths)) return ''
   return `visual_snapshots: この repo は撮影シナリオで基準画像（${JSON.stringify(decl.paths)} の下の PNG）を撮り、PR の画像差分で画面の変化を見せる。`
@@ -181,7 +181,7 @@ export function visualSnapshotsRunState(lastTree = null) {
 
 // 1 回の撮影: tree を取り、最後に撮影した tree と違えば宣言コマンドを local-verify で実行する。
 //   readTree(when): 今の worktree の tree OID（取れなければ null）。when は 'before' | 'after'
-//   at: log に出す「どの処理の前か」（eval#1・review#2 等）、carryOn: 失敗しても続ける処理の呼び名
+//   at: log に出す「どの処理の前か」（PR 作成・review#2 等）、carryOn: 失敗しても続ける処理の呼び名
 // start には検証済みの宣言を --config-pct で渡す（worktree の設定ファイルは読ませない）。stop は finally で必ず呼ぶ
 // （呼ばれなくても supervisor の trap が DB の削除と worktree の後始末をする）。途中の例外もここで受けて理由にする —
 // 表示だけの処理の失敗で呼び出し元を止めない。

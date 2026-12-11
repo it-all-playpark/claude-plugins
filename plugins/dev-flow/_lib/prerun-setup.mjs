@@ -223,7 +223,7 @@ export function normalizeLocalVerify(raw) {
   };
 }
 
-// visual_snapshots（issue #1410）: prerun が検証済みの "dev-flow".visual_snapshots。dev-flow-evaluate が Evaluate の各評価の前に
+// visual_snapshots（issue #1410）: prerun が検証済みの "dev-flow".visual_snapshots。dev-flow-evaluate が PR を作る前に
 // command を local-verify で実行し、paths の下で変わった PNG を PR に入れる。未設定（null / 欠落）は null。
 export function normalizeVisualSnapshots(raw) {
   if (raw == null) return null;

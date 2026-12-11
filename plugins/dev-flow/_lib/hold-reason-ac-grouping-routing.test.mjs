@@ -1,38 +1,30 @@
 // 同じ AC に紐づく ledger 未収束・ESCALATE・AC 未達を終端サマリーで 1 行にまとめる経路を VM 実行で pin する（issue #794）。
-//   PR #788 型: evaluator が AC#2 に紐づく escalate feedback（ac_index: 1）を返し、pr-iterate の fix 後に
+//   PR #788 型: review の判定が AC#2 に紐づく escalations（ac_index: 1）を返し、pr-iterate の fix 後に
 //   Final AC reconcile が AC#2 を不成立と判定 → AC-FINAL-2（critical）+ escalate + エージェント AC 未達の 3 理由で HOLD。
 //   (A) HOLD 理由表・要対応表とも AC#2 の 1 行にまとまり、元の reason code が内訳に残る。merge tier と code 集合は不変
-//   (B) feedback に ac_index が無い / 範囲外なら escalate は AC に紐づかず、従来どおりの escalate 行で出る
+//   (B) escalations に ac_index が無い / 範囲外なら escalate は AC に紐づかず、従来どおりの escalate 行で出る
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prerunAnalyze } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prerunAnalyze, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
 
 const ACS = ['worker 数の上限を設定で変えられる', '上限を超えたら明示エラーを返す'];
-const ESCALATE = {
-  severity: 'major', topic: 'limit-overflow-behavior', dimension: 'ac',
-  description: '上限超過時に待たせるか落とすかは issue に指定がない',
-  escalate: true, escalate_reason: 'preference',
-};
+const ESCALATE = { topic: 'limit-overflow-behavior', reason: 'preference', description: '上限超過時に待たせるか落とすかは issue に指定がない' };
 const HOLD_CODES = ['ledger_unconverged', 'escalate', 'ac_agent_unsatisfied'];
 
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-async function run(escalateFeedback) {
+async function run(escalation) {
   const { ctx, calls } = makeDevFlowSandbox({
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: 1 }),
+    // fix の入った run: review の判定は fix の前のもので、escalations は ledger に積まれ、受入条件は final-ac-reconcile が判定する
+    workflow: prIterateStub({ result: { iterations: 2, fixes_applied: 1 }, judgement: { escalations: [escalation] } }),
     overrides: {
-      'eval#1': {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [escalateFeedback], feedback_level: 'implementation',
-        ac_results: [0, 1].map((i) => ({ ac_index: i, satisfied: true, verified_by: 'inspection', evidence: 'ok' })),
-        security_clearance: [], concern_resolutions: [],
-      },
       'reconcile-sync': { ok: true, head: 'a'.repeat(40) },
       'test#final': { tests: 'passed', green: true, summary: '' },
       'final-ac-reconcile': {
@@ -80,8 +72,8 @@ test('[hold-reason-ac-grouping] (A) 同じ AC に紐づく ledger 未収束・es
 });
 
 test('[hold-reason-ac-grouping] (B) ac_index の無い / 範囲外の escalate は AC に紐づかず、従来どおりの escalate 行で出る', async () => {
-  for (const feedback of [ESCALATE, { ...ESCALATE, ac_index: 9 }]) {
-    const { result, body } = await run(feedback);
+  for (const escalation of [ESCALATE, { ...ESCALATE, ac_index: 9 }]) {
+    const { result, body } = await run(escalation);
     assert.equal(result?.merge_tier, 'HOLD');
     assert.deepEqual(plain(result.merge_tier_hold_reasons.map((r) => r.code)), HOLD_CODES, 'merge tier の code 集合は変わらない');
 
@@ -91,6 +83,6 @@ test('[hold-reason-ac-grouping] (B) ac_index の無い / 範囲外の escalate �
     assert.equal(hold.length, 2);
 
     const required = tableRows(body, '### ⚠️ 要対応');
-    assert.ok(required.includes('| ⚠️ 要判断 | 要判断（advisory ESCALATE） | ac | limit-overflow-behavior — 上限超過時に待たせるか落とすかは issue に指定がない | 未判断 | 要判断（preference） |'), `escalate 行は従来どおり（現状の既定は「未判断」— issue #829）: ${required.join('\n')}`);
+    assert.ok(required.includes('| ⚠️ 要判断 | 要判断（advisory ESCALATE） | review | limit-overflow-behavior — 上限超過時に待たせるか落とすかは issue に指定がない | 未判断 | 要判断（preference） |'), `escalate 行は従来どおり（現状の既定は「未判断」— issue #829）: ${required.join('\n')}`);
   }
 });

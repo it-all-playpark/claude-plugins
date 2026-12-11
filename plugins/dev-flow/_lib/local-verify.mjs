@@ -1,11 +1,11 @@
 // local-verify: ci の AC（repo の ci_verify で CI の check が判定する AC。issue #861）を、PR を出す前に
 // pg-broker の使い捨て Postgres に向けたローカル実行（plugin bin/ の local-verify）で判定する経路の純関数（issue #863）。
 //
-// Validate が green になった後・Evaluate の前に、ci の AC があり repo が "dev-flow".local_verify を宣言した run だけ
+// Validate が green になった後・Diff triage の前に、ci の AC があり repo が "dev-flow".local_verify を宣言した run だけ
 // local-verify start → wait（終わるまで繰り返す。_lib/bg-job-wait.mjs の waitBgJob）→ stop を exec-proxy で呼ぶ。
 //   passed（exit 0）: ci の AC を satisfied にする（根拠は log_path と exit code）。PR に ci_verify.label は付けるが
 //     pr-iterate は check の結果を待たない（ci_verify.wait:false）
-//   failed（exit 非 0・timeout）: log_tail を付けて dev-implementer に差し戻す。回数は agent AC の差し戻しと同じ
+//   failed（exit 非 0・timeout）: log_tail を付けて dev-implementer に差し戻す。回数は AC コマンドの差し戻しと同じ
 //     AGENT_AC_REIMPL_MAX に含め、上限後も失敗なら ci の AC を agent の未達に数えて ac_agent_unsatisfied で HOLD
 //   unavailable（pg-broker のソケットに届かない・DB を確保できない）/ error（proxy の応答が無い・宣言不正等）:
 //     fail-open。従来どおり pr-iterate が LGTM 後に CI の check を待って判定する。理由は終端サマリーに 1 行出す
@@ -17,7 +17,7 @@
 // build 設定・テストは PR が書き換えられるので、exit 0 で ac_human_pending の HOLD を外すと PR の内容で gate を誘導できる
 // （incentive-structural）。
 //   Validate green 後に 1 本ずつ実行する（acVerifyValidateAction）。failed / timeout は log_tail を付けて dev-implementer へ
-//     差し戻す（AGENT_AC_REIMPL_MAX を ci の AC・Evaluate と共有）。上限後も失敗なら agent の未達（ac_agent_unsatisfied）。
+//     差し戻す（AGENT_AC_REIMPL_MAX を ci の AC と共有）。上限後も失敗なら agent の未達（ac_agent_unsatisfied）。
 //     passed / unavailable / error は人手 AC（ac_human_pending）のまま
 //   Final reconcile は passed を出した tree と最終 tree が異なるときだけ再実行する（acVerifyFinalAction。ci の AC の
 //     tree_hash の突合と同じ規則）。最終 tree で passed の AC だけ、コマンド・exit code・log_path を終端サマリーのその AC の
@@ -113,7 +113,7 @@ export function acVerifyConfig(frozen) {
 
 // Validate green 後の 1 回の実行結果（localVerifyVerdict の値）を経路に畳む。
 //   'passed': 開示の候補（Final reconcile で最終 tree と突き合わせる。人手 AC のまま）
-//   'reimpl': failed / timeout で差し戻し回数（reimplCount。ci の AC・Evaluate と共有）が reimplMax 未満 → log_tail を付けて差し戻す
+//   'reimpl': failed / timeout で差し戻し回数（reimplCount。ci の AC と共有）が reimplMax 未満 → log_tail を付けて差し戻す
 //   'failed': 差し戻し上限後も失敗 → agent の未達（ac_agent_unsatisfied）
 //   'human': unavailable / error / running（終わらない）→ 人手 AC のまま（差し戻さず、開示もしない）
 // reimplMax は呼び出し側が AGENT_AC_REIMPL_MAX を渡す（本ファイルは ac-actor.mjs を import できないため）。

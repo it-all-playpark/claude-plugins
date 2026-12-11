@@ -1,11 +1,11 @@
 // _lib/ac-actor.test.mjs
-// AC の actor 分類（agent / human / ci）と、ac_results の actor 別集計・差し戻し用 fix_feedback の pin（issue #747 / #861）。
+// AC の actor 分類（agent / human / ci）と、ac_results の actor 別集計の pin（issue #747 / #861）。
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AC_ACTORS, AGENT_AC_REIMPL_MAX, classifyAcActor, acActorsOf, unsatisfiedAcByActor, agentAcFeedback, matchesCiVerify, ciAcIndexes, applyCiAcResults, unsatisfiedCiAcIndexes, dropCiAcFeedback, classifyAcScope, mixedScopeAcReasons, deterministicAcIndexes, demoteUnprovenObservationalAc, isReimplUnfixableGap, proofMissingAgentAcIndexes, resolveAcObservational, acObservationalPrompt, hasJudgedHumanAcGap, freezeAcVerify, acVerifyCandidateIndexes, testRunAcDisclosures } from './ac-actor.mjs';
+import { AC_ACTORS, AGENT_AC_REIMPL_MAX, classifyAcActor, acActorsOf, unsatisfiedAcByActor, matchesCiVerify, ciAcIndexes, applyCiAcResults, unsatisfiedCiAcIndexes, classifyAcScope, mixedScopeAcReasons, deterministicAcIndexes, demoteUnprovenObservationalAc, isReimplUnfixableGap, resolveAcObservational, acObservationalPrompt, hasJudgedHumanAcGap, freezeAcVerify, acVerifyCandidateIndexes, testRunAcDisclosures } from './ac-actor.mjs';
 import { KNOWN_OBSERVATIONAL_ACS } from './test-helpers/observational-ac-controls.mjs';
 
 // repo 内外が混ざった AC（テスト・README・rules の削除と dotfiles の excludedCommands の変更を 1 つに書いたもの）
@@ -37,7 +37,7 @@ test('[ac-actor] inline code で引用しただけの `（人手）` は human �
   assert.equal(classifyAcActor('`staging` ラベルの付いた PR を skip する'), 'agent');
 });
 
-test('[ac-actor] 空・非文字列は agent（判定できない AC は差し戻し側に倒す）', () => {
+test('[ac-actor] 空・非文字列は agent（判定できない AC は実装の取りこぼし側に倒す）', () => {
   assert.equal(classifyAcActor(''), 'agent');
   assert.equal(classifyAcActor(null), 'agent');
   assert.deepEqual(AC_ACTORS, ['agent', 'human', 'ci']);
@@ -149,12 +149,6 @@ test('[ac-actor] ci の AC: local-verify の結果（source:local）なら verif
   assert.match(failed[1].evidence, /exit 1（差し戻し上限まで直らなかった）: \/wt\//);
 });
 
-test('[ac-actor] dropCiAcFeedback: ci の AC に結び付いた evaluator feedback を差し戻しから外す', () => {
-  const fb = [{ topic: 'a', ac_index: 1 }, { topic: 'b', ac_index: 0 }, { topic: 'c' }];
-  assert.deepEqual(dropCiAcFeedback(fb, ['agent', 'ci']).map((f) => f.topic), ['b', 'c']);
-  assert.equal(dropCiAcFeedback(fb, ['agent', 'agent']), fb);
-});
-
 test('[ac-actor] unsatisfiedAcByActor: 作り直しで埋まらない gap（unreachable_env:true・proof_missing:true）の agent AC は human（人手 AC 待ち）に数え、それ以外の未達は agent のまま', () => {
   assert.equal(isReimplUnfixableGap({ satisfied: false, unreachable_env: true }), true);
   assert.equal(isReimplUnfixableGap({ satisfied: false, proof_missing: true }), true);
@@ -169,10 +163,6 @@ test('[ac-actor] unsatisfiedAcByActor: 作り直しで埋まらない gap（unre
     { ac_index: 3, satisfied: false, observational: true, proof_missing: true },
   ];
   assert.deepEqual(unsatisfiedAcByActor(results, actors), { agent: [1], human: [0, 2, 3], ci: [] });
-  // Evaluate が 1 回だけ差し戻す実証不足の AC は actor agent のものだけ
-  assert.deepEqual(proofMissingAgentAcIndexes(results, actors), [2]);
-  assert.deepEqual(proofMissingAgentAcIndexes([{ ac_index: 2, satisfied: true, proof_missing: true }], actors), []);
-  assert.deepEqual(proofMissingAgentAcIndexes(null, actors), []);
 });
 
 test('[ac-actor] hasJudgedHumanAcGap: 人手 AC 待ちに文面で人手になった AC（HUMAN_AC_PATTERNS・external）以外があるときだけ true', () => {
@@ -192,24 +182,6 @@ test('[ac-actor] hasJudgedHumanAcGap: 人手 AC 待ちに文面で人手にな�
   assert.equal(hasJudgedHumanAcGap(null, acs), false);
   // inline code で引用しただけの `（人手）` は文面の人手にしない
   assert.equal(hasJudgedHumanAcGap([0], ['`（人手）` の表記を README に書く']), true);
-});
-
-test('[ac-actor] agentAcFeedback: evaluator feedback と同じ形で AC 番号・本文・根拠と PR 本文の返し方を渡す', () => {
-  const fb = agentAcFeedback([0], ['ローカルで測り PR 本文に書く'], [{ ac_index: 0, satisfied: false, evidence: 'コードのコメントにだけ記載' }]);
-  assert.equal(fb.length, 1);
-  assert.equal(fb[0].severity, 'major');
-  assert.equal(fb[0].topic, 'AC-1 未達');
-  assert.match(fb[0].description, /AC-1「ローカルで測り PR 本文に書く」/);
-  assert.match(fb[0].description, /コードのコメントにだけ記載/);
-  assert.match(fb[0].suggestion, /pr_notes/);
-  assert.match(fb[0].suggestion, /design_decisions/);
-  assert.match(agentAcFeedback([0], ['x'], [])[0].description, /根拠なし/);
-  // 実証不足の AC は未達ではなく、red→green になるテストを足すよう伝える
-  const proof = agentAcFeedback([1], ['a', '`x.test.mjs` で確かめる'], [{ ac_index: 1, satisfied: false, proof_missing: true, evidence: '観測型 AC — test の red→green 実証が無く' }]);
-  assert.equal(proof[0].topic, 'AC-2 実証不足');
-  assert.match(proof[0].description, /evaluator が満たしたと判定したが、test の red→green 実証が無い/);
-  assert.match(proof[0].suggestion, /red→green/);
-  assert.match(proof[0].suggestion, /そのまま返せ/);
 });
 
 test('[ac-scope] repo 外の目印と repo 内の目印が 1 つの AC にあれば mixed、repo 外だけなら external、どちらも無ければ repo', () => {
@@ -377,7 +349,7 @@ test('[ac-observational] demoteUnprovenObservationalAc: 実証の無い観測型
   assert.ok(!('proof_missing' in out[3]), 'もともと satisfied:false の AC（未達）は実証不足にしない');
   assert.equal(results[0].satisfied, true, '入力は書き換えない');
   assert.equal(demoteUnprovenObservationalAc(null, [true], []), null);
-  // 倒した AC は actor human なので人手 AC 待ちに数え、差し戻し（agent）には数えない
+  // 倒した AC は actor human なので人手 AC 待ちに数え、agent の未達には数えない
   const actors = ['human', 'human', 'agent', 'human'];
   assert.deepEqual(unsatisfiedAcByActor(out, actors), { agent: [], human: [0, 3], ci: [] });
 });
@@ -417,7 +389,7 @@ test('[ac-observational] テストファイルを名指しした観測型 AC: re
   assert.deepEqual(gaps, { agent: [], human: [0], ci: [] });
   // 文面は人手でも repo 外でもないので、Merge tier の hold_ac_human_judged に数える
   assert.equal(hasJudgedHumanAcGap(gaps.human, [AC_1142_2, CODE], { repo: 'it-all-playpark/claude-plugins' }), true);
-  // もともと satisfied:false（未達）なら実証不足にせず、従来どおり agent（上限まで差し戻し）
+  // もともと satisfied:false（未達）なら実証不足にせず、agent の未達に数える
   const unmet = demoteUnprovenObservationalAc([{ ...results[0], satisfied: false }, results[1]], observational, deterministicAcIndexes([]));
   assert.deepEqual(unsatisfiedAcByActor(unmet, actors), { agent: [0], human: [], ci: [] });
   const proven = demoteUnprovenObservationalAc(results, observational, deterministicAcIndexes([{ id: 'AC-1', checked: true, check: { kind: 'deterministic' } }]));

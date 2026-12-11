@@ -18,13 +18,12 @@ const EXPECTED_PHASES = [
   'Implement',
   'Validate',
   'Diff triage',
-  'Evaluate',
   'PR',
   'Final reconcile',
   'Merge tier',
 ];
 
-test('phase() 呼び出し順が既定 run（fixes_applied:0）で期待する 8 phase と完全一致する（issue #678 で Plan phase、#695 で Analyze phase 撤去）', async () => {
+test('phase() 呼び出し順が既定 run（fixes_applied:0）で期待する phase と完全一致する', async () => {
   const { ctx, phases } = makeDevFlowSandbox();
   const error = await runDevFlowInSandbox(src, ctx);
   assert.equal(error, null, `既定 run はエラーなく完走するべき: ${error?.message}`);

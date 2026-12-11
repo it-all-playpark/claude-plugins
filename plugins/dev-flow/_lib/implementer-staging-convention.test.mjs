@@ -1,5 +1,5 @@
 // dev-implementer.md は sandbox write-deny（issue #216 リトライで実証）のため、配置規約は dev-flow.js が
-// 全実装 spawn prompt（Implement / green-fix / Evaluate 差し戻し）に注入する。本テストはその注入を VM 挙動で
+// 全実装 spawn prompt（Implement / green-fix / 差し戻し）に注入する。本テストはその注入を VM 挙動で
 // pin する（issue #636 で自然言語文言 pin を VM 挙動へ置換、issue #673 で dev-implementer 一本に追随）。
 //
 // 問題: 実装 agent が evaluator.staged.md / fm_*.txt 等の一時ファイルを worktree 直下に残すと
@@ -10,7 +10,7 @@
 //   (2b) 実装 prompt が一時ファイルの削除を指示しない（否定側 pin。AC-3 許可）
 //   (3) routing: 標準経路の dev-implementer 呼び出し全件の prompt に規約トークンが含まれる
 //   (4) routing: green-fix#1（Validate red→green-fix 経路）の prompt にも規約トークンが含まれる
-//   (5) routing: reimpl#1（Evaluate 差し戻し経路）の prompt にも規約トークンが含まれる
+//   (5) routing: 差し戻し（pre-push hook の失敗 → reimpl-push-hook）の prompt にも規約トークンが含まれる
 // を assert する。agent 定義ファイルは一切読まない。
 
 import { test } from 'vitest';
@@ -18,7 +18,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, shapeOverrides } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash } from './test-helpers/vm-sandbox.mjs';
+import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
@@ -47,7 +48,7 @@ test('[staging-convention] 実装 prompt が一時ファイルの削除を指示
 // ============================================================
 // Part 2: behavioral routing pin（VM sandbox、共有 helper 使用）
 // 規約トークン（'.devflow-tmp' / 'TMPDIR' / 'staged'）が実際に injected な prompt へ
-// verbatim 到達することを、標準経路・green-fix 経路・Evaluate 差し戻し経路の 3 通りで検証する。
+// verbatim 到達することを、標準経路・green-fix 経路・差し戻し経路の 3 通りで検証する。
 // ============================================================
 
 function assertTokens(call, label) {
@@ -78,35 +79,10 @@ test('[staging-convention] routing: green-fix#1 prompt に規約トークンが�
   assertTokens(calls.find((c) => c.label === 'green-fix#1'), 'green-fix#1');
 });
 
-// (5) routing: Evaluate 差し戻し経路（reimpl#1）の prompt にも規約トークンが含まれる
-// complex 経路（EVAL_PASSES=EVAL_MAX）に乗せ、eval#1 で critical 差し戻し→reimpl#1→eval#2 で収束させる
-// （eval-convergence.test.mjs AC#3 と同型のフィクスチャ）。
-test('[staging-convention] routing: reimpl#1（Evaluate 差し戻し）prompt に規約トークンが含まれる', async () => {
-  const ac4 = [
-    { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-    { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-  ];
-  const { ctx, calls } = makeDevFlowSandbox({
-    overrides: {
-      'analyze#1': {
-        summary: 's', acceptance_criteria: ['a', 'b'], issue_type: 'feat', scope: 'src',
-        issue_number: 1, issue_title: 'stub-issue-title',
-      },
-      ...shapeOverrides('complex'),
-      'eval#1': {
-        verdict: 'fail', total: 5, threshold: 7,
-        feedback: [{ severity: 'critical', topic: 'X', description: '重大欠陥', suggestion: '修正せよ' }],
-        feedback_level: 'implementation', ac_results: ac4, security_clearance: [],
-      },
-      'eval#2': {
-        verdict: 'pass', total: 9, threshold: 7, feedback: [], feedback_level: 'implementation',
-        ac_results: ac4, security_clearance: [],
-        critical_resolutions: [{ id: 'EVAL-1-X', resolved: true, evidence: 'src/x.ts で修正済み' }],
-      },
-    },
-  });
+// (5) routing: 差し戻し経路の prompt にも規約トークンが含まれる（PR phase の push が pre-push hook で失敗 → reimpl-push-hook）
+test('[staging-convention] routing: 差し戻し（reimpl-push-hook）prompt に規約トークンが含まれる', async () => {
+  const { ctx, calls } = makeDevFlowSandbox({ overrides: DEV_FLOW_SCENARIOS['push-hook-reimpl'].overrides });
   const { error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, 'staging-convention-reimpl');
-  assertTokens(calls.find((c) => c.label === 'reimpl#1:serial:issue-1'), 'reimpl#1:serial:issue-1');
-  assert.equal(calls.filter((c) => c.label === 'fix#1').length, 0, 'implementer 向け fix#1 が起動した（reimpl#1 に統合済みのはず）');
+  assertTokens(calls.find((c) => c.label === 'reimpl-push-hook:serial:issue-1'), 'reimpl-push-hook:serial:issue-1');
 });

@@ -1,21 +1,20 @@
 // sandbox 内で実行できない AC（E2E 等）を人間に回さず、CI の check の結果で判定する経路を VM 実行で pin する（issue #861）。
 //   (L) ci の AC（repo の ci_verify の commands / label に当たる AC）がある run だけ PR に label を付け、pr-iterate に
 //       ci_verify（checks / 待機上限）を渡す。ci の AC が無い run・ci_verify が無い repo では付けない・渡さない
-//   (R) ci の AC は evaluator / final-ac-reconcile の判定を使わず、reimpl・Evaluate の差し戻しに回さない。
+//   (R) ci の AC は review / final-ac-reconcile の判定を使わない（review には判定を求めず、返ってきても agent の未達に数えない）。
 //       pr-iterate の LGTM 後の待ちが success なら satisfied（HOLD しない）、未完了なら ac_ci_pending で HOLD
-//   (U) ci_verify が無い repo で evaluator が unreachable_env:true を返した agent の AC は差し戻さず ac_human_pending にし、
-//       終端サマリーの HOLD 理由欄と結論行に「修正が必要」を出さない
+//   (U) ci_verify が無い repo で review が unreachable_env:true を返した agent の AC は agent の未達に数えず ac_human_pending にし、
+//       終端サマリーの HOLD 理由欄と結論行に「修正が必要」を出さない（schema と prompt の指示は review-judgement.test.mjs）
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prerunAnalyze } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prerunAnalyze, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
-const evaluatorMd = readFileSync(join(here, '..', 'agents/evaluator.md'), 'utf8');
 
 const CI_VERIFY = { label: 'full-ci', checks: ['e2e'], commands: ['pnpm test:e2e:local', 'pnpm test:e2e'], wait_ceiling_seconds: 1500 };
 // acme/webapp#105 の AC#4
@@ -23,20 +22,21 @@ const E2E_AC = '`pnpm test:e2e:local`（または full-ci ラベルの CI）で 
 const CODE_AC = 'tenant ID を持たない query を repository 層で拒否する';
 const E2E_LINK = 'https://github.com/acme/webapp/actions/runs/77/job/88';
 
-const evalWith = (results, feedback = []) => ({
-  verdict: 'pass', total: 100, threshold: 80, feedback, feedback_level: 'implementation',
-  ac_results: results.map((r, i) => ({ ac_index: i, verified_by: 'inspection', evidence: r.satisfied ? 'ok' : 'e2e を実行できない', ...r })),
-  security_clearance: [], concern_resolutions: [],
+// review の判定（judgement.ac_results）。AC の並び順に 1 件ずつ
+const reviewWith = (results) => ({
+  ac_results: results.map((r, i) => ({ ac_index: i, gist: `AC-${i + 1} の要旨`, verified_by: 'inspection', evidence: r.satisfied ? 'ok' : 'e2e を実行できない', ...r })),
 });
 
 // VM context の値は別 realm なので deepStrictEqual の前に JSON で写す
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-async function run({ acs, ciVerify = null, overrides = {}, iterate = {} }) {
+// iterate: nested pr-iterate の返り値の上書き。judgement: review が返す判定の上書き（既定は ci 以外の全 AC が達成）
+async function run({ acs, ciVerify = null, overrides = {}, iterate = {}, judgement = {} }) {
   const iterateArgs = [];
+  const stub = prIterateStub({ result: iterate, judgement });
   const { ctx, calls } = makeDevFlowSandbox({
     overrides,
-    workflow: async (_name, a) => { iterateArgs.push(plain(a)); return { status: 'lgtm', iterations: 1, fixes_applied: 0, ...iterate }; },
+    workflow: async (name, a) => { iterateArgs.push(plain(a)); return stub(name, a); },
     extra: { args: devFlowArgs(1, { analyze: prerunAnalyze({ acceptance_criteria: acs }), ...(ciVerify ? { ci_verify: ciVerify } : {}) }) },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
@@ -46,8 +46,8 @@ async function run({ acs, ciVerify = null, overrides = {}, iterate = {} }) {
   return { result, calls, iterateArgs, summary };
 }
 
-const reimplCalls = (calls) => calls.filter((c) => /^reimpl#\d+:serial:issue-1$/.test(c.label));
-const evalCalls = (calls) => calls.filter((c) => c.agentType === 'dev-flow:evaluator' && c.label.startsWith('eval#'));
+const reimplCalls = (calls) => calls.filter((c) => c.label.startsWith('reimpl'));
+const evaluatorCalls = (calls) => calls.filter((c) => c.agentType === 'dev-flow:evaluator');
 const holdSection = (summary) => {
   const at = summary.indexOf('### HOLD になった理由と現状');
   return at < 0 ? '' : summary.slice(at, summary.indexOf('\n### ', at + 1));
@@ -75,18 +75,16 @@ test('[ci-verify-routing] (L) ci の AC が無い run（ci_verify あり / 無�
   }
 });
 
-test('[ci-verify-routing] (R) ci の AC は evaluator が未達・critical を返しても差し戻さず、CI の success で satisfied（HOLD しない）', async () => {
-  const { result, calls } = await run({
+test('[ci-verify-routing] (R) ci の AC は review に判定を求めず、review が未達を返しても agent の未達にせず、CI の success で satisfied（HOLD しない）', async () => {
+  const { result, calls, iterateArgs } = await run({
     acs: [CODE_AC, E2E_AC], ciVerify: CI_VERIFY,
-    overrides: {
-      'eval#1': evalWith([{ satisfied: true }, { satisfied: false }], [
-        { severity: 'critical', topic: 'e2e-not-run', description: 'E2E を実行できていない', suggestion: '実行する', ac_index: 1 },
-      ]),
-    },
+    judgement: reviewWith([{ satisfied: true }, { satisfied: false }]),
     iterate: { ci_verify: { status: 'passed', checks: ['e2e'], urls: [E2E_LINK] } },
   });
-  assert.equal(reimplCalls(calls).length, 0, `ci の AC で差し戻した: ${calls.map((c) => c.label).join(', ')}`);
-  assert.equal(evalCalls(calls).length, 1);
+  assert.deepEqual(iterateArgs[0].judgement.ac_actors, ['agent', 'ci'], 'review に渡す actor で ci の AC を判定の対象から外す');
+  assert.equal(reimplCalls(calls).length, 0, `ci の AC で実装役を再 spawn した: ${calls.map((c) => c.label).join(', ')}`);
+  assert.equal(evaluatorCalls(calls).length, 0);
+  assert.equal(result.ac_judged_by, 'review');
   assert.equal(result.merge_tier, 'REVIEW', `CI success の ci の AC で HOLD した: ${JSON.stringify(result.merge_tier_hold_reasons)}`);
   assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor), { agent: [], human: [], ci: [] });
   assert.equal(result.ci_verify.status, 'passed');
@@ -95,7 +93,6 @@ test('[ci-verify-routing] (R) ci の AC は evaluator が未達・critical を�
 test('[ci-verify-routing] (R) CI が待機上限まで未完了 → ac_ci_pending で HOLD し、サマリーは「CI の `e2e` 実行中 — 結果を確認して merge」', async () => {
   const { result, calls, summary } = await run({
     acs: [CODE_AC, E2E_AC], ciVerify: CI_VERIFY,
-    overrides: { 'eval#1': evalWith([{ satisfied: true }, { satisfied: false }]) },
     iterate: { ci_verify: { status: 'pending', checks: ['e2e'], urls: [], waited_seconds: 1440 } },
   });
   assert.equal(reimplCalls(calls).length, 0);
@@ -124,17 +121,12 @@ test('[ci-verify-routing] (R) fix 後の Final AC reconcile が ci の AC を未
   assert.equal(result.merge_tier, 'REVIEW', JSON.stringify(result.merge_tier_hold_reasons));
 });
 
-test('[ci-verify-routing] (U) ci_verify が無い repo で unreachable_env:true の agent の AC → 差し戻さず ac_human_pending、「修正が必要」を出さない', async () => {
+test('[ci-verify-routing] (U) ci_verify が無い repo で unreachable_env:true の agent の AC → agent の未達にせず ac_human_pending、「修正が必要」を出さない', async () => {
   const { result, calls, summary } = await run({
     acs: [CODE_AC, E2E_AC],
-    overrides: { 'eval#1': evalWith([{ satisfied: true }, { satisfied: false, unreachable_env: true }]) },
+    judgement: reviewWith([{ satisfied: true }, { satisfied: false, unreachable_env: true }]),
   });
-  assert.equal(reimplCalls(calls).length, 0, `実行環境に届かない AC で差し戻した: ${calls.map((c) => c.label).join(', ')}`);
-  // evaluator の出力 schema が ac_results[].unreachable_env を受け、prompt と evaluator.md が付け方を指示している
-  const ev = evalCalls(calls)[0];
-  assert.deepEqual(plain(ev.schema.properties.ac_results.items.properties.unreachable_env), { type: 'boolean' });
-  assert.ok(ev.prompt.includes('unreachable_env:true'), ev.prompt);
-  assert.match(evaluatorMd, /`unreachable_env`/);
+  assert.equal(reimplCalls(calls).length, 0, `実行環境に届かない AC で実装役を再 spawn した: ${calls.map((c) => c.label).join(', ')}`);
   assert.equal(result.merge_tier, 'HOLD');
   assert.deepEqual(plain(result.merge_tier_hold_reasons.map((r) => r.code)), ['ac_human_pending']);
   assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor), { agent: [], human: [1], ci: [] });
@@ -144,13 +136,12 @@ test('[ci-verify-routing] (U) ci_verify が無い repo で unreachable_env:true 
   assert.ok(conclusion(summary) !== '' && !conclusion(summary).includes('修正作業が必要'), conclusion(summary));
 });
 
-test('[ci-verify-routing] (U-ctrl) unreachable_env の無い agent の AC の未達は従来どおり差し戻す', async () => {
-  const { calls } = await run({
+test('[ci-verify-routing] (U-ctrl) unreachable_env の無い agent の AC の未達は agent の未達（ac_agent_unsatisfied）として HOLD になる', async () => {
+  const { result, calls } = await run({
     acs: [CODE_AC, E2E_AC],
-    overrides: {
-      'eval#1': evalWith([{ satisfied: true }, { satisfied: false }]),
-      'eval#2': evalWith([{ satisfied: true }, { satisfied: true }]),
-    },
+    judgement: reviewWith([{ satisfied: true }, { satisfied: false }]),
   });
-  assert.equal(reimplCalls(calls).length, 1);
+  assert.equal(reimplCalls(calls).length, 0, `PR の前に差し戻した: ${calls.map((c) => c.label).join(', ')}`);
+  assert.deepEqual(plain(result.merge_tier_hold_reasons.map((r) => r.code)), ['ac_agent_unsatisfied']);
+  assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor), { agent: [1], human: [], ci: [] });
 });

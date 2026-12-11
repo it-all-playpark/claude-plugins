@@ -124,7 +124,6 @@ const CLONE = '検証用の commit を取り出した clone の中で走る（cl
 const VISUAL = '基準画像の PNG の判定。撮影コマンドが書いた PNG を、stage する前に作業ツリーから列挙する';
 const CHECKOUT = 'worktree_switch と partial_checkout_error。付け替えで取り出し直すパス（index と食い違うパス）と、取り出していないパス（未ステージの削除）を作業ツリーで確かめる。検証用の commit は skip-worktree と未ステージの削除を区別しない';
 const DELTA = 'fix delta の `git diff ${range}`。range は `<A>..<B>`（commit 済みの 2 つの rev）で、作業ツリーを読まない';
-const SUMMARY = '終端サマリーに載せる手動確認のコマンド文。2 つの tree（Evaluate 時点と PR 時点の diff-hash）を文字列の連結で渡す';
 const MENTION = '引数の無い `git diff` は文中の言及（実行するコマンドは 2 つの rev を渡す形で書いてある）';
 const inline = (reason, lib) => `${reason}（${lib} の inline）`;
 
@@ -136,8 +135,6 @@ const ALLOWLIST = {
   '_shared/scripts/worktree-checkout.sh': { forms: ['ls-files'], reason: CHECKOUT },
   '_lib/visual-snapshots.mjs': { forms: ['ls-files'], reason: VISUAL },
   '_lib/review-delta.mjs': { forms: ['diff-worktree'], reason: DELTA },
-  '_lib/devflow-summary-format.mjs': { forms: ['diff-worktree'], reason: SUMMARY },
-  '.claude/workflows/dev-flow-finalize.js': { forms: ['diff-worktree'], reason: inline(SUMMARY, '_lib/devflow-summary-format.mjs') },
   '.claude/workflows/pr-iterate.js': { forms: ['diff-worktree', 'ls-files'], reason: inline(`${DELTA} / ${VISUAL}`, '_lib/review-delta.mjs・_lib/visual-snapshots.mjs') },
   'agents/pr-reviewer.md': { forms: ['diff-worktree'], reason: MENTION },
   'pr-iterate/SKILL.md': { forms: ['diff-worktree'], reason: MENTION },

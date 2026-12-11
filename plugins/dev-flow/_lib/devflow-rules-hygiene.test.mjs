@@ -151,11 +151,13 @@ test('(h) rules と references（capability-bound.md / pipeline.md / security-re
 // justification-classes.md: rules の正当化クラス節から移した機構の列挙。機構はクラスの節から動かさない
 // （capability-bound に移すと sunset で撤去されうる）。rules と security-review.md 冒頭は列挙先としてここを指す
 const JUSTIFICATION_MECHANISMS = {
-  'incentive-structural': ['`evalSeen`', '`blockSeen`', '`reviewSeen`', '`EVAL_STUCK`', '`REVIEW_STUCK`', '`EVAL_MAX`', '`GREEN_MAX`', '`BLOCK_MAX`', '`DESIGN_REPLAN_MAX`', '`AGENT_AC_REIMPL_MAX`', 'guard_blocked の replan 除外', '`scrubBlockingDetail`', '`scrubReviewFindingText`',
+  'incentive-structural': ['`blockSeen`', '`reviewSeen`', '`REVIEW_STUCK`', '`GREEN_MAX`', '`BLOCK_MAX`', '`AGENT_AC_REIMPL_MAX`', 'guard_blocked の replan 除外',
+    // 判定をレビュー役が持つことで要る縛り（判定の鮮度・seed の解除の範囲・未達の agent AC の指摘化）
+    '`reviewJudgementAcSource`', 'fail-closed の seed は解除できず', '`reviewJudgementGapIssues`', '`scrubBlockingDetail`', '`scrubReviewFindingText`',
     // CI 判定の中継の縛り。hook と bind のパスは (h) が実在を確かめる
     '`stdout-relay`', '`hooks/pretool-stdout-relay-guard.sh`', '`_lib/scripts/stdout-relay-bind.mjs`'],
   '指示の incentive-structural': ['self-judge 禁止', 'feedback 全件対応', 'self-contained 記述', 'topic 反復でアプローチ変更'],
-  'blast-radius': ['human merge', 'critical/major-always-blocks', 'Final reconcile', 'TESTSURF seeding', '`health-report.sh`'],
+  'blast-radius': ['human merge', 'critical/major-always-blocks', '`escalations`', 'Final reconcile', 'TESTSURF seeding', '`health-report.sh`'],
 };
 
 test('(o) justification-classes.md がクラスごとの節に機構を全件持ち、rules と security-review.md 冒頭がそこを指す', () => {
@@ -418,7 +420,7 @@ test('(t) evaluator・pr-reviewer・dev-implementer の各 ## 節が既知の正
 // 信頼境界の文（moving target・self-judge・guard 迂回を断つ指示）は sunset で外さない。capability-bound と宣言すると
 // モデル更新で撤去されうるので、その段落・リスト項目は incentive-structural か blast-radius だけを宣言する
 const TRUST_BOUNDARY_ANCHORS = [
-  { file: 'evaluator.md', section: '2 回目以降', phrase: '新規の critical/major のみ報告', required: true },
+  { file: 'pr-reviewer.md', section: '反復レビュー（iteration 2 以降・fix delta に限定）', phrase: '新規 critical/major', listItem: true, required: true },
   { file: 'dev-implementer.md', phrase: '迂回手段', listItem: true, required: true },
   { file: 'evaluator.md', phrase: 'ログの行だけを AC 達成の根拠にしない', required: false },
 ];
@@ -463,18 +465,19 @@ function trustBoundaryErrors(srcByFile, anchors) {
 test('(u) 信頼境界の文を含む段落・リスト項目は incentive-structural か blast-radius を宣言し、capability-bound を持たない', () => {
   assert.deepEqual(trustBoundaryErrors(agentSrc, TRUST_BOUNDARY_ANCHORS), []);
   const fixture = {
-    'evaluator.md': '## 2 回目以降\n\n新規の critical/major のみ報告する（正当化クラス: incentive-structural）。\n\n## 進め方\n\n1. ログの行だけを AC 達成の\n   根拠にしない（正当化クラス: incentive-structural）\n',
+    'pr-reviewer.md': '## 反復レビュー（iteration 2 以降・fix delta に限定）\n\n3. delta 内の新規 critical/major のみ報告する（正当化クラス: incentive-structural）\n',
+    'evaluator.md': '## 進め方\n\n1. ログの行だけを AC 達成の\n   根拠にしない（正当化クラス: incentive-structural）\n',
     'dev-implementer.md': '## 返す JSON\n\n- **guard_blocked**: 拒否された\n  - 迂回手段を探索しない。正当化クラス: blast-radius\n',
   };
   assert.deepEqual(trustBoundaryErrors(fixture, TRUST_BOUNDARY_ANCHORS), []);
-  const withoutOptional = { ...fixture, 'evaluator.md': fixture['evaluator.md'].split('## 進め方')[0] };
+  const withoutOptional = { ...fixture, 'evaluator.md': '' };
   assert.deepEqual(trustBoundaryErrors(withoutOptional, TRUST_BOUNDARY_ANCHORS), []);
-  for (const [file, from] of [['evaluator.md', '報告する（正当化クラス: incentive-structural）'], ['dev-implementer.md', 'blast-radius'], ['evaluator.md', '根拠にしない（正当化クラス: incentive-structural）']]) {
+  for (const [file, from] of [['pr-reviewer.md', '報告する（正当化クラス: incentive-structural）'], ['dev-implementer.md', 'blast-radius'], ['evaluator.md', '根拠にしない（正当化クラス: incentive-structural）']]) {
     const bad = { ...fixture, [file]: fixture[file].replace(from, from.replace(/incentive-structural|blast-radius/, 'capability-bound')) };
     assert.equal(trustBoundaryErrors(bad, TRUST_BOUNDARY_ANCHORS).length, 1, `${file} の capability-bound が通った: ${from}`);
   }
-  const missing = { ...fixture, 'evaluator.md': fixture['evaluator.md'].replace('新規の critical/major のみ報告', '新規の指摘だけ報告') };
-  assert.deepEqual(trustBoundaryErrors(missing, TRUST_BOUNDARY_ANCHORS), ['evaluator.md「2 回目以降」に「新規の critical/major のみ報告」を含む段落・リスト項目が無い']);
+  const missing = { ...fixture, 'pr-reviewer.md': fixture['pr-reviewer.md'].replace('新規 critical/major のみ報告', '新規の指摘だけ報告') };
+  assert.deepEqual(trustBoundaryErrors(missing, TRUST_BOUNDARY_ANCHORS), ['pr-reviewer.md「反復レビュー（iteration 2 以降・fix delta に限定）」に「新規 critical/major」を含むリスト項目が無い']);
   const notListItem = { ...fixture, 'dev-implementer.md': '## 返す JSON\n\n迂回手段を探索しない。正当化クラス: blast-radius\n' };
   assert.equal(trustBoundaryErrors(notListItem, TRUST_BOUNDARY_ANCHORS).length, 1);
 });
@@ -506,9 +509,9 @@ test('(v) capability-bound と宣言した節は capability-bound.md の agent �
 
 // 節を挙げた agent のどれの model ID が変わっても、その agent の節を何で測り直すかが決まっているようにする。
 // 「測り直し方」は agent ごとの項目（"- `agents/<file>`: ..."）を持ち、合図は dev-flow-health の model_changes。
-// dev-implementer は判定を出さないので、指標は実装を受け取る側の結果（evaluator の verdict・差し戻しの回数・Validate の green）
+// dev-implementer は判定を出さないので、指標は実装を受け取る側の結果（review#1 の受入条件の判定・critical/major 指摘の件数・Validate の green）
 const REMEASURE_FIELD = '次のモデル世代での測り直し方';
-const IMPLEMENTER_METRICS = ['evaluator の verdict', '差し戻しの回数', 'Validate', 'green'];
+const IMPLEMENTER_METRICS = ['review#1 の受入条件の判定', 'critical/major 指摘の件数', 'Validate', 'green'];
 // dev-flow:dev-implementer の ID は frontmatter の別名と green-fix の override の別名の 2 つから解決される。override から来た
 // ID の変化は節の測り直しではなく、model・effort の項目（MODEL_ITEM）の override の手順に回す
 const IMPLEMENTER_ID_ORIGIN = ['`dev-flow:dev-implementer` の新しい ID', 'frontmatter の `model:` の別名から', 'green-fix の override の別名から', `「${MODEL_ITEM}」の測り直し方`];
@@ -550,7 +553,7 @@ test('(x) agent 指示の測り直し方は、節を挙げた agent ごとに mo
   const { perAgent } = remeasureByAgent(capItems);
   const dropped = how.replace(` - \`agents/dev-implementer.md\`: ${perAgent['dev-implementer.md']}`, '');
   assert.ok(remeasureErrors(withHow(dropped)).includes('測り直し方に dev-implementer.md の項目が無い'));
-  assert.ok(remeasureErrors(withHow(how.replace('差し戻しの回数', '所要'))).includes('dev-implementer.md の測り直し方に指標「差し戻しの回数」が無い'));
+  assert.ok(remeasureErrors(withHow(how.replace('critical/major 指摘の件数', '所要'))).includes('dev-implementer.md の測り直し方に指標「critical/major 指摘の件数」が無い'));
   assert.ok(remeasureErrors(withHow(how.replace('`model_changes`', 'モデル更新'))).includes('測り直し方の前置きに「`model_changes`」が無い'));
   assert.ok(remeasureErrors(withHow(how.replace('green-fix の override の別名から', 'それ以外から'))).includes('dev-implementer.md の測り直し方に、ID の出どころの振り分け「green-fix の override の別名から」が無い'));
 });

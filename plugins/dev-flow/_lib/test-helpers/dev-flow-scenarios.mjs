@@ -11,29 +11,22 @@
  *
  * 各 scenario: { overrides, workflow?, extra?, expectError? }
  *   overrides   — makeDevFlowSandbox の label 単位 override
- *   workflow    — nested pr-iterate の workflow() stub（省略時は lgtm / fixes_applied:0）
+ *   workflow    — nested pr-iterate の workflow() stub（省略時は prIterateStub(): lgtm / fixes_applied:0 / 全 AC 達成の判定）
  *   extra       — makeDevFlowSandbox の extra（args.setup.analyze を差し替える scenario が使う）
  *   expectError — run が throw で終端することを期待する scenario（abort / empty-diff）
  */
 
-import { mergeTierFacts, STANDARD_FILES, shapeOverrides, analyzeArgs, devFlowArgs, prerunAnalyze } from './vm-sandbox.mjs';
+import { mergeTierFacts, STANDARD_FILES, analyzeArgs, devFlowArgs, prerunAnalyze, prIterateStub } from './vm-sandbox.mjs';
 
-// 実効 shape は realized diff の file 数で決まる（issue #676）: complex は shapeOverrides('complex')（realized 7 件）、
-// micro（lite）は danger-grep の files を空にする。
-const AC2 = [
-  { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-  { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-];
-
-// evaluator が test 実証 AC を返す（redgreen の経路に入る）
-const REDGREEN_EVAL = {
-  verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation',
+// review の判定が test 実証 AC を返す（Final reconcile の redgreen-final の経路に入る）
+const REDGREEN_JUDGEMENT = {
   ac_results: [
-    { ac_index: 0, satisfied: true, verified_by: 'test', evidence: 'ok', test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] },
-    { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+    { ac_index: 0, gist: 'AC-1 の要旨', satisfied: true, verified_by: 'test', evidence: 'ok', test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] },
+    { ac_index: 1, gist: 'AC-2 の要旨', satisfied: true, verified_by: 'inspection', evidence: 'ok' },
   ],
-  security_clearance: [], concern_resolutions: [],
 };
+// pr-iterate が fix を 1 件適用して LGTM（review#1 の判定は fix の前の tree のもの）
+const FIXED_LGTM = { iterations: 2, fixes_applied: 1 };
 
 // PR phase の push が pr-push の failed で終わった応答（pre-push hook の失敗）
 const PUSH_HOOK_PR_FAILED = {
@@ -49,14 +42,6 @@ export const DEV_FLOW_SCENARIOS = {
   'diff-gate-retry': {
     overrides: { 'diff-gate': { hash: 'H', empty: true }, 'diff-gate-retry': { hash: 'H2', empty: false } },
   },
-  // eval hash と PR hash の不一致 → tree-diff-numstat（Merge tier は merge-tier-facts の head_tree が eval と一致で再収束）
-  'hash-mismatch': {
-    overrides: {
-      'diff-hash-pr': { hash: 'BBB', empty: false },
-      'tree-diff-numstat': { ok: true, files: ['docs/a.md (+0/-500)'] },
-      'merge-tier-facts': mergeTierFacts({ tree: 'AAA' }),
-    },
-  },
   // Merge tier で merge-tier-facts の diffhash が diff-triage と不一致 → facts の risk / changed で再判定
   'merge-rescan': { overrides: { 'merge-tier-facts': mergeTierFacts({ hash: 'CCC' }) } },
   // pr-iterate が fix を適用 → Final reconcile 経路（reconcile-sync / test#final / *-final）
@@ -65,7 +50,7 @@ export const DEV_FLOW_SCENARIOS = {
       'reconcile-sync': { ok: true, head: 'deadbeef' },
       'changed-files-final': { files: [...STANDARD_FILES] },
     },
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: 1 }),
+    workflow: prIterateStub({ result: FIXED_LGTM }),
   },
   // Final reconcile の test#final が最終 diff と無関係のテストファイルで red → base-rerun#final（base でも同じように落ちる）
   // → 既存の失敗として final_test_red にせず、単体再実行（test#final-rerun）も起動しない（issue #1443）
@@ -76,7 +61,7 @@ export const DEV_FLOW_SCENARIOS = {
       'test#final': { tests: 'failed', green: false, summary: 'plugins/x/scripts/a.bats が red', failed_files: ['plugins/x/scripts/a.bats'] },
       'base-rerun#final': { results: [{ file: 'plugins/x/scripts/a.bats', ran: true, base_failed: true, same_failure: true, summary: 'same' }] },
     },
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: 1 }),
+    workflow: prIterateStub({ result: FIXED_LGTM }),
   },
   // Validate が tests:'error'（起動失敗）+ fixes_applied=0（Final reconcile skipped）→ merge tier HOLD
   // （validate_tests_not_run）・終端サマリーのテスト欄は未実行・未検証（issue #707 / #1168）
@@ -86,29 +71,27 @@ export const DEV_FLOW_SCENARIOS = {
       'pr#1': { pr_url: 'http://x', pr_number: 1, committed: true, head_sha: 'a'.repeat(40) },
     },
   },
-  // evaluator が test 実証 AC を返す → redgreen（1 spawn バッチ。results[k].index は prompt のペア順）
+  // review の判定が test 実証 AC を返す → redgreen-final（1 spawn バッチ。results[k].index は prompt のペア順）
   redgreen: {
-    overrides: {
-      'eval#1': REDGREEN_EVAL,
-      redgreen: { results: [{ index: 0, red: true, green: true, reason: 'ok' }] },
-    },
+    overrides: { 'redgreen-final': { results: [{ index: 0, red: true, green: true, reason: 'ok' }] } },
+    workflow: prIterateStub({ judgement: REDGREEN_JUDGEMENT }),
   },
   // start が running → wait で結果（issue #1226。stop は呼ばない）
   'redgreen-wait': {
     overrides: {
-      'eval#1': REDGREEN_EVAL,
-      redgreen: { status: 'running', results: [] },
-      'redgreen-wait#1': { results: [{ index: 0, red: true, green: true, reason: 'ok' }] },
+      'redgreen-final': { status: 'running', results: [] },
+      'redgreen-final-wait#1': { results: [{ index: 0, red: true, green: true, reason: 'ok' }] },
     },
+    workflow: prIterateStub({ judgement: REDGREEN_JUDGEMENT }),
   },
   // wait の応答が読めない → stop（issue #1226）
   'redgreen-stop': {
     overrides: {
-      'eval#1': REDGREEN_EVAL,
-      redgreen: { status: 'running', results: [] },
-      'redgreen-wait#1': null,
-      'redgreen-stop': { ok: true, stopped: true, was_running: true },
+      'redgreen-final': { status: 'running', results: [] },
+      'redgreen-final-wait#1': null,
+      'redgreen-final-stop': { ok: true, stopped: true, was_running: true },
     },
+    workflow: prIterateStub({ judgement: REDGREEN_JUDGEMENT }),
   },
   // dev-implementer が CI で検証可能な環境事象を concern に返す → ENV item → merge-tier-facts の checks で CI 委譲
   'ci-checks': {
@@ -120,60 +103,20 @@ export const DEV_FLOW_SCENARIOS = {
       'merge-tier-facts': mergeTierFacts({ checks: [{ name: 'build', bucket: 'pass' }] }),
     },
   },
-  // complex（realized 7 files）: eval#1 critical → reimpl#1（dev-implementer へ fix_feedback 付き差し戻し）→ eval#2 pass
-  'complex-fix': {
-    overrides: {
-      ...shapeOverrides('complex'),
-      'eval#1': {
-        verdict: 'fail', total: 5, threshold: 7,
-        feedback: [{ severity: 'critical', topic: 'X', description: '重大欠陥', suggestion: '修正せよ' }],
-        feedback_level: 'implementation', ac_results: AC2, security_clearance: [],
-      },
-      'eval#2': {
-        verdict: 'pass', total: 9, threshold: 7, feedback: [], feedback_level: 'implementation',
-        ac_results: AC2, security_clearance: [],
-        critical_resolutions: [{ id: 'EVAL-1-X', resolved: true, evidence: 'src/x.ts で修正済み' }],
-      },
-    },
-  },
-  // complex-fix + reimpl 後の PR 前テストが red → green-fix#post-eval-1 → test#post-eval-2 green →
-  // green-fix 差分の再評価（green-fix-classify → green-fix-numstat → eval-green-fix）。評価済み tree を BBB へ進める
-  'post-eval-green-fix': {
-    overrides: {
-      ...shapeOverrides('complex'),
-      'eval#1': {
-        verdict: 'fail', total: 5, threshold: 7,
-        feedback: [{ severity: 'critical', topic: 'X', description: '重大欠陥', suggestion: '修正せよ' }],
-        feedback_level: 'implementation', ac_results: AC2, security_clearance: [],
-      },
-      'eval#2': {
-        verdict: 'pass', total: 9, threshold: 7, feedback: [], feedback_level: 'implementation',
-        ac_results: AC2, security_clearance: [],
-        critical_resolutions: [{ id: 'EVAL-1-X', resolved: true, evidence: 'src/a.ts で修正済み' }],
-      },
-      'test#post-eval-1': { tests: 'failed', green: false, summary: 'foo.test が red' },
-      'green-fix#post-eval-1': { status: 'DONE', task_id: 'issue-1', files: ['tests/foo.test.ts'], summary: 'テストの import 漏れを直した', concerns: [] },
-      'green-fix-classify': { risk: { ok: true, hits: [] }, files: ['tests/foo.test.ts'], diffhash: { hash: 'BBB', empty: false } },
-      'green-fix-numstat': { ok: true, lines: ['1\t0\ttests/foo.test.ts'] },
-      'eval-green-fix': { findings: [], recheck_resolutions: [{ id: 'EVAL-1-X', resolution: 'resolved', evidence: 'src/a.ts:3 の修正は green-fix 後の tree にも残っている' }] },
-      'diff-hash-pr': { hash: 'BBB', empty: false },
-      'merge-tier-facts': mergeTierFacts({ hash: 'BBB', tree: 'BBB' }),
-    },
-  },
-  // pr-iterate fix 適用 + LLM 判断の解消済み concern → fix-diff-numstat → Final AC reconcile で再検証
+  // review#1 の判定が concern を解消扱い + その後 pr-iterate が fix を適用 → fix-diff-numstat（PR 作成時の head の commit から）
+  // → Final AC reconcile で再検証
   'final-recheck': {
     overrides: {
       'impl:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files: [...STANDARD_FILES], summary: 's', concerns: ['src/x.ts の境界条件が未確認'] },
-      'eval#1': {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation',
-        ac_results: AC2, security_clearance: [],
-        concern_resolutions: [{ id: 'CONCERN-1', resolution: 'resolved', evidence: 'src/x.ts:10 で境界条件を確認済み' }],
-      },
+      'pr#1': { pr_url: 'http://x', pr_number: 1, committed: true, head_sha: 'c'.repeat(40) },
       'reconcile-sync': { ok: true, head: 'a'.repeat(40) },
       'changed-files-final': { files: [...STANDARD_FILES] },
       'fix-diff-numstat': { ok: true, lines: ['2\t1\tsrc/x.ts'] },
     },
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: 1 }),
+    workflow: prIterateStub({
+      result: FIXED_LGTM,
+      judgement: { concern_resolutions: [{ id: 'CONCERN-1', resolution: 'resolved', evidence: 'src/x.ts:10 で境界条件を確認済み' }] },
+    }),
   },
   // Validate red → green-fix#1 → test#2 green
   'green-fix': { overrides: { 'test#1': { tests: 'failed', green: false, summary: 'assert mismatch' } } },
@@ -236,8 +179,8 @@ export const DEV_FLOW_SCENARIOS = {
       }),
     },
   },
-  // repo の visual_snapshots 宣言 → Evaluate の各評価の前に tree を取り（diff-hash-snapshot#1）、local-verify start / wait / stop で
-  // 基準画像を撮り直す。評価の後に PR の差分（origin/<base> と HEAD の merge-base から。visual-snapshots-merge-base）で変わった PNG の
+  // repo の visual_snapshots 宣言 → PR 作成の前に tree を取り（diff-hash-snapshot#1）、local-verify start / wait / stop で
+  // 基準画像を撮り直す。撮影の後に PR の差分（origin/<base> と HEAD の merge-base から。visual-snapshots-merge-base）で変わった PNG の
   // 一覧を取る（visual-snapshots-list。issue #1410）
   'visual-snapshots': {
     overrides: {
@@ -289,6 +232,6 @@ export const DEV_FLOW_SCENARIOS = {
     expectError: true,
   },
   // PR phase で throw（need() 経由の非 fail-open call site）→ top-level abort handoff（journal-log-abort）。
-  // Evaluate の throw は dev-flow-evaluate の throw として親が HOLD で受けるので abort にならない
+  // Diff triage の throw は dev-flow-evaluate の throw として親が HOLD で受けるので abort にならない
   abort: { overrides: { 'pr#1': () => { throw new Error('injected'); } }, expectError: true },
 };

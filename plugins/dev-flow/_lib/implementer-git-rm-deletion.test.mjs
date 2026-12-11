@@ -1,7 +1,7 @@
 // implementer-git-rm-deletion: tracked ファイルの削除手段（git rm・削除後に unstage しない）の pin。
 //   (a) agents/dev-implementer.md に削除手段が書かれている（静的）
 //   (b) isDeletionGuardBlock: 削除を理由にした guard_blocked の判定
-//   (c) 削除を理由に guard_blocked で止まった run は、以降の実装 spawn（reimpl#i）の prompt に同じ手段が渡る。
+//   (c) 削除を理由に guard_blocked で止まった run は、以降の実装 spawn（pre-push hook の失敗の差し戻し reimpl-push-hook で確かめる）の prompt に同じ手段が渡る。
 //       最初の Implement と、削除以外の理由の guard_blocked の run には渡らない（VM sandbox）
 
 import { test } from 'vitest';
@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { isDeletionGuardBlock } from './block-routing.mjs';
 import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, mergeTierFacts, COMPLEX_FILES } from './test-helpers/vm-sandbox.mjs';
+import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(here, '..');
@@ -36,28 +37,23 @@ test('(b) isDeletionGuardBlock: 削除を理由にした detail だけ true', ()
   }
 });
 
-const ACR = [0, 1].map((i) => ({ ac_index: i, satisfied: true, verified_by: 'inspection', evidence: 'ok' }));
+// 以降の実装 spawn を起こす経路: PR phase の push が pre-push hook で失敗 → dev-implementer へ 1 回差し戻し
+const PUSH_HOOK_REIMPL = DEV_FLOW_SCENARIOS['push-hook-reimpl'];
+const REIMPL_LABEL = 'reimpl-push-hook:serial:issue-1';
 
 async function runGuardBlocked(detail) {
   const files = [...COMPLEX_FILES];
   const { ctx, calls, logs } = makeDevFlowSandbox({
     overrides: {
+      ...PUSH_HOOK_REIMPL.overrides,
       'impl:serial:issue-1': {
         status: 'BLOCKED', task_id: 'issue-1', files, summary: '', concerns: [],
         blocking_reason: { block_class: 'guard_blocked', guard_id: 'sandbox-deny', detail },
       },
-      'reimpl#1:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files, summary: 's', concerns: [] },
+      [REIMPL_LABEL]: { status: 'DONE', task_id: 'issue-1', files, summary: 's', concerns: [] },
       'danger-grep': { risk: { ok: true, hits: [] }, files, diffhash: { hash: 'AAA', empty: false } },
       'merge-tier-facts': mergeTierFacts({ files }),
-      'eval#1': {
-        verdict: 'fail', total: 50, threshold: 80,
-        feedback: [{ topic: 'X', severity: 'critical', dimension: 'implementation', description: '削除が未実施', suggestion: '削除する' }],
-        feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-      },
-      'eval#2': {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-        critical_resolutions: [{ id: 'EVAL-1-X', resolved: true, evidence: 'fixed' }],
-      },
+      'changed-files-final': { files },
     },
   });
   const { error } = await runWorkflowCapture(src, ctx);
@@ -68,11 +64,11 @@ async function runGuardBlocked(detail) {
 
 const HINT_RE = /`git rm <path>` で削除せよ/;
 
-test('(c) 削除を理由に guard_blocked で止まった run は reimpl#1 の prompt に git rm・unstage しない を渡す', async () => {
+test('(c) 削除を理由に guard_blocked で止まった run は、以降の差し戻しの prompt に git rm・unstage しない を渡す', async () => {
   const { calls } = await runGuardBlocked('tracked ファイルを Bash で削除できない（rm / rip が deny）');
   const impl = calls.find((c) => c.label === 'impl:serial:issue-1');
-  const reimpl = calls.find((c) => c.label === 'reimpl#1:serial:issue-1');
-  assert.ok(reimpl, 'Evaluate の差し戻しで reimpl#1 が起動するはず');
+  const reimpl = calls.find((c) => c.label === REIMPL_LABEL);
+  assert.ok(reimpl, `pre-push hook の失敗で ${REIMPL_LABEL} が起動するはず: ${calls.map((c) => c.label).join(', ')}`);
   assert.equal(HINT_RE.test(impl.prompt), false, '最初の Implement には渡さない（agent 定義に同じ内容がある）');
   assert.match(reimpl.prompt, HINT_RE);
   assert.match(reimpl.prompt, /削除後に unstage（git restore --staged \/ git reset）するな/);
@@ -81,7 +77,7 @@ test('(c) 削除を理由に guard_blocked で止まった run は reimpl#1 の 
 
 test('(c) 削除以外の理由の guard_blocked では削除手段を渡さない', async () => {
   const { calls } = await runGuardBlocked('dev-flow.js の生成マーカー区間を含む Edit が inline-edit-guard hook に deny された');
-  const reimpl = calls.find((c) => c.label === 'reimpl#1:serial:issue-1');
-  assert.ok(reimpl, 'Evaluate の差し戻しで reimpl#1 が起動するはず');
+  const reimpl = calls.find((c) => c.label === REIMPL_LABEL);
+  assert.ok(reimpl, `pre-push hook の失敗で ${REIMPL_LABEL} が起動するはず: ${calls.map((c) => c.label).join(', ')}`);
   assert.equal(HINT_RE.test(reimpl.prompt), false);
 });

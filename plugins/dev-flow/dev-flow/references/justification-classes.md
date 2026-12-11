@@ -10,11 +10,17 @@ capability-bound へ移さず、`capability-bound.md` に載せない（capabili
 
 勝利宣言の self-judge と moving target を断つ。
 
-- frozen target: `evalSeen` / `blockSeen` / `reviewSeen`
-- stuck 打ち切り: `EVAL_STUCK` / `REVIEW_STUCK`
+- frozen target: `blockSeen` / `reviewSeen`
+- stuck 打ち切り: `REVIEW_STUCK`
 - critical の append と severity `floor`
-- hard cap: `EVAL_MAX` / `GREEN_MAX` / `BLOCK_MAX` / `DESIGN_REPLAN_MAX` / `AGENT_AC_REIMPL_MAX`
+- hard cap: `GREEN_MAX` / `BLOCK_MAX` / `AGENT_AC_REIMPL_MAX`
 - guard_blocked の replan 除外
+- 判定の鮮度（`reviewJudgementAcSource`）: fix の前の tree で返った判定を最終 tree の受入条件の判定に使わない。判定の後に fix が入った run は
+  最終 tree で判定し直す（直した本人のループが返した「達成」を、直した後の tree の証拠にしない）
+- seed の解除の範囲: 判定役が解除できるのは Diff triage が渡した危険クラス・検出パターンの seed だけ。fail-closed の seed は解除できず、
+  `cleared:true` でも evidence の無い解除は受け取らない
+- 未達の agent AC の指摘化（`reviewJudgementGapIssues`）: 判定が未達とした agent AC に critical / major の指摘が無ければ major の指摘を足す
+  （未達と書きながら LGTM で抜ける経路を残さない）
 - blocking_reason 決定論スクラバー（`scrubBlockingDetail`）
 - review-finding 決定論スクラバー（`scrubReviewFindingText`。finding の文を fix prompt へ verbatim に流さない）
 - CI 判定の中継（`stdout-relay`）の縛り: hook（`hooks/pretool-stdout-relay-guard.sh`）と bind（`_lib/scripts/stdout-relay-bind.mjs`）が
@@ -38,6 +44,7 @@ capability-bound へ移さず、`capability-bound.md` に載せない（capabili
 - danger-grep → security path
 - seeded SEC と HOLD
 - pr-iterate の critical/major-always-blocks
+- 判定役の `escalations`（人間の判断に返す事項）は ledger の escalate item になり、HOLD で人間に届く
 - Final reconcile
 - TESTSURF seeding
 - lite route の critical/major で昇格

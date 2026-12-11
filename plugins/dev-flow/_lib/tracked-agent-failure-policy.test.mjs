@@ -21,7 +21,8 @@ import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
  *   4. 上記いずれでもない bare 呼び出し — throw は吸収されず run 全体の安全網 try まで伝播し abort する
  *      （fail-closed「据え置き」）。工程の workflow（dev-flow-finalize.js）の bare 呼び出しは子の throw として
  *      親の workflow() で受け、merge tier HOLD・終端サマリー未投稿で返る（stage_hold）。dev-flow-evaluate.js の
- *      bare / need() 呼び出しは子の throw として親が受け、PR を作らずに HOLD で返る（evaluate_hold）。
+ *      agent 呼び出しは全部 fail-open か try 包囲で、この分類に入るものは無い（子の throw を親が HOLD で受ける経路は
+ *      dev-flow-evaluate-routing.test.mjs が固定する）。
  *
  * 各 label に対し実際に agent() を throw させて run を実行し、continue（error===null）/
  * abort（error!==null かつ abort handoff が発火）/ needs_clarification のいずれになるかを
@@ -86,13 +87,10 @@ const DF_CLOSES = { overrides: { 'merge-tier-facts': mergeTierFacts({ closes: fa
 // ── DEV_FLOW_SCENARIOS 由来の baseline（issue #605 review。exec-proxy-routing と同じ
 // scenario 集合を参照し、到達する label の分類を強制する）──
 const DF_DIFF_GATE_RETRY = DEV_FLOW_SCENARIOS['diff-gate-retry'];
-const DF_HASH_MISMATCH = DEV_FLOW_SCENARIOS['hash-mismatch'];
 const DF_REDGREEN = DEV_FLOW_SCENARIOS['redgreen'];
 const DF_CI_CHECKS = DEV_FLOW_SCENARIOS['ci-checks'];
-const DF_COMPLEX_FIX = DEV_FLOW_SCENARIOS['complex-fix'];
 const DF_GREEN_FIX = DEV_FLOW_SCENARIOS['green-fix'];
 const DF_BASE_FAILING = DEV_FLOW_SCENARIOS['base-failing'];
-const DF_POST_EVAL_GREEN_FIX = DEV_FLOW_SCENARIOS['post-eval-green-fix'];
 const DF_FINAL_RECHECK = DEV_FLOW_SCENARIOS['final-recheck'];
 const DF_LITE = DEV_FLOW_SCENARIOS['lite'];
 const DF_CROSS_REPO = DEV_FLOW_SCENARIOS['cross-repo'];
@@ -183,9 +181,6 @@ const EXPECTED_DEV_FLOW = {
       assert.ok(result?.merge_tier_hold_reasons?.some((r) => r.code === 'security_review_unresolved'), JSON.stringify(result?.merge_tier_hold_reasons));
     },
   },
-  'diff-hash-eval': { config: DF_B1, policy: 'continue', reason: 'failOpenAgent経由。stale検出をskipするだけのadvisory信号' },
-  'eval#1': { config: DF_B1, policy: 'evaluate_hold', reason: 'dev-flow-evaluate.jsのneed()包み。評価取得不能のままPRへ進めず、親がPRを作らずHOLDで返す' },
-  'diff-hash-pr': { config: DF_B1, policy: 'continue', reason: 'failOpenAgent経由。stale検出をskipするだけのadvisory信号' },
   'pr#1': { config: DF_B1, policy: 'abort', reason: 'need()包み。PR作成失敗のまま継続しない致命契約' },
   'merge-tier-facts': {
     config: DF_B1,
@@ -253,37 +248,6 @@ const EXPECTED_DEV_FLOW = {
     policy: 'continue',
     reason: 'try/catchで合成redへ変換しgreen-fixループへ継続する既存のfail-safe経路（retry経路）',
   },
-  'test#post-eval-1': {
-    config: DF_COMPLEX_FIX,
-    policy: 'continue',
-    reason: 'try/catchで合成redへ変換しgreen-fixループへ継続するfail-safe経路（post-eval経路）',
-  },
-  'tree-diff-numstat': { config: DF_HASH_MISMATCH, policy: 'continue', reason: 'failOpenAgent経由。hash_mismatch時の差分一覧取得失敗はHOLD理由の可読性補助を欠くのみ' },
-  'green-fix#post-eval-1': { config: DF_POST_EVAL_GREEN_FIX, policy: 'evaluate_hold', reason: 'dev-flow-evaluate.jsのbare呼び出し。green-fix実装呼び出しの例外は子のthrowとして親がPRを作らずHOLDで返す（post-eval経路）' },
-  'test#post-eval-2': {
-    config: DF_POST_EVAL_GREEN_FIX,
-    policy: 'continue',
-    reason: 'try/catchで合成redへ変換しgreen-fixループへ継続するfail-safe経路（post-eval経路の2周目）',
-  },
-  'green-fix-classify': {
-    config: DF_POST_EVAL_GREEN_FIX,
-    policy: 'continue',
-    reason: 'try/catchで吸収しhash不明として再評価せず、評価済みtreeを進めないfail-safe経路（PR直前のhash_mismatchでHOLD）',
-    extra: async ({ result }) => {
-      assert.equal(result?.eval_staleness, 'hash_mismatch', 'green-fix-classify throw では評価済み tree を進めず hash_mismatch になるべき');
-      assert.equal(result?.merge_tier, 'HOLD', 'green-fix-classify throw では merge_tier は HOLD になるべき');
-    },
-  },
-  'green-fix-numstat': { config: DF_POST_EVAL_GREEN_FIX, policy: 'continue', reason: 'failOpenAgent経由。green-fix差分一覧の取得失敗は申告ファイルで代替しfullモードで再評価する' },
-  'eval-green-fix': {
-    config: DF_POST_EVAL_GREEN_FIX,
-    policy: 'continue',
-    reason: 'try/catchで吸収し再評価不能として評価済みtreeを進めないfail-safe経路（PR直前のhash_mismatchでHOLD）',
-    extra: async ({ result }) => {
-      assert.equal(result?.eval_staleness, 'hash_mismatch', 'eval-green-fix throw では評価済み tree を進めず hash_mismatch になるべき');
-      assert.equal(result?.merge_tier, 'HOLD', 'eval-green-fix throw では merge_tier は HOLD になるべき');
-    },
-  },
   'fix-diff-numstat': { config: DF_FINAL_RECHECK, policy: 'continue', reason: 'failOpenAgent経由。fix差分の取得失敗は最終diff全体で再検証対象を選ぶ（多めに確かめる側）' },
   'local-verify-start#1': { config: DF_LOCAL_VERIFY, policy: 'continue', reason: 'failOpenAgent経由。ローカル実行の起動結果が無ければfail-openでCIのcheck待ちに回す' },
   'local-verify-wait#1.1': { config: DF_LOCAL_VERIFY, policy: 'continue', reason: 'failOpenAgent経由。ローカル実行の結果が無ければfail-openでCIのcheck待ちに回す' },
@@ -320,25 +284,23 @@ const EXPECTED_DEV_FLOW = {
   },
   'commit-hook#2': { config: DF_GREEN_FIX, policy: 'continue', reason: 'failOpenAgent経由。green-fix後の回でhookの結果が取れなければgreen条件に足さず継続する' },
   'commit-hook#retry-1': { config: DF_DIFF_GATE_RETRY, policy: 'continue', reason: 'failOpenAgent経由。empty-diff差し戻し後の回でhookの結果が取れなければgreen条件に足さず継続する' },
-  'commit-hook#post-eval-1': { config: DF_COMPLEX_FIX, policy: 'continue', reason: 'failOpenAgent経由。Evaluate差し戻し後の回でhookの結果が取れなければgreen条件に足さず継続する' },
-  'commit-hook#post-eval-2': { config: DF_POST_EVAL_GREEN_FIX, policy: 'continue', reason: 'failOpenAgent経由。post-evalの2周目でhookの結果が取れなければgreen条件に足さず継続する' },
   'commit-hook#local-verify-1': { config: DF_LOCAL_VERIFY_REIMPL, policy: 'continue', reason: 'failOpenAgent経由。local-verify差し戻し後の回でhookの結果が取れなければgreen条件に足さず継続する' },
   'local-verify-start#2': { config: DF_LOCAL_VERIFY_REIMPL, policy: 'continue', reason: 'failOpenAgent経由。差し戻し後のローカル実行の起動結果が無ければfail-openでCIのcheck待ちに回す' },
   'local-verify-wait#2.1': { config: DF_LOCAL_VERIFY_REIMPL, policy: 'continue', reason: 'failOpenAgent経由。差し戻し後のローカル実行の結果が無ければfail-openでCIのcheck待ちに回す' },
   'local-verify-stop#2': { config: DF_LOCAL_VERIFY_REIMPL, policy: 'continue', reason: 'failOpenAgent経由。停止確認の失敗はlogのみでDBの削除はlocal-verifyのtrapに委ねる（差し戻し後）' },
-  'rg-state-dir': { config: DF_REDGREEN, policy: 'evaluate_hold', reason: 'dev-flow-evaluate.jsのbare呼び出し。startと同じspawnで呼び、例外は子のthrowとして親がHOLDで返す（何も起動していない）' },
-  'redgreen': { config: DF_REDGREEN, policy: 'evaluate_hold', reason: 'dev-flow-evaluate.jsのbare呼び出し。red→green実証呼び出し自体の例外は子のthrowとして親がHOLDで返す' },
-  'redgreen-wait#1': {
+  // redgreen-final（Final reconcile の red→green 実証）は failOpenAgent 経由。どの spawn が落ちても実証できなかったものとして
+  // 昇格させずに継続する（観測型 AC は人手 AC 待ち、それ以外は inspection のまま）
+  'rg-state-dir': { config: DF_REDGREEN, policy: 'continue', reason: 'failOpenAgent経由。state dirが取れなければ何も起動せず、対象のACを昇格させずに継続する' },
+  'redgreen-final': { config: DF_REDGREEN, policy: 'continue', reason: 'failOpenAgent経由。red→green実証の起動失敗は実証なしとして扱い、対象のACを昇格させずに継続する' },
+  'redgreen-final-wait#1': {
     config: DEV_FLOW_SCENARIOS['redgreen-wait'],
-    policy: 'evaluate_hold',
-    reason: 'dev-flow-evaluate.jsのbare呼び出し。startと同じくwaitの例外も吸収せず、finallyでstopしてから子がthrowする',
+    policy: 'continue',
+    reason: 'failOpenAgent経由。waitの結果が読めなければstopして実証なしとして扱い、対象のACを昇格させずに継続する',
     extra: async ({ calls }) => {
-      assert.ok(calls.some((c) => c.label === 'redgreen-stop'), 'wait の throw では実行が残りうるので stop してから中断する');
+      assert.ok(calls.some((c) => c.label === 'redgreen-final-stop'), 'wait の throw では実行が残りうるので stop する');
     },
   },
-  'redgreen-stop': { config: DEV_FLOW_SCENARIOS['redgreen-stop'], policy: 'continue', reason: 'failOpenAgent経由。停止確認の失敗はlogのみで実行はsupervisorの上限時間で止まる' },
-  'reimpl#1:serial:issue-1': { config: DF_COMPLEX_FIX, policy: 'continue', reason: 'failOpenAgent経由。evaluator差し戻しのdev-implementer失敗はnullとしてdropし継続する' },
-  'eval#2': { config: DF_COMPLEX_FIX, policy: 'evaluate_hold', reason: 'dev-flow-evaluate.jsのneed()包み。2周目の評価取得不能のままPRへ進めず、親がPRを作らずHOLDで返す' },
+  'redgreen-final-stop': { config: DEV_FLOW_SCENARIOS['redgreen-stop'], policy: 'continue', reason: 'failOpenAgent経由。停止確認の失敗はlogのみで実行はsupervisorの上限時間で止まる' },
   'green-fix#1': { config: DF_GREEN_FIX, policy: 'abort', reason: 'bare据え置き。green-fix実装呼び出しはtry/catchで吸収されずrunを中断させる' },
   'test#2': {
     config: DF_GREEN_FIX,
@@ -437,16 +399,6 @@ for (const [label, spec] of Object.entries(EXPECTED_DEV_FLOW)) {
       const { result: baseline } = await runDevFlowBaseline(spec.config);
       assert.equal(result?.merge_tier, baseline?.merge_tier, `label '${label}' throw 後の merge_tier が throw を注入しない run と違う`);
       assert.deepEqual(calls.filter((c) => c.label.startsWith('journal-')).map((c) => c.label), ['journal-log']);
-    } else if (spec.policy === 'evaluate_hold') {
-      // 工程の workflow（dev-flow-evaluate.js）の bare / need() 呼び出し: 子の throw は abort にせず、評価を通ったものとして
-      // 扱わずに PR を作らず HOLD で返し、journal handoff は親が 1 回（abort handoff は書かない）
-      assert.equal(error, null, `label '${label}' の throw は工程の workflow の throw として HOLD で返るべきだが run が abort した: ${error?.message}`);
-      assert.equal(result?.status, 'evaluate_failed');
-      assert.equal(result?.merge_tier, 'HOLD', `label '${label}' throw 後の merge_tier が HOLD でない`);
-      assert.equal(result?.pr_url, null);
-      assert.match(result?.evaluate_error ?? '', /injected/);
-      assert.ok(!calls.some((c) => /^pr#/.test(c.label)), `label '${label}' throw 後に PR を作ろうとした`);
-      assert.deepEqual(calls.filter((c) => c.label.startsWith('journal-')).map((c) => c.label), ['journal-log-failure']);
     } else if (spec.policy === 'needs_clarification') {
       assert.equal(error, null, `label '${label}' は throw を吸収し needs_clarification で終端するべき: ${error?.message}`);
       assert.equal(result?.status, 'needs_clarification', `label '${label}' throw 後の result.status が needs_clarification でない: ${result?.status}`);

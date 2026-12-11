@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # merge-tier-facts.sh - dev-flow Merge tier 統合 composition wrapper (issue #637).
 #
-# Purpose: dev-flow の Merge tier phase が個別 exec-proxy spawn で取得していた read-only
-# 事実 6 種 (diff-hash-merge / danger-grep-final / changed-files / gh-pr-view /
-# head-tree-oid / ci-checks) と PR body の `Closes #<issue>` 有無 (closes。issue #824) を
+# Purpose: dev-flow の Merge tier phase が使う read-only の事実 (diff hash / danger-grep / changed-files /
+# PR の mergeable と head / CI の checks) と PR body の `Closes #<issue>` 有無 (closes。issue #824) を
 # 1 回のスクリプト実行で取得して 1 つの JSON に束ねる。
 # 既存スクリプト (worktree-diff-hash.sh / diff-risk-classify.sh) とローカル read-only git を順に
 # 呼び出して集約するのみで、各スクリプトの判定ロジックは複製しない。
@@ -13,7 +12,7 @@
 #
 #   gh pr view <N> [--repo <owner/repo>] --json mergeable,mergeStateStatus,headRefOid,statusCheckRollup,body
 #
-# を実行し、pr / head_tree / checks / closes を同じ応答から作る。呼び出し側 subagent は本スクリプトを
+# を実行し、pr / checks / closes を同じ応答から作る。呼び出し側 subagent は本スクリプトを
 # bare 単文で 1 回実行して stdout を返すだけで、gh の stdout を argv に転写しない (入力側の転写の破損で
 # 判定が変わらない)。PR body は pr-closes.jq で true / false に畳み、本文そのものは stdout に出さない。
 # 書き込み系コマンド (fetch / pull / comment / commit / gh pr edit) は一切発行しない。
@@ -31,15 +30,13 @@
 #               diffhash / risk の error には子スクリプトの stderr 先頭 300 byte を添える (空なら付けない)
 #   changed   - `git diff --name-only <base>...HEAD` の各行 ({files: [...]})
 #   pr        - gh 応答から抽出 ({mergeable, mergeStateStatus, headRefOid})
-#   head_tree - `git rev-parse <pr.headRefOid>^{tree}` ({tree})。pr が取得できないか headRefOid が
-#               40hex でないときは ok:false (skipped)
 #   checks    - gh 応答の statusCheckRollup を ci-rollup.jq (check-ci.sh と同じ分類の定義) で写した
 #               ({checks: [{name, bucket}, ...]})。null は空配列と同じ。キーが無い / ci-rollup.jq が受理しないときは ok:false
 #   closes    - gh 応答の body を pr-closes.jq で判定した ({present: <bool>})。body が文字列でないときは
 #               ok:false (取得失敗。Closes 欠落 = present:false とは区別する)
 #   epoch     - `date +%s` (clock mark 給電用。取得失敗は null)
-#   gh が非 0 exit / stdout が JSON object でないときは pr / head_tree / checks / closes が ok:false になり、
-#   pr / checks / closes の error に gh の stderr 先頭 300 byte を添える。diffhash / risk / changed には波及しない。
+#   gh が非 0 exit / stdout が JSON object でないときは pr / checks / closes が ok:false になり、
+#   error に gh の stderr 先頭 300 byte を添える。diffhash / risk / changed には波及しない。
 #
 # 呼び出し側 (dev-flow.js の parseMergeTierFacts) がサブ結果ごとに fail-closed (risk) /
 # fail-open (それ以外) を判定する。本スクリプトは判定しない。
@@ -55,7 +52,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
 source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
 
-SUB_KEYS=(diffhash risk changed pr head_tree checks closes)
+SUB_KEYS=(diffhash risk changed pr checks closes)
 
 # 全サブ結果を同一 error で ok:false にした degrade JSON を出す (jq 非依存)
 emit_degrade() {
@@ -186,7 +183,7 @@ else
 fi
 
 # ============================================================================
-# 4. gh pr view を 1 回 (読み取り専用・argv 配列)。pr / head_tree / checks / closes は全てこの応答から作る
+# 4. gh pr view を 1 回 (読み取り専用・argv 配列)。pr / checks / closes は全てこの応答から作る
 # ============================================================================
 
 GH_ARGS=(pr view "$PR")
@@ -211,35 +208,15 @@ fi
 # 5. pr = gh 応答の {mergeable, mergeStateStatus, headRefOid}
 # ============================================================================
 
-head_ref_oid=""
 if [[ -n "$gh_error" ]]; then
     pr_json="$(err_result "$gh_error")"
 else
     pr_value="$(printf '%s' "$gh_out" | jq -c '{mergeable: (.mergeable // null), mergeStateStatus: (.mergeStateStatus // null), headRefOid: (.headRefOid // null)}')"
     pr_json="$(ok_result "$pr_value")"
-    head_ref_oid="$(printf '%s' "$pr_value" | jq -r '.headRefOid // ""')"
 fi
 
 # ============================================================================
-# 6. head_tree = git rev-parse <headRefOid>^{tree} (pr 取得成功時のみ。fetch はしない)
-# ============================================================================
-
-if [[ "$head_ref_oid" =~ ^[0-9a-fA-F]{40}$ ]]; then
-    set +e
-    tree_out="$(git -C "$WT" rev-parse "${head_ref_oid}^{tree}" 2>&1)"
-    tree_rc=$?
-    set -e
-    if [[ $tree_rc -eq 0 && "$tree_out" =~ ^[0-9a-f]{40}$ ]]; then
-        head_tree_json="$(ok_result "$(jq -nc --arg t "$tree_out" '{tree: $t}')")"
-    else
-        head_tree_json="$(err_result "git rev-parse ${head_ref_oid}^{tree} failed: $(printf '%s' "$tree_out" | head -c 300)")"
-    fi
-else
-    head_tree_json="$(err_result "skipped: pr headRefOid unavailable")"
-fi
-
-# ============================================================================
-# 7. checks = gh 応答の statusCheckRollup を ci-rollup.jq で写す
+# 6. checks = gh 応答の statusCheckRollup を ci-rollup.jq で写す
 # ============================================================================
 
 if [[ -n "$gh_error" ]]; then
@@ -252,7 +229,7 @@ else
 fi
 
 # ============================================================================
-# 8. closes = gh 応答の body に Closes #<issue> があるか (pr-closes.jq。本文そのものは出さない)
+# 7. closes = gh 応答の body に Closes #<issue> があるか (pr-closes.jq。本文そのものは出さない)
 # ============================================================================
 
 if [[ -n "$gh_error" ]]; then
@@ -275,10 +252,9 @@ jq -nc \
     --argjson risk "$risk_json" \
     --argjson changed "$changed_json" \
     --argjson pr "$pr_json" \
-    --argjson head_tree "$head_tree_json" \
     --argjson checks "$checks_json" \
     --argjson closes "$closes_json" \
     --argjson epoch "$epoch" \
-    '{diffhash: $diffhash, risk: $risk, changed: $changed, pr: $pr, head_tree: $head_tree, checks: $checks, closes: $closes, epoch: $epoch}'
+    '{diffhash: $diffhash, risk: $risk, changed: $changed, pr: $pr, checks: $checks, closes: $closes, epoch: $epoch}'
 
 exit 0

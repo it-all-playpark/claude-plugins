@@ -11,9 +11,9 @@
 //
 // テストケース:
 //   (0) crash guard: 3 シナリオとも error が ReferenceError / SyntaxError でないこと
-//   (1) AC1 本経路 error: test#1 で green-fix 0 回・test#2 なし・eval#1 到達（F1 時点で red）
+//   (1) AC1 本経路 error: test#1 で green-fix 0 回・test#2 なし・Diff triage 到達（F1 時点で red）
 //   (2) AC2 本経路 failed: test#1 → green-fix#1 → test#2 の順で存在・green-fix#2 は無し
-//   (3) AC3 retry 経路 error: test#retry-1 で green-fix#retry 0 回・test#retry-2 なし・eval#1 到達
+//   (3) AC3 retry 経路 error: test#retry-1 で green-fix#retry 0 回・test#retry-2 なし・Diff triage 到達
 //       （F1 時点で red）
 //   (4) AC4 状態保持: result.test_green===false かつ merge_tier_reasons に 'tests=error' を含まない
 //   (5) 専用 log: 'tests=error' + 'green-fix をスキップ' を含む log が出る（F1 時点で red）。
@@ -136,14 +136,14 @@ test('[validate-tests-error-skip] (0) crash guard: 3 シナリオとも Referenc
 // (1) AC1 本経路 error
 // ============================================================
 
-test("[validate-tests-error-skip] (1) AC1: 本経路 tests:'error' で green-fix 0 回・test#2 なし・eval#1 到達", async () => {
+test("[validate-tests-error-skip] (1) AC1: 本経路 tests:'error' で green-fix 0 回・test#2 なし・Diff triage 到達", async () => {
   const { calls } = await runScenario({ mode: 'error-main', gateEmpty: false });
   const labels = labelsOf(calls);
   assert.ok(calls.some((c) => c.label === 'test#1'), `test#1 が見つからない (labels: ${labels})`);
   const greenFixCalls = calls.filter((c) => c.label.startsWith('green-fix'));
   assert.equal(greenFixCalls.length, 0, `green-fix は 0 回のはずだが ${greenFixCalls.length} 回だった (labels: ${labels})`);
   assert.equal(calls.some((c) => c.label === 'test#2'), false, `test#2 は起動されないはずだが起動された (labels: ${labels})`);
-  assert.ok(calls.some((c) => c.label === 'eval#1'), `eval#1 に到達するはずだが到達しない (labels: ${labels})`);
+  assert.ok(calls.some((c) => c.label === 'danger-grep'), `Diff triage に到達するはずだが到達しない (labels: ${labels})`);
 });
 
 // ============================================================
@@ -168,7 +168,7 @@ test("[validate-tests-error-skip] (2) AC2: 本経路 tests:'failed' は test#1 �
 // (3) AC3 retry 経路 error
 // ============================================================
 
-test("[validate-tests-error-skip] (3) AC3: retry 経路 tests:'error' でも AC1 と同じ挙動（green-fix#retry 0 回・test#retry-2 なし・eval#1 到達）", async () => {
+test("[validate-tests-error-skip] (3) AC3: retry 経路 tests:'error' でも AC1 と同じ挙動（green-fix#retry 0 回・test#retry-2 なし・Diff triage 到達）", async () => {
   const { calls } = await runScenario({ mode: 'error-retry', gateEmpty: true });
   const labels = labelsOf(calls);
   assert.ok(calls.some((c) => c.label === 'diff-gate-retry'), `retry 経路に入っていない: diff-gate-retry が見つからない (labels: ${labels})`);
@@ -176,7 +176,7 @@ test("[validate-tests-error-skip] (3) AC3: retry 経路 tests:'error' でも AC1
   const greenFixRetryCalls = calls.filter((c) => c.label.startsWith('green-fix#retry'));
   assert.equal(greenFixRetryCalls.length, 0, `green-fix#retry は 0 回のはずだが ${greenFixRetryCalls.length} 回だった (labels: ${labels})`);
   assert.equal(calls.some((c) => c.label === 'test#retry-2'), false, `test#retry-2 は起動されないはずだが起動された (labels: ${labels})`);
-  assert.ok(calls.some((c) => c.label === 'eval#1'), `eval#1 に到達するはずだが到達しない (labels: ${labels})`);
+  assert.ok(calls.some((c) => c.label === 'danger-grep'), `Diff triage に到達するはずだが到達しない (labels: ${labels})`);
 });
 
 // ============================================================

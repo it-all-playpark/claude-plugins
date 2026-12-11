@@ -1,9 +1,8 @@
-// diffhash-failopen-routing: VM sandbox routing test for dev-flow の diff-hash 3 箇所
-// （diff-hash-eval / diff-hash-pr / merge-tier-facts の diffhash）の fail-open 配線（issue #605）。
+// diffhash-failopen-routing: VM sandbox routing test for dev-flow の Merge tier の diff-hash
+// （merge-tier-facts の diffhash）の fail-open 配線（issue #605）。
 //
-// 3 箇所とも `trackedAgent` 直呼びから `failOpenAgent`（`retryOnContractViolation: true`）経由へ
-// 置換済みで、proxy agent が throw（StructuredOutput 未返却・実行失敗）しても run 全体が abort
-// せず、既存の null 経路（stale-eval 検出 skip / Merge tier の risk・changed を facts で再判定）へ
+// `failOpenAgent`（`retryOnContractViolation: true`）経由で起動し、proxy agent が throw（StructuredOutput 未返却・
+// 実行失敗）しても run 全体が abort せず、既存の null 経路（Merge tier の risk・changed を facts で再判定）へ
 // 合流して journal handoff まで完走することを実証する。
 //
 // ハーネスは _lib/merge-tier-diffhash-reuse-routing.test.mjs の createResponder を
@@ -48,57 +47,11 @@ function createResponder(overrides = {}) {
 function makeSandbox({ overrides = {} } = {}) {
   const logs = [];
   const { ctx, calls } = makeRecordingSandbox(createResponder(overrides), {
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: 0 }),
     args: devFlowArgs('605'),
     log: (m) => logs.push(String(m)),
   });
   return { ctx, calls, logs };
 }
-
-// ============================================================
-// (a) diff-hash-eval が契約違反で throw → 継続 + リトライ2回 + 警告ログ + Evaluate/handoff 到達
-// ============================================================
-
-test('[diffhash-failopen] (a) diff-hash-eval が契約違反で throw → run 完走・2 回呼ばれ吸収・警告 log・Evaluate/journal-log 到達', async () => {
-  const { ctx, calls, logs } = makeSandbox({
-    overrides: {
-      'diff-hash-eval': () => { throw new Error(CV) },
-    },
-  });
-  const err = await runDevFlowInSandbox(devFlowSrc, ctx);
-  assertNoCrash(err, 'a');
-  assert.equal(err, null, `(a) run は abort せず完走するはずだが error: ${err?.name}: ${err?.message}`);
-
-  const dhEvalCalls = calls.filter((c) => c.label === 'diff-hash-eval');
-  assert.equal(dhEvalCalls.length, 2, `(a) 契約違反リトライで diff-hash-eval は 2 回呼ばれるはずだが ${dhEvalCalls.length} 回`);
-
-  assert.ok(logs.some((l) => l.includes('diff-hash-eval') && l.includes('fail-open')), '(a) diff-hash-eval の fail-open 警告 log が無い');
-  assert.ok(logs.some((l) => l.includes('stale-eval 検出は skip')), '(a) stale-eval skip の警告 log が無い');
-
-  assert.ok(calls.some((c) => c.agentType === 'dev-flow:evaluator'), '(a) Evaluate phase（evaluator 呼び出し）へ継続しているはず');
-  assert.ok(calls.some((c) => c.label === 'journal-log'), '(a) journal-log まで到達しているはず（handoff 到達）');
-});
-
-// ============================================================
-// (b) diff-hash-pr が契約違反以外の理由で throw → リトライなし 1 回のみ + 継続
-// ============================================================
-
-test('[diffhash-failopen] (b) diff-hash-pr が非契約違反エラーで throw → run 完走・1 回のみ呼ばれ吸収・警告 log・journal-log 到達', async () => {
-  const { ctx, calls, logs } = makeSandbox({
-    overrides: {
-      'diff-hash-pr': () => { throw new Error('EPERM: operation not permitted') },
-    },
-  });
-  const err = await runDevFlowInSandbox(devFlowSrc, ctx);
-  assertNoCrash(err, 'b');
-  assert.equal(err, null, `(b) run は abort せず完走するはずだが error: ${err?.name}: ${err?.message}`);
-
-  const dhPrCalls = calls.filter((c) => c.label === 'diff-hash-pr');
-  assert.equal(dhPrCalls.length, 1, `(b) 契約違反以外はリトライしないため diff-hash-pr は 1 回のみ呼ばれるはずだが ${dhPrCalls.length} 回`);
-
-  assert.ok(logs.some((l) => l.includes('diff-hash-pr の取得に失敗 — stale-eval 検出は skip')), '(b) diff-hash-pr の fail-open 警告 log が無い');
-  assert.ok(calls.some((c) => c.label === 'journal-log'), '(b) journal-log まで到達しているはず（handoff 到達）');
-});
 
 // ============================================================
 // (c) merge-tier-facts が契約違反で throw → 継続 + リトライ2回 + risk fail-closed（HOLD）+ handoff 到達
@@ -141,32 +94,32 @@ test('[diffhash-failopen] (c2) merge-tier-facts の diffhash だけ ok:false →
 });
 
 // ============================================================
-// (d) diff-hash 3 箇所が契約違反リトライ opt-in（opts.retryOnContractViolation: true）で dispatch される
+// (d) merge-tier-facts が契約違反リトライ opt-in（opts.retryOnContractViolation: true）で dispatch される
 //     ことを VM の agent() 呼び出し opts で観測する（issue #636: ソース regex pin から置換）
 // ============================================================
 
-test('[diffhash-failopen] (d) diff-hash-eval / diff-hash-pr / merge-tier-facts の 3 dispatch すべてが retryOnContractViolation: true を持つ', async () => {
+test('[diffhash-failopen] (d) merge-tier-facts の dispatch が retryOnContractViolation: true を持つ', async () => {
   const { ctx, calls } = makeSandbox();
   const err = await runDevFlowInSandbox(devFlowSrc, ctx);
   assertNoCrash(err, 'd');
-  for (const label of ['diff-hash-eval', 'diff-hash-pr', 'merge-tier-facts']) {
-    const dispatches = calls.filter((c) => c.label === label);
-    assert.equal(dispatches.length, 1, `(d) ${label} は 1 回 dispatch されるはずだが ${dispatches.length} 回`);
-    assert.equal(dispatches[0].opts?.retryOnContractViolation, true, `(d) ${label} の opts.retryOnContractViolation が true でない: ${JSON.stringify(dispatches[0].opts)}`);
-    assert.equal(dispatches[0].agentType, 'dev-flow:dev-runner-haiku-ro', `(d) ${label} の agentType: ${dispatches[0].agentType}`);
-  }
+  const dispatches = calls.filter((c) => c.label === 'merge-tier-facts');
+  assert.equal(dispatches.length, 1, `(d) merge-tier-facts は 1 回 dispatch されるはずだが ${dispatches.length} 回`);
+  assert.equal(dispatches[0].opts?.retryOnContractViolation, true, `(d) opts.retryOnContractViolation が true でない: ${JSON.stringify(dispatches[0].opts)}`);
+  assert.equal(dispatches[0].agentType, 'dev-flow:dev-runner-haiku-ro', `(d) agentType: ${dispatches[0].agentType}`);
+  // PR の前後で tree の hash を取り直す call（判定役の評価と PR の tree を照合していた）は無い
+  assert.deepEqual(calls.filter((c) => c.label === 'diff-hash-eval' || c.label === 'diff-hash-pr').map((c) => c.label), []);
 });
 
 // ============================================================
-// (e) 対照: override なし（全 diff-hash が hash を返す）→ 正常完走・stale-eval skip ログ無し
+// (e) 対照: override なし（merge-tier-facts が hash を返す）→ 正常完走・fail-safe / fail-closed の警告なし
 // ============================================================
 
-test('[diffhash-failopen] (e) 対照: diff-hash 全て正常応答 → run 完走・stale-eval skip 警告なし', async () => {
+test('[diffhash-failopen] (e) 対照: diff-hash が正常応答 → run 完走・diff-hash の警告なし', async () => {
   const { ctx, calls, logs } = makeSandbox();
   const err = await runDevFlowInSandbox(devFlowSrc, ctx);
   assertNoCrash(err, 'e');
   assert.equal(err, null, `(e) run は完走するはずだが error: ${err?.name}: ${err?.message}`);
 
-  assert.ok(!logs.some((l) => l.includes('stale-eval 検出は skip')), '(e) 正常応答時は stale-eval skip 警告が出ないはず');
+  assert.ok(!logs.some((l) => l.includes('diff-hash-merge の取得に失敗') || l.includes('risk fail-closed')), '(e) 正常応答時は diff-hash の警告が出ないはず');
   assert.ok(calls.some((c) => c.label === 'journal-log'), '(e) journal-log まで到達しているはず（handoff 到達）');
 });

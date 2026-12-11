@@ -24,15 +24,16 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 ```
 /dev-flow <issue>   → [wrapper preflight] → Setup(末尾で決定論 analyze ゲート)
                       → Implement(dev-implementer 1 spawn) → Validate(test green)
-                      → workflow('dev-flow:dev-flow-evaluate-run'): Diff triage → Evaluate → PR → workflow('dev-flow:pr-iterate-run')
-                      → workflow('dev-flow:dev-flow-finalize-run'): Final reconcile(fixes_applied>0 のみ) → Merge tier
+                      → workflow('dev-flow:dev-flow-evaluate-run'): Diff triage → PR
+                      → workflow('dev-flow:pr-iterate-run'): review ⇄ fix（review が受入条件・seed・concern の判定も返す）
+                      → workflow('dev-flow:dev-flow-finalize-run'): Final reconcile(判定の反映。再テストは fixes_applied>0 のみ) → Merge tier
 /pr-iterate <pr>    → [wrapper preflight: pr-iterate-prerun → EnterWorktree]
                       → workflow('dev-flow:pr-iterate-run') で review ⇄ fix loop (LGTM まで) → 終端サマリー
 ```
 
-- `dev-flow.js` が持つ phase・起動する工程の workflow と新しい処理の置き場所は `.claude/rules/dev-flow.md`。工程の workflow
-  （`dev-flow-evaluate.js`・`dev-flow-finalize.js`）は phase と評価ループの状態を持つ。Validate と共有する処理は
-  `_lib/implement-loop.mjs` を両方へ inline
+- `dev-flow.js` が持つ phase・起動する工程の workflow と新しい処理の置き場所は `.claude/rules/dev-flow.md`
+- 判定役は PR の後の review（pr-iterate の `pr-reviewer`）。見つけた未達と指摘は同じ pr-iterate の fix に回る（PR の前に実装へ差し戻す
+  ループは持たない — 直す経路につながっていない判定は HOLD を増やすだけになる）。判定の結果は Final reconcile が ledger と PR 本文に反映する
 - 受け渡しは `workflow()` の引数・返り値だけ。形は `_lib/stage-contract.mjs` が検証し、子の throw・不正な返り値は HOLD（fail-closed。
   abort は人に届かない。evaluate は PR を作らず、finalize は終端サマリー未投稿を注記）。journal handoff は親が run ごとに 1 回
 - 起動名は namespaced（`dev-flow:` + 各 workflow の `meta.name`）。telemetry handoff の `skill` は `'dev-flow'` / `'pr-iterate'` のまま
@@ -53,11 +54,11 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - analyze ゲート — AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC。引いたときだけ missing_context を書く
     agent を 1 spawn する。repo 内外の混在は `classifyAcScope` が決定論で判定し、
     `mixed` で、repo 外の作業を `human-task` ラベルの別 issue に切り出し、実装 issue の AC を repo 内で検証できるものだけにするよう求める
-    （1 issue = 1 PR・単一 worktree では repo 外を満たせず、Evaluate 後に agent AC の取りこぼしと誤分類されるため）。`Blocked by` の
+    （1 issue = 1 PR・単一 worktree では repo 外を満たせず、判定で agent AC の取りこぼしと誤分類されるため）。`Blocked by` の
     向きは `mixedScopeAcReasons` の文言が示す。
     `（人手）` と明記した AC は混在していても human
   - AC の actor — `agent` / `human` / `ci`（`_lib/ac-actor.mjs`）。観測型 AC（実行して観測しないと確かめられない AC）は、全 AC を
-    AC の文面と issue タイトルだけを読む分類 agent に 1 回で渡して決める（diff・evaluator の結果は渡さない — 実装を見た判定は抜け道になる。
+    AC の文面と issue タイトルだけを読む分類 agent に 1 回で渡して決める（diff・判定の結果は渡さない — 実装を見た判定は抜け道になる。
     候補を絞らない — 取りこぼしがコード読みで達成扱いになる）。ci AC は repo の `"dev-flow".ci_verify` の宣言に当たる AC（`matchesCiVerify`）
   - isolation probe — ゲート通過後・Implement の前に、tools を Write だけにした `dev-runner-haiku-wo` が worktree 直下
     `.devflow-tmp/.isolation-probe-<token>` に書けるかを確かめる（implementer と同じ Write tool の経路の検証。token は `args.setup.epoch`）
@@ -78,17 +79,17 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 ## Implement
 
 - **判定**: issue から単一 task の plan を合成し（`synthesizeImplPlan`。planner は起動しない）、`dev-implementer`（plan+impl 統合）を
-  1 spawn する。入力は issue 本文・AC・`fix_feedback` で、テスト全件・red 証明・AC 判定は後段（Validate / redgreen-verify / evaluator）が担う。
+  1 spawn する。入力は issue 本文・AC・`fix_feedback` で、テスト全件・AC 判定・red 証明は後段（Validate / review の判定 / redgreen-verify）が担う。
   返却の `files` を宣言として plan に取り込み（宣言外監査・実効 shape・PR 本文の材料）、PR 本文の材料は `adoptImplPrNotes` が取り込む。
   - BLOCKED（`approach_mismatch`）は累積の findings（過去のアプローチへの回帰禁止）と DONE 成果を付けて同じ agent を再 spawn する
-    （上限 `BLOCK_MAX`）。`guard_blocked` は再 spawn せず evaluator の focus へ直行する。理由がファイル削除なら、以降の実装 spawn に
+    （上限 `BLOCK_MAX`）。`guard_blocked` は再 spawn せず concern として判定役へ直行する。理由がファイル削除なら、以降の実装 spawn に
     削除手段の固定文を足す（`isDeletionGuardBlock`）
   - NEEDS_CONTEXT は needs_clarification で人間に返す
   - `pr_sections` が `PR_SECTIONS_MAX_CHARS` を超えたら要約を 1 回差し戻し、PR 本文の欄に日本語を含まない項目があれば書き直しを 1 回差し戻す
     （判定する LLM の文脈を薄めないため）
 - **失敗の扱い**:
   - `blocking_reason` は閉じた enum の構造化 object で、string・out-of-enum は schema error（fail-closed）
-  - implementer の null は再試行せず drop に数え（`implDroppedCount`）、Evaluate を強制する（fail-safe。計画した範囲が欠けても diff が
+  - implementer の null は再試行せず drop に数え（`implDroppedCount`）、フル経路を強制する（fail-safe。計画した範囲が欠けても diff が
     非空なら後段を素通りするため）
   - 要約・日本語の差し戻し後も残ったものは切らずに載せ、log に警告を出す（fail-open。HOLD 理由にしない）
 - **コード**: `execImplementPhase`・`extractGuardBlocked`（`.claude/workflows/dev-flow.js`）、`_lib/implement-loop.mjs`、`normalizeBlockingReason`（`_lib/block-routing.mjs`）、`prSectionsTrimFeedback`・`prBodyLanguageFeedback`
@@ -108,8 +109,8 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - red なら green-fix（同じ `dev-implementer` を sonnet で）を `GREEN_MAX` まで回す。その前に失敗を分類し、diff と無関係で base でも
     落ちるテストは ENV 項目（advisory）として green 要件から外す（`_lib/base-failure-triage.mjs`）
   - empty-diff gate — tree が base と同じなら 1 回差し戻し、Validate をやり直す
-  - repo が `"dev-flow".local_verify` を宣言していれば、ci AC を green 後・Evaluate の前に pg-broker の使い捨て DB で
-    ローカル実行する（`execLocalVerify`）。失敗は dev-implementer に差し戻す（`AGENT_AC_REIMPL_MAX` を Evaluate と共有）
+  - repo が `"dev-flow".local_verify` を宣言していれば、ci AC を green 後・Diff triage の前に pg-broker の使い捨て DB で
+    ローカル実行する（`execLocalVerify`）。失敗は dev-implementer に差し戻す（`AGENT_AC_REIMPL_MAX` を AC コマンドの差し戻しと共有）
 - **失敗の扱い**:
   - `tests:'error'`（起動失敗。待機の上限・start / wait の null・schema 不一致も stop して同じ）は green-fix せずに抜け、
     `GREEN_MAX` 到達の red は先へ進む（fail-safe。Final reconcile を skip した run は Merge tier の HOLD 理由になる）
@@ -129,11 +130,12 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - 実効 shape — `classifyShape` が realized diff の file 数・行数と issue 由来の決定論特徴量（AC 数・`issue_type`・構造化 `breaking_change`）で
     1 回で決める。数える file は ephemeral・宣言外・基準画像を除いたもの。安全 floor（count 欠損・AC 欠落・out-of-enum の
     `issue_type`・`breaking_change === true` → complex）を通った run だけ、行数で下げ方向にだけ補正する。LLM の事前見積もりは使わない
-  - Evaluate の強制条件（`evalForced`）— danger-grep / testsurf の hit・green-fix・drop・宣言外変更。micro の Evaluate の深さと lite route を決める
-  - 宣言外変更 — implementer が申告しなかった変更を concern に積み、evaluator の重点監査に回す
+  - フル経路の強制条件（`evalForced`）— danger-grep / testsurf の hit・green-fix・drop・宣言外変更。micro が lite route に入れるかを決める
+  - 宣言外変更 — implementer が申告しなかった変更を concern に積む
   - security review 対象か: lite の入口。pr-iterate は引数で受けず reviewer 不問で hook が縛る `security-codex-relay` が取る
-- Evaluate は micro を含む全 shape で走り、shape は深さを決める: standard と `evalForced` の無い micro は差し戻さない
-  （例外は agent AC の未達）、complex と `evalForced` のある micro は差し戻しループを回す
+- この phase は判定しない。判定役が確かめる項目（SEC / TESTSURF seed と、implementer の concern・green-fix の監査・宣言外変更・未解消の
+  BLOCKED / guard_blocked の concern）を ledger に積み（`seedJudgementItems`）、PR の後の review に渡す。宣言 `visual_snapshots` のある run は
+  基準画像を撮り直す（`visual-snapshots.md`）
 - **失敗の扱い**:
   - danger-grep の失敗・契約外の形は全 SEC seed を unchecked にして HOLD へ（fail-closed。軸A）。proxy の null・例外は abort せず
     per-field のフォールバックに倒す（abort は終端サマリーと journal を失う）
@@ -143,44 +145,20 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 - **コード**: `execDiffTriagePhase`・`parseDiffTriageFields`（`.claude/workflows/dev-flow-evaluate.js`）、`classifyShape`（`_lib/triviality.mjs`）、
   `_lib/diff-triage.mjs`、`_lib/testsurf.mjs`、`_lib/declared-paths.mjs`、`_lib/security-scope.mjs`
 
-## Evaluate
-
-- **判定**: `evaluator` が diff・AC・PR 本文（`buildPrBody` で組んだプレビュー）を読み、指摘を ledger に積む。収束は
-  `isConvergedUnderPolicy` だけで判定し（verdict は見ない）、未収束なら `fix_feedback` 付きで同じ `dev-implementer` に差し戻す。
-  - lane は `gate_policy` で決まる（`_lib/gate-policy.mjs`。既定は `DEFAULT_GATE_POLICY`）。critical・決定論 check・seed は全 policy で blocking
-  - 差し戻しの上限は `EVAL_PASSES`（shape から決まる。上限 `EVAL_MAX`）、design 差し戻しは `DESIGN_REPLAN_MAX`、同じ topic の反復は
-    `EVAL_STUCK` で stuck。既出の指摘を渡して蒸し返しを抑える
-  - Validate と同じ tree の eval#N には Validate の結果と `run-tests` の各 script のログパス（`scripts[].log`。worktree の外）を渡す。
-    evaluator は realized diff が変更したテストファイルのログ行を evidence に使ってよい（`validateResultPromptBlock`）。
-    ログもテストの出力なので、本体と対象実装を読んで assert を確かめたときだけ根拠にする。
-    tree が違う・ログか変更ファイルが無いときは AC 関連テストを実行させる
-  - agent AC の `satisfied:false` は gate_policy に依らず差し戻す（`AGENT_AC_REIMPL_MAX` まで延長）。human AC は差し戻さない。
-    観測型 AC は redgreen-verify で red→green を実証して deterministic 昇格したときだけ checked（`demoteUnprovenObservationalAc`）。
-    ci AC は evaluator に判定させない。作り直しで埋まらない gap（`isReimplUnfixableGap`: `unreachable_env`・観測型の
-    `proof_missing`）は agent AC でも人手 AC 待ち（Merge tier は `ac_human_pending`）。`proof_missing` の差し戻しは run で 1 回
-  - redgreen-verify — AC のテストを実装を外した tree と戻した tree で走らせ、red→green なら AC を deterministic に昇格する。
-    `start` で切り離して `wait` を繰り返す（`_lib/bg-job-wait.mjs`）
-  - 差し戻し後の PR 前再テストで green-fix が入った run は、その差分を evaluator に評価させ直す（`_lib/post-eval-recheck.mjs`）。
-    テストを弱めた critical は `GF-RECHECK-*`（全 gate_policy で blocking。test green では解消しない）
-- **失敗の扱い**:
-  - evaluator の null は throw（fail-closed。評価していない diff で PR に進まない）
-  - stuck・上限到達は throw せず現状で PR へ進む（未解消の critical は Merge tier の HOLD と人のレビューが持つ）
-  - redgreen-verify の `start` / `wait` の失敗・待機上限（`REDGREEN_WAIT_CAP_SEC`）・結果の欠落は `stop` して inspection 据え置き（fail-safe）
-  - post-eval の再評価で hash・evaluator の応答が取れなければ評価済み tree を進めず、PR 直前の `hash_mismatch`（HOLD）で人に返す（fail-safe）
-- **コード**: `execEvaluatePhase`・`execPostEvalValidate`・`recheckPostEvalGreenFix`（`.claude/workflows/dev-flow-evaluate.js`）、`_lib/gate-policy.mjs`、
-  `_lib/goal-ledger.mjs`、`_lib/evaluator-contract.mjs`、`_lib/redgreen-targets.mjs`、`_lib/stuck-detector.mjs`
-
 ## PR
 
 - **判定**: commit message と PR 本文を state から純関数で組み（`buildCommitMessage` / `buildPrBody`）、proxy に verbatim で保存・
   commit・push・`gh pr create` させる。PR 本文の見える部分は人間向けの要約（`behavior_changes` / `review_points` / `out_of_scope` と
   `Closes #N`）に限り、受入条件・設計判断・検証・`pr_sections` は `<details>` に畳む。ci AC がある run は PR に `ci_verify.label` を付ける。
+  受入条件の結果は全件「未検証」で作る（Final reconcile が判定の結果で作り直す）
   - push は `pr-push start <log>` → `wait <log> --wait-sec <n>`（lock 上限 1800 秒）
   - push が `failed` で `pre-push-hook`（push しない）も `failed` なら 1 回だけ差し戻し、Validate と PR phase をやり直す（`runPushHookReimpl`）
   - **micro lite route**: `state.EFFECTIVE_SHAPE === 'micro' && !state.evalForced && state.dangerHits.length === 0 && CI_AC_INDEXES.length === 0 && !state.securityReview.target && !state.pushHookReimpl`
     の run は、フル pr-iterate の代わりに `pr-review-lite`（pr-reviewer の 1-pass review）→ `ci-check-lite`（CI の 1 回判定）の 2 spawn で
-    終える。review が null・blocking（critical/major）なら CI を読まずに、CI が passed / no_checks でなければフル pr-iterate へ昇格する
-  - それ以外の run は nested の `workflow('dev-flow:pr-iterate-run')`（`prIterateArgs()`。`nested.caller: 'dev-flow'`）
+    終える。review が null・blocking（critical/major）なら CI を読まずに、CI が passed / no_checks でなければフル pr-iterate へ昇格する。
+    lite の review は判定を返さない（受入条件は `final-ac-reconcile` が判定する）
+  - それ以外の run は nested の `workflow('dev-flow:pr-iterate-run')`（`prIterateArgs()`。`nested.caller: 'dev-flow'`）。`judgement` で
+    判定を頼む: AC ごとの actor・観測型、Diff triage が検出した危険クラスと testsurf の hit、未解消の concern、構成の変化の図
 - **失敗の扱い**:
   - commit・push・PR 作成の中断（`committed:false`・PR 番号なし）は throw せず `pr_phase_failed` で終える（fail-closed。pr-iterate・Merge tier は
     走らせず、成果物・回収コマンドを返り値と journal に残して wrapper が issue コメントで渡す。同じ tree の再 push・force push はしない）
@@ -195,6 +173,11 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   review の approve・CI gate（passed / no_checks）・conflict なし・security review の clear（対象の run のみ）がそろった round で確定する。
   終端の status は `STATUS_HEADLINE` が持つ。
   - delta review — review#i（i ≥ 2）は前 round の review 時点の head から今の head までの fix delta だけを読む（`resolveReviewScope`）。sha が確定できない round は full review。full review が critical を 1 件以上返したら、次の round は full review に戻す（`nextCriticalPending`）。critical を返さない full review を経るまで delta review に戻さず LGTM にもしない — critical の fix を delta review が approve しただけでは LGTM にならない（delta 外は指摘されないので、他にも critical がある前提）
+  - 判定 — `args.judgement` を受けた run は、full review が指摘と一緒に AC ごとの結果（ci AC を除く）・SEC / TESTSURF seed の解除・
+    concern の解消・図の照合・人間が決める論点（`escalations`）を返し、返り値の `judgement` に判定の時点の fix 件数つきで載せる
+    （`_lib/review-judgement.mjs`）。delta review は取り直さない。agent AC を未達と判定して critical / major の指摘が無い review には
+    未達を major の指摘として足し、fix に回す（`reviewJudgementGapIssues`。human AC・`unreachable_env` は足さない）。`escalations` は fix に
+    回さない。単体起動は判定を求めない
   - fix — `pr-fixer` に blocking と CI 失敗をまとめて 1 回で渡す。finding の文は決定論でスクラブして渡す
     （`_lib/review-finding-scrub.mjs`）。worktree の外を指す finding は fix から外し、返り値 `human_followups` と終端サマリーの
     「人間側 follow-up」に載せる（`excludeOutsideWorktree`）
@@ -209,6 +192,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
     確かめられない code は未確認で人に返す（`priorHoldRecovery`）。`prior_summary` の head が今の head と違えば、review の前に「再 review 中」コメントを足す（古い LGTM を今の head の根拠にさせない）。`--direction <file>` の修正方針は prerun が PR の worktree の
     外で読み、fix の prompt にだけ入れる（判定者には渡さない）
 - **失敗の扱い**:
+  - 判定を返さない review も review として成立する（fail-safe。受入条件は `final-ac-reconcile` に回り、seed と concern は未解消のまま）
   - review の null・throw は 1 回再試行し、だめなら `review_contract_error`。fix の null（1 回再試行）と commit・push を保証できない fix は `fix_failed`（fail-closed）
   - その spawn の throw・null・push 未完了・待機累計 3600 秒は `pr-push stop`
   - CI を確定できない・上限まで pending は LGTM にしない（fail-closed）
@@ -222,34 +206,44 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 
 ## Final reconcile
 
-- **判定**: `fixes_applied > 0` か push hook 差し戻しの run だけ、最終 tree で確かめ直す:
-  - worktree を PR の最終 HEAD に同期し、Validate と同じ start / wait を 1 回だけ実行する（green-fix はしない）。red は Validate と
-    同じ規則で分け（`base-rerun#final`）、既存の失敗だけなら green（材料が欠ければ red）。残りを 1 回流し直し（繰り返すと本物の red を通す）、
-    green なら flake 候補として開示（HOLD・`EVAL-*` は外さない。PR が書いたテストの出力。`_lib/final-test-rerun.mjs`）
-  - テストを実行できなければ `unavailable`（PR の CI の success では代えない。PR が CI を書き換えうる）
-  - 最終の changed-files で宣言外変更を再監査
-  - final test が green（no_tests を含む）の run（`reverified`）だけ、Final AC reconcile（evaluator）が最終 tree で AC・未解消 item・
-    解消済み item の全件（ファイル名で絞らない）を判定し直す（`shouldRunFinalAcReconcile`）。未 checked の `EVAL-*` blocking（escalate 除く）は一覧と
-    `critical_resolutions` 契約を渡し、Evaluate と同じ `acceptedCriticalResolutions` で解消したものだけ checked（unavailable の応答・test の green では外さない）。SEC seed・TESTSURF・AC-FINAL は対象外
-  - Evaluate で red→green を実証していない観測型 AC に Final AC reconcile が `verified_by:'test'` と `test_files` / `impl_files` を返したら、
-    最終 tree で redgreen-verify（`redgreen-final`。impl は `origin/<base>` との merge-base まで戻す）を `start` / `wait` で実行し、red→green が成立すれば
-    deterministic に昇格する（`finalRedgreenTargets`。fix がテストを直した run を人手 AC 待ちにしない）
-  - test#final が green か no_tests なら、Final AC reconcile に `tests` / `green` と各 script のログパスを渡し、
-    実行済みのテストを再実行させない（根拠にできるのは changed-files-final のファイルだけ）
-- skip した run の PR tree のテスト状態は Validate の結果のまま: `tests:'failed'` は `validate_test_red`（上と同じ再実行で開示）、
+- **判定**: review の判定を ledger に反映し、最終 tree の受入条件の判定を確定して、PR 本文を作り直す:
+  - seed の解除 — 解除するのは Diff triage が判定役に渡した危険クラス・検出パターンの seed で、`cleared:true` と evidence がそろったものだけ。
+    fail-closed の seed と渡していない seed は判定が何を返しても未 checked のまま
+  - concern — `concern_resolutions`（`normalizeConcernResolution`）で CONCERN-* だけを更新する。triaged は表示専用で checked にしない
+  - `escalations` — 正しさではなく人間が決める論点。`ESC-*` の escalate item として積み、Merge tier が HOLD にする
+  - `fixes_applied > 0` か push hook 差し戻しの run は、worktree を PR の最終 HEAD に同期し、Validate と同じ start / wait を 1 回だけ実行する
+    （green-fix はしない）。red は Validate と同じ規則で分け（`base-rerun#final`）、既存の失敗だけなら green（材料が欠ければ red）。残りを 1 回
+    流し直し（繰り返すと本物の red を通す）、green なら flake 候補として開示（HOLD は外さない。PR が書いたテストの出力。`_lib/final-test-rerun.mjs`）。
+    テストを実行できなければ `unavailable`（PR の CI の success では代えない。PR が CI を書き換えうる）。最終の changed-files で宣言外変更を再監査
+  - 受入条件の判定の出どころ（返り値 `ac_judged_by`）— review の判定を使うのは、判定の後に fix が入っておらず、ci 以外の全 AC に根拠つきの
+    結果が 1 件ずつある run だけ（`reviewJudgementAcSource`）。使えない run（fix が入った・lite route・判定が欠けた）は、
+    最終 tree のテストが green（no_tests を含む）のときだけ Final AC reconcile（evaluator の `final-ac-reconcile`）が AC・未解消 item・
+    review が解消扱いにした item の全件を判定し直す（`shouldRunFinalAcReconcile`。fix の前の tree で確かめた解消を最終 tree の解消として残さない）。
+    どちらも無い run は、fix の前の判定を未達の内訳と終端サマリーにだけ使う
+  - 未達 — agent AC の未達は `ac_agent_unsatisfied`、human AC と作り直しで埋まらない gap（`isReimplUnfixableGap`: `unreachable_env`・観測型の
+    `proof_missing`）は人手 AC 待ち（`ac_human_pending`）。Final AC reconcile が最終 tree で初めて見つけた未達は `AC-FINAL-*` の critical も積む
+  - redgreen-final — test で確かめたと返った AC（`verified_by:'test'` と `test_files` / `impl_files`）は、最終 tree で redgreen-verify
+    （impl は `origin/<base>` との merge-base まで戻す）を `start` / `wait` で実行し、red→green が成立すれば deterministic に昇格する
+    （`finalRedgreenTargets`）。観測型 AC は昇格したときだけ達成として扱う（`demoteUnprovenObservationalAc`）
+  - 最終 tree のテストが green か no_tests なら、Final AC reconcile に `tests` / `green` と各 script のログパスを渡し、
+    実行済みのテストを再実行させない（根拠にできるのは最終 diff が変更したファイルだけ）
+  - PR 本文 — 最終 tree の判定があればその結果、fix の前の判定しか無ければ全 AC を「修正後に未再評価」で作り直す（`ac-checkbox-sync`）
+- 再テストを skip した run の PR tree のテスト状態は Validate の結果のまま: `tests:'failed'` は `validate_test_red`（上と同じ再実行で開示）、
   `tests:'error'` は `validate_tests_not_run`（PR の CI の success では解除しない）、`tests:'no_tests'` は `no_tests_run` で HOLD
 - **失敗の扱い**:
   - 同期失敗・throw・`tests:'error'` は `unavailable`（fail-safe → HOLD `final_reconcile_unavailable`）
   - Final AC reconcile の応答が検証に通らなければ `unavailable`（fail-closed → HOLD）
-  - `redgreen-final` の失敗（Evaluate と同じ + throw）・red→green 不成立は昇格せず、観測型 AC は人手 AC 待ちのまま（fail-safe）
-  - changed-files の取得失敗は宣言外の再監査を skip（fail-open。test gate は維持）。PR 本文の AC checkbox の更新失敗も fail-open
-- **コード**: `phase('Final reconcile')`（`.claude/workflows/dev-flow-finalize.js`）、`_lib/final-test-rerun.mjs`、
-  `_lib/final-ac-reconcile.mjs`（`finalRedgreenTargets`）、`_lib/redgreen-targets.mjs`、`_lib/post-eval-recheck.mjs`
+  - `concern_resolutions` の enum 外・形の不正は throw（fail-closed。親が HOLD で受ける）
+  - `redgreen-final` の `start` / `wait` の失敗・throw・待機上限（`REDGREEN_WAIT_CAP_SEC`）・結果の欠落は `stop` して昇格しない。red→green 不成立も
+    昇格せず、観測型 AC は人手 AC 待ちのまま（fail-safe）
+  - changed-files の取得失敗は宣言外の再監査を skip（fail-open。test gate は維持）。PR 本文の更新失敗も fail-open
+- **コード**: `phase('Final reconcile')`（`.claude/workflows/dev-flow-finalize.js`）、`_lib/review-judgement.mjs`、
+  `_lib/final-test-rerun.mjs`、`_lib/final-ac-reconcile.mjs`、`_lib/redgreen-targets.mjs`、`_lib/post-eval-recheck.mjs`、`_lib/evaluator-contract.mjs`
 
 ## Merge tier
 
 - **判定**: fix 後の最終 tree に対して `merge-tier-facts`（danger-grep の再実行・changed-files・PR の mergeable・CI checks・Closes 行）を 1 回で
-  読み、danger を reconcile し直して `classifyMergeTier` が tier を決める。2 値で、blocking が残れば HOLD、それ以外は REVIEW（micro でも AC は evaluator が判定済み）。
+  読み、danger を reconcile し直して `classifyMergeTier` が tier を決める。2 値で、blocking が残れば HOLD、それ以外は REVIEW。
   HOLD 理由の code は `_lib/merge-tier.mjs` の `pushBlocking` が持つ（一覧は `docs/dev-flow-atlas.md` の HOLD 理由表）。どの tier でも merge は人間
   - 敵対的 security review の対象の run（Diff triage か pr-iterate のどちらかで対象）は、pr-iterate が lgtm かつ security review が
     今の head で cleared でなければ HOLD（`security_review_unresolved`。gate_policy に依らない）

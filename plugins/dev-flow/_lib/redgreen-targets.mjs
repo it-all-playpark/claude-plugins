@@ -1,4 +1,4 @@
-// redgreen-verify（Evaluate の label 'redgreen'、1 iteration 1 spawn / Final reconcile の 'redgreen-final'）に渡す
+// redgreen-verify（Final reconcile の label 'redgreen-final'）に渡す
 // ペアの構築・結果の配布・exec-proxy prompt の canonical。issue #822。
 //
 // INLINE COPY POLICY: workflow から参照される最上位宣言だけが tools/sync-inlines.mjs --write で inline 生成される。
@@ -127,7 +127,7 @@ export function redgreenStateDirFrom(res) {
 
 /**
  * base を渡すと `--base <base>` を付け、HEAD と base の merge-base まで impl を戻して red を測らせる
- * （Final reconcile の commit 済み tree 用。Evaluate は未 commit の変更なので省略 = HEAD 基準）。
+ * （Final reconcile の commit 済み tree 用。省略 = HEAD 基準で、未 commit の変更を測るときの形）。
  * commandsFile は Setup で解決したテストコマンドのファイル（dev-flow-test-commands の commands_file。run-tests の --commands と
  * 同じもの）で、redgreen-verify はその形でだけテストを実行する。null なら --commands を付けない（全ペアが入力エラーになる）。
  *

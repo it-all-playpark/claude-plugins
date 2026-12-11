@@ -1,10 +1,10 @@
 // dev-implementer の既定 model が frontmatter（fable）であることを dev-flow.js 全体の VM 実行で pin する（issue #705）。
 //
-//   (b) call site: Implement（impl）・BLOCKED 再実装（reimpl-blocked#b）・Evaluate 差し戻し（reimpl#i）・
+//   (b) call site: Implement（impl）・BLOCKED 再実装（reimpl-blocked#b）・local-verify の差し戻し（reimpl-local-verify#i）・
 //       empty-diff 差し戻し（reimpl-empty-diff）の dev-implementer call は opts に model キーを持たない
 //       （frontmatter 既定で起動）。model を渡すのは green-fix#i / green-fix#retry-i の 'sonnet' だけ
 //   (c) implementer の null は再試行されず 1 回で drop に計上される
-//   (d) micro / standard / complex の spawn 数・Evaluate 回数が shape 別経路の実測値と一致する
+//   (d) micro / standard / complex の spawn 数・evaluator の spawn 数が shape 別経路の実測値と一致する
 //   (e) telemetry: impl_model_config は成功 / failure / abort の 3 経路で 'fable'
 //
 // frontmatter 値（model: fable / effort: medium）と impl_model_config リテラルの一致は review-model-frontmatter.test.mjs (d)。
@@ -14,7 +14,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, analyzeArgs, MICRO_FILES, COMPLEX_FILES } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, analyzeArgs, MICRO_FILES } from './test-helpers/vm-sandbox.mjs';
+import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(here, '..');
@@ -28,8 +29,6 @@ const IMPLEMENTER = 'dev-flow:dev-implementer';
 
 const IMPL_DONE = (files = ['src/x.ts']) => ({ status: 'DONE', task_id: 'issue-1', files: [...files], summary: 's', concerns: [] });
 const BLOCKED = { status: 'BLOCKED', task_id: 'issue-1', files: [], summary: '', concerns: [], blocking_reason: { block_class: 'approach_mismatch', detail: 'R1: approach failed' } };
-const EVAL_FAIL = { verdict: 'fail', total: 50, threshold: 80, feedback: [{ topic: 'arch-split', severity: 'critical', dimension: 'implementation', description: 'split', suggestion: 'x' }], feedback_level: 'implementation', ac_results: [], security_clearance: [], concern_resolutions: [] };
-const EVAL_PASS = { verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: [], security_clearance: [], concern_resolutions: [], critical_resolutions: [{ id: 'EVAL-1-arch-split', resolved: true, evidence: 'ok' }] };
 const COMPLEX_ARGS = analyzeArgs(1, { acceptance_criteria: ['a', 'b', 'c', 'd', 'e', 'f', 'g'], issue_type: 'feat' });
 
 async function runFlow(overrides = {}, extra = {}) {
@@ -56,16 +55,7 @@ const hasModelKey = (c) => 'model' in (c.opts ?? {});
 const IMPL_ROUTES = {
   'impl:serial:issue-1': { overrides: {} },
   'reimpl-blocked#1:serial:issue-1': { overrides: { 'impl:serial:issue-1': BLOCKED, 'reimpl-blocked#1:serial:issue-1': IMPL_DONE() } },
-  'reimpl#1:serial:issue-1': {
-    overrides: {
-      'impl:serial:issue-1': IMPL_DONE(COMPLEX_FILES),
-      'reimpl#1:serial:issue-1': IMPL_DONE(COMPLEX_FILES),
-      'danger-grep': { risk: { ok: true, hits: [] }, files: [...COMPLEX_FILES], diffhash: { hash: 'AAA', empty: false } },
-      'eval#1': EVAL_FAIL,
-      'eval#2': EVAL_PASS,
-    },
-    extra: { args: COMPLEX_ARGS },
-  },
+  'reimpl-local-verify#1:serial:issue-1': DEV_FLOW_SCENARIOS['local-verify-reimpl'],
   'reimpl-empty-diff:serial:issue-1': { overrides: { 'diff-gate': { hash: 'H', empty: true }, 'diff-gate-retry': { hash: 'H2', empty: false } } },
 };
 
@@ -110,15 +100,8 @@ test('[impl-model-default] (c) impl:serial:issue-1 の null は再試行され�
 });
 
 // ============================================================
-// (d) shape 別 spawn 数・Evaluate 回数（fallback 撤去前の実測値から、journal handoff の 1 spawn 化
-// （issue #807: journal-save + journal-log → journal-log）で dev-runner-haiku が 1 減り、closes-check の
-// merge-tier-facts 吸収（issue #824）で dev-runner-haiku-ro が 1 減り、Diff triage の敵対的 security review の
-// 対象判定 security-scope（issue #1063）で dev-runner-haiku-ro が 1 増え、Validate の各回の pre-commit hook
-// 実行 commit-hook#<iter>（issue #1188）で dev-runner-haiku が 1 増え、analyze ゲート通過後に全 AC を渡す観測型の
-// 分類 agent ac-observational#<issue>（issue #1259）で dev-runner が 1 増え、Setup のテストコマンドの解決 resolve-test-commands
-// （issue #1278。既定は base に tests/run-*.sh がある repo で resolver を起動しない）で dev-runner-haiku が 1 増え、
-// micro の ci-check-lite が dev-runner-haiku-ro から stdout-relay に移り、micro でも Evaluate を走らせる（issue #1382）ので
-// micro に evaluator と Evaluate に伴う exec-proxy が増えた値）
+// (d) shape 別 spawn 数・evaluator の spawn 数（既定の stub での実測値。nested pr-iterate は stub なので、その中の spawn は数えない）。
+// evaluator を呼ぶのは review の判定が無い lite route（micro）の final-ac-reconcile だけ
 // ============================================================
 
 const SHAPES = {
@@ -129,28 +112,28 @@ const SHAPES = {
       'danger-grep': { risk: { ok: true, hits: [] }, files: [...MICRO_FILES], diffhash: { hash: 'AAA', empty: false } },
       'ci-check-lite': { status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [], waited_seconds: 0, poll_attempts: 0 },
     },
-    total: 18,
-    evals: 1,
-    byType: { 'dev-flow:dev-runner': 1, 'dev-flow:dev-runner-haiku-wo': 1, 'dev-flow:dev-implementer': 1, 'dev-flow:evaluator': 1, 'dev-flow:dev-runner-haiku': 6, 'dev-flow:dev-runner-haiku-ro': 6, 'dev-flow:stdout-relay': 1, 'dev-flow:pr-reviewer': 1 },
+    total: 17,
+    evaluators: 1,
+    byType: { 'dev-flow:dev-runner': 1, 'dev-flow:dev-runner-haiku-wo': 1, 'dev-flow:dev-implementer': 1, 'dev-flow:evaluator': 1, 'dev-flow:dev-runner-haiku': 7, 'dev-flow:dev-runner-haiku-ro': 4, 'dev-flow:stdout-relay': 1, 'dev-flow:pr-reviewer': 1 },
   },
   standard: {
     args: analyzeArgs(1, { acceptance_criteria: ['a', 'b', 'c', 'd'], issue_type: 'feat' }),
     overrides: {},
-    total: 16,
-    evals: 1,
-    byType: { 'dev-flow:dev-runner': 1, 'dev-flow:dev-runner-haiku-wo': 1, 'dev-flow:dev-implementer': 1, 'dev-flow:dev-runner-haiku': 6, 'dev-flow:dev-runner-haiku-ro': 6, 'dev-flow:evaluator': 1 },
+    total: 14,
+    evaluators: 0,
+    byType: { 'dev-flow:dev-runner': 1, 'dev-flow:dev-runner-haiku-wo': 1, 'dev-flow:dev-implementer': 1, 'dev-flow:dev-runner-haiku': 7, 'dev-flow:dev-runner-haiku-ro': 4 },
   },
   complex: {
     args: COMPLEX_ARGS,
     overrides: {},
-    total: 16,
-    evals: 1,
-    byType: { 'dev-flow:dev-runner': 1, 'dev-flow:dev-runner-haiku-wo': 1, 'dev-flow:dev-implementer': 1, 'dev-flow:dev-runner-haiku': 6, 'dev-flow:dev-runner-haiku-ro': 6, 'dev-flow:evaluator': 1 },
+    total: 14,
+    evaluators: 0,
+    byType: { 'dev-flow:dev-runner': 1, 'dev-flow:dev-runner-haiku-wo': 1, 'dev-flow:dev-implementer': 1, 'dev-flow:dev-runner-haiku': 7, 'dev-flow:dev-runner-haiku-ro': 4 },
   },
 };
 
 for (const [shape, exp] of Object.entries(SHAPES)) {
-  test(`[impl-model-default] (d) ${shape}: spawn 数 ${exp.total}・Evaluate ${exp.evals} 回`, async () => {
+  test(`[impl-model-default] (d) ${shape}: spawn 数 ${exp.total}・evaluator ${exp.evaluators} 回`, async () => {
     const { ctx, calls } = makeDevFlowSandbox({ overrides: exp.overrides, extra: { args: exp.args } });
     const { result, error } = await runWorkflowCapture(src, ctx);
     assert.equal(error, null, `run が throw した: ${error?.message}`);
@@ -158,7 +141,7 @@ for (const [shape, exp] of Object.entries(SHAPES)) {
     const byType = {};
     for (const c of calls) byType[c.agentType] = (byType[c.agentType] ?? 0) + 1;
     assert.equal(calls.length, exp.total, `spawn 数: ${calls.map((c) => c.label).join(', ')}`);
-    assert.equal(calls.filter((c) => /^eval#\d+$/.test(c.label)).length, exp.evals, 'Evaluate 回数');
+    assert.deepEqual(calls.filter((c) => c.agentType === 'dev-flow:evaluator').map((c) => c.label), exp.evaluators === 0 ? [] : ['final-ac-reconcile'], 'evaluator の spawn');
     assert.deepEqual(byType, exp.byType, 'agentType 別 spawn 数');
     assert.deepEqual(calls.filter(hasModelKey).map((c) => c.label), [], 'model override を持つ call がある');
   });

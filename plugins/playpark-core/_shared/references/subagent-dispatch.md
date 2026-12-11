@@ -86,14 +86,14 @@ worker 側は `<<<TASK_BODY_BEGIN>>>` / `<<<TASK_BODY_END>>>` の delimiter で 
 
 ## 4 値 Status Enum
 
-Generator-Verifier ループ（implementer → evaluator）で worker が返す `status` フィールドは
+Generator-Verifier ループ（implementer → 判定役）で worker が返す `status` フィールドは
 **4 値**のいずれかを取る。本セクションを中央定義として参照する
 （個別 SKILL.md / agent 定義には簡易表だけ書き、詳細はここに集約）。
 
 | status | 追加フィールド | 呼び出し元 (dev-flow) の挙動 |
 |---|---|---|
-| `DONE` | (なし) | Evaluate phase へ進む |
-| `DONE_WITH_CONCERNS` | `concerns: string[]` (>= 1 要素) | 結果を保持し `concerns[]` を Evaluate へ伝搬して重点監査 |
+| `DONE` | (なし) | 次の phase（Validate）へ進む |
+| `DONE_WITH_CONCERNS` | `concerns: string[]` (>= 1 要素) | 結果を保持し `concerns[]` を判定役（PR の後の review）へ伝搬して重点監査 |
 | `BLOCKED` | `blocking_reason: {block_class, detail, guard_id}` (なぜ進めないか) | **同アプローチ retry 禁止**。`approach_mismatch` は findings として累積し、累積全件を prompt に付けて同じ worker を別アプローチで再 spawn（上限 `BLOCK_MAX`）。過去に BLOCKED になったいずれのアプローチへの回帰も禁止。`guard_blocked` は再 spawn せず evaluator focus へ直行 |
 | `NEEDS_CONTEXT` | `missing_context: string` (何が分かれば進めるか) | comprehensive で再分析して再試行。それでも解消しなければ `needs_clarification` で早期 return し、呼び出し元セッションが人間に確認する |
 

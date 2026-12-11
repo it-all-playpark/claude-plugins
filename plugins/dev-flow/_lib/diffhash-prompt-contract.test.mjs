@@ -1,5 +1,5 @@
 // _lib/diffhash-prompt-contract.test.mjs
-// dhPrompt（diff-hash exec-proxy prompt。diff-hash-eval / diff-hash-pr / diff-hash-merge が共有する
+// dhPrompt（diff-hash exec-proxy prompt。diff-gate と diff-hash-* の call が共有する
 // state.dhPrompt）の argv 転写契約を、実際に agent() へ渡る prompt を VM run で捕捉して検証する
 // （issue #636 P3b）。
 //
@@ -22,25 +22,11 @@ const devFlowPath = join(repoRoot, '.claude/workflows/dev-flow.js');
 const devFlowSrc = readFileSync(devFlowPath, 'utf8');
 
 // ============================================================
-// responder: hash-reconverged-routing.test.mjs の createResponder パターンを踏襲。
-// diff-hash-eval / diff-hash-pr / diff-hash-merge の 3 call を全て発火させるため、
-// danger-grep は diffhash フィールドを返し（state.secDiffHash を非 null にする）、
-// evaluator は AC 全 satisfied で 1 パス収束、test は常時 passed にする。
+// responder: dhPrompt を使う call（Validate 後の diff-gate）を発火させる最小の応答。test は常時 passed にする。
 // ============================================================
 function createResponder() {
   return function ({ label, agentType }) {
     if (label === 'danger-grep') return { risk: { ok: true, hits: [] }, files: ['src/x.ts'], diffhash: { hash: 'H', empty: false } };
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [
-          { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-        ],
-        security_clearance: [],
-      };
-    }
     if (label.startsWith('pr')) return { pr_url: 'http://x', pr_number: 1, committed: true };
     if (label.startsWith('diff-gate') || label.startsWith('diff-hash')) return { hash: 'H', empty: false };
     if (agentType === 'dev-flow:dev-implementer') return { status: 'DONE', task_id: 't', files: ['src/x.ts'], summary: 's', concerns: [] };
@@ -57,6 +43,8 @@ function createResponder() {
 
 let sharedCalls = null;
 let sharedError = null;
+// dhPrompt を渡す call（label が diff-gate か diff-hash で始まる）
+const dhCalls = (calls) => calls.filter((c) => c.label.startsWith('diff-gate') || c.label.startsWith('diff-hash'));
 
 async function ensureSharedRun() {
   if (sharedCalls !== null) return;
@@ -71,9 +59,9 @@ test('[diffhash-prompt-contract] crash guard: dev-flow.js が sandbox で Refere
   assertNoCrash(sharedError);
 });
 
-test('[diffhash-prompt-contract] sanity: label が diff-hash で始まる call が 1 回以上発生する', async () => {
+test('[diffhash-prompt-contract] sanity: dhPrompt を渡す call（diff-gate / diff-hash-*）が 1 回以上発生する', async () => {
   await ensureSharedRun();
-  const diffHashCalls = sharedCalls.filter((c) => c.label.startsWith('diff-hash'));
+  const diffHashCalls = dhCalls(sharedCalls);
   assert.ok(
     diffHashCalls.length >= 1,
     `diff-hash* の call が 0 件だった (全 labels: ${sharedCalls.map((c) => c.label).join(', ')})`,
@@ -82,7 +70,7 @@ test('[diffhash-prompt-contract] sanity: label が diff-hash で始まる call �
 
 test('[diffhash-prompt-contract] (a) diff-hash* prompt は argv 行 "worktree-diff-hash /tmp/wt origin/main" を verbatim 含む', async () => {
   await ensureSharedRun();
-  const diffHashCalls = sharedCalls.filter((c) => c.label.startsWith('diff-hash'));
+  const diffHashCalls = dhCalls(sharedCalls);
   assert.ok(diffHashCalls.length >= 1, 'diff-hash* call が見つからない');
   for (const c of diffHashCalls) {
     assert.ok(
@@ -94,7 +82,7 @@ test('[diffhash-prompt-contract] (a) diff-hash* prompt は argv 行 "worktree-di
 
 test('[diffhash-prompt-contract] (c) diff-hash* prompt は禁止語 sandbox / excludedCommands / permission / 迂回 を含まない', async () => {
   await ensureSharedRun();
-  const diffHashCalls = sharedCalls.filter((c) => c.label.startsWith('diff-hash'));
+  const diffHashCalls = dhCalls(sharedCalls);
   assert.ok(diffHashCalls.length >= 1, 'diff-hash* call が見つからない');
   for (const c of diffHashCalls) {
     assert.doesNotMatch(c.prompt, /sandbox/i, `${c.label} の prompt に "sandbox" が含まれている`);
@@ -106,7 +94,7 @@ test('[diffhash-prompt-contract] (c) diff-hash* prompt は禁止語 sandbox / ex
 
 test('[diffhash-prompt-contract] (d) diff-hash* call の agentType は dev-flow:dev-runner-haiku-ro', async () => {
   await ensureSharedRun();
-  const diffHashCalls = sharedCalls.filter((c) => c.label.startsWith('diff-hash'));
+  const diffHashCalls = dhCalls(sharedCalls);
   assert.ok(diffHashCalls.length >= 1, 'diff-hash* call が見つからない');
   for (const c of diffHashCalls) {
     assert.equal(

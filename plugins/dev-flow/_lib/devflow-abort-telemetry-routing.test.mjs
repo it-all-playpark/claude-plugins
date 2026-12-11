@@ -7,7 +7,7 @@
 // test.mjs の パターンを踏襲し、throwAt / journalLogAbortThrows / journal-log-abort stub を追加する。
 // PR phase の失敗（pr#<issue> の中断応答）は abort にせず、throw しない failure 終端
 // （error_category: pr_phase_failed）で返り値と journal に成果物・所要時間・回収手順を残す（(8)、issue #823）。
-// Evaluate の throw は工程の workflow（dev-flow-evaluate.js）の throw として親が受け、PR を作らない HOLD 終端
+// Diff triage の工程の workflow（dev-flow-evaluate.js）の throw は親が受け、PR を作らない HOLD 終端
 // （error_category: evaluate_failed）になる（(2)）。
 
 import { test } from 'vitest';
@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, runWorkflowCapture, devFlowResponder, makeWorkflowContext } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, runWorkflowCapture, devFlowResponder, makeWorkflowContext, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -44,12 +44,6 @@ function makeSandbox({
     // 実効 shape は realized 3 件 + AC 数で決まる（issue #676）: AC 2 → standard、AC 7 → complex。
     if (label.startsWith('danger-grep')) return { risk: { ok: true, hits: [] }, files: [...REALIZED_FILES], diffhash: null };
     if (label.startsWith('test')) return { tests: 'no_tests', green: true, summary: '' };
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass', total: 100, threshold: 80,
-        feedback: [], feedback_level: 'implementation', ac_results: [], security_clearance: [],
-      };
-    }
     if (label === 'pr#1' && prResponse !== undefined) return prResponse;
     if (label === 'post-summary') return { posted: true, method: 'gh pr comment', url: 'http://x' };
     if (label === 'journal-log-abort') {
@@ -71,10 +65,11 @@ function makeSandbox({
     return devFlowResponder({ 'commit-hook#1': null, 'isolation-probe': null, 'merge-tier-facts': null, 'security-scope': null })({ label, agentType, prompt });
   };
 
-  const workflowStub = async (name) => {
+  const iterate = prIterateStub();
+  const workflowStub = async (name, wargs) => {
     calls.push({ label: `workflow:${name}`, agentType: '', prompt: '' });
     if (workflowThrows) throw workflowThrows;
-    return { status: 'lgtm', iterations: 1, fixes_applied: 0 };
+    return iterate(name, wargs);
   };
 
   const ctx = makeWorkflowContext({
@@ -153,21 +148,24 @@ test('[abort-telemetry] (1) Validate で diff-gate proxy が throw → abort ent
 });
 
 // ============================================================
-// (2) Evaluate で evaluator が throw
+// (2) Diff triage の工程の workflow が throw
 // ============================================================
-// Evaluate は工程の workflow（dev-flow-evaluate.js）が持つ。子の throw は abort にせず、親が PR を作らずに HOLD で終え、
-// failure entry（error_category: evaluate_failed）を 1 件だけ書く（abort entry は書かない）。
-test('[abort-telemetry] (2) Evaluate で evaluator が throw → abort にせず evaluate_failed の failure entry 1 件（PR は作らない）', async () => {
-  const { ctx, calls } = makeSandbox({
-    analyzeReq: STANDARD_ANALYZE_REQ,
-    throwAt: { label: 'eval#1', error: new Error('evaluator boom') },
-  });
+// Diff triage は工程の workflow（dev-flow-evaluate.js）が持つ。子の throw は abort にせず、親が PR を作らずに HOLD で終え、
+// failure entry（error_category: evaluate_failed）を 1 件だけ書く（abort entry は書かない）。工程の中の agent の throw は
+// 工程が吸収する（danger-grep は fail-closed、security-scope は対象扱い）ので、子の workflow() 自体を throw させる。
+test('[abort-telemetry] (2) Diff triage の工程の workflow が throw → abort にせず evaluate_failed の failure entry 1 件（PR は作らない）', async () => {
+  const { ctx, calls } = makeSandbox({ analyzeReq: STANDARD_ANALYZE_REQ });
+  const chained = ctx.workflow;
+  ctx.workflow = async (name, wargs) => {
+    if (name === 'dev-flow:dev-flow-evaluate-run') throw new Error('triage boom');
+    return chained(name, wargs);
+  };
   const { result, error } = await runWorkflowCapture(src, ctx);
 
-  assert.equal(error, null, `(2) evaluator throw は HOLD 終端になるべきだが abort した: ${error?.message}`);
+  assert.equal(error, null, `(2) 工程の throw は HOLD 終端になるべきだが abort した: ${error?.message}`);
   assert.equal(result?.merge_tier, 'HOLD');
-  assert.match(result?.evaluate_error ?? '', /evaluator boom/);
-  assert.ok(!calls.some((c) => /^pr#/.test(c.label)), '(2) Evaluate の throw 後に PR を作ろうとした');
+  assert.match(result?.evaluate_error ?? '', /triage boom/);
+  assert.ok(!calls.some((c) => /^pr#/.test(c.label)), '(2) Diff triage の throw 後に PR を作ろうとした');
 
   assert.equal(calls.filter((c) => c.label === 'journal-log-abort').length, 0, '(2) abort entry は書かない');
   const saveCalls = calls.filter((c) => c.label === 'journal-log-failure' && c.agentType === 'dev-flow:dev-runner-haiku');
@@ -181,7 +179,7 @@ test('[abort-telemetry] (2) Evaluate で evaluator が throw → abort にせず
     assert.ok(savePrompt.includes(key),
       `(2) journal-log-failure prompt に '${key}' が含まれるべきだが含まれていなかった。prompt:\n${savePrompt.slice(0, 800)}`);
   }
-  assert.ok(savePrompt.includes('evaluator boom'), `(2) error_msg に子の throw の理由が無い。prompt:\n${savePrompt.slice(0, 800)}`);
+  assert.ok(savePrompt.includes('triage boom'), `(2) error_msg に子の throw の理由が無い。prompt:\n${savePrompt.slice(0, 800)}`);
 });
 
 // ============================================================
@@ -315,7 +313,7 @@ const PR_PUSH_FAILED = {
   failed_step: 'push', failure_reason: '', push_result: { status: 'failed', exit_code: 1, log: '/tmp/wt/.devflow-tmp/push-output.log', tail: PUSH_REASON }, epoch: 1300,
 };
 
-test('[abort-telemetry] (8) PR phase 失敗: throw せず、返り値に error_category / failed_step / failure_reason / committed / head_sha / branch / phase_durations / shape / eval_verdict が載る', async () => {
+test('[abort-telemetry] (8) PR phase 失敗: throw せず、返り値に error_category / failed_step / failure_reason / committed / head_sha / branch / phase_durations / shape が載る', async () => {
   const { ctx } = makeSandbox({ analyzeReq: STANDARD_ANALYZE_REQ, prResponse: PR_PUSH_FAILED });
   const { error, result } = await runWorkflowCapture(src, ctx);
 
@@ -330,7 +328,6 @@ test('[abort-telemetry] (8) PR phase 失敗: throw せず、返り値に error_c
   assert.equal(result.worktree, '/tmp/wt');
   assert.equal(result.push_log, '/tmp/wt/.devflow-tmp/push-output.log');
   assert.equal(result.shape, 'standard');
-  assert.equal(result.eval_verdict, 'pass');
   // start=1000（args.setup.epoch）・setup_end=1050・pr_end=end=1300（pr#1 の epoch）
   assert.equal(JSON.stringify(result.phase_durations), JSON.stringify({ pr: 250 }));
   assert.equal(result.duration_seconds, 300);
@@ -376,7 +373,6 @@ test('[abort-telemetry] (8) PR phase 失敗: abort entry ではなく outcome=fa
   assert.equal(payload.error_phase, 'PR');
   assert.ok(payload.error_msg.startsWith(`dev-flow: PR phase 失敗（step: push、reason: ${PUSH_REASON}、push 出力全文: /tmp/wt/.devflow-tmp/push-output.log）`), payload.error_msg);
   assert.equal(payload.telemetry.shape, 'standard');
-  assert.equal(payload.telemetry.eval_verdict, 'pass');
   assert.deepEqual(payload.telemetry.phase_durations, { pr: 250 });
   assert.equal(payload.telemetry.duration_seconds, 300);
 

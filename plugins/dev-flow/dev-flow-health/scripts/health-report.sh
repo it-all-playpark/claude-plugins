@@ -95,7 +95,7 @@ HOLD_SIGNATURE_ITERATE_STATUSES='["ci_pending","ci_error","review_contract_error
 # （test_runner_changed は PR が tests/run-*.sh を変えた・足したことによる停止）。分類の宣言で、集計の分岐には使わない —
 # merge tier の HOLD_REASON_CODES の各 code が HOLD_SIGNATURE_CODES・条件付きの 2 つ・この定数のちょうど 1 つに入ることを
 # health-report.bats が確かめ、code が足されたときに拾うか拾わないかを決めないまま黙って漏れるのを止める
-HOLD_IGNORED_CODES='["ledger_unconverged","danger_unresolved","breaking_structured","escalate","hash_mismatch","testsurf_uncleared","mergeable_conflicting","ci_checks_failed","ac_ci_pending","test_runner_changed"]'
+HOLD_IGNORED_CODES='["ledger_unconverged","danger_unresolved","breaking_structured","escalate","testsurf_uncleared","mergeable_conflicting","ci_checks_failed","ac_ci_pending","test_runner_changed"]'
 
 die_json() {
     jq -n --arg e "$1" '{error: $e}' >&2

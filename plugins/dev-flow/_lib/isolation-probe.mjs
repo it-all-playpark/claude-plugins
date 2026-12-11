@@ -1,7 +1,7 @@
 // Isolation probe: dev-flow の Setup phase 完了直後に bg-isolation guard を早期検知する純関数群
 // （bg job から dev-flow を起動する際、呼び出し元セッションが自身の cwd を worktree へ isolate
 // していないと、harness の bg-isolation guard により implementer の Write/Edit tool 呼び出しが
-// 共有チェックアウトへの書き込みとして拒否される。放置すると Implement/Evaluate まで数十 agent
+// 共有チェックアウトへの書き込みとして拒否される。放置すると Implement 以降まで数十 agent
 // 分の呼び出しを浪費した後に empty-diff として発覚するため、Setup 完了直後に probe で早期検知する）。
 //
 // isolationCleanupPrompt: probe の直前に gitignored な作業用パスを除去させる prompt を組み立てる

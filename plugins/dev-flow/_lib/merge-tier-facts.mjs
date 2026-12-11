@@ -1,17 +1,14 @@
 // parseMergeTierFacts: dev-flow Merge tier が使う統合 exec-proxy
 // (`_shared/scripts/merge-tier-facts.sh`) の応答をサブ結果ごとに独立に検証する純関数 (issue #637)。
 //
-// 統合スクリプトは {diffhash, risk, changed, pr, head_tree, checks, closes, epoch} の 1 JSON object を返し、
+// 統合スクリプトは {diffhash, risk, changed, pr, checks, closes, epoch} の 1 JSON object を返し、
 // サブ結果は全て {ok, value, error?} 形。本関数は「1 サブ結果の不正が他サブ結果の判定に影響しない」
-// ことを保証するため、各サブ結果を完全に独立して検証し、旧 6 spawn（diff-hash-merge /
-// danger-grep-final / changed-files / gh-pr-view / head-tree-oid / ci-checks）が個別に返していた
-// 形へ写す。呼び出し側の判定ロジック（reuseDiffTriage / reconcileDanger / classifyMergeableState /
-// hash_reconverged / envChecksGreen）はこの写像の上で不変。
+// ことを保証するため、各サブ結果を完全に独立して検証し、呼び出し側の判定ロジック（reuseDiffTriage /
+// reconcileDanger / classifyMergeableState / envChecksGreen）が読む形へ写す。
 //
-// サブ結果別失敗ポリシー（旧 spawn の fail-closed / fail-open 区別と同一）:
+// サブ結果別失敗ポリシー:
 //   mergeDiffHash - fail-open。diffhash.ok===true かつ value.hash が string のときのみ採用、それ以外 null
-//                   （null は「Diff triage 結果の再利用不可 → danger-grep 再判定」と
-//                   「hash_reconverged 判定不能 → hash_mismatch 維持」に倒れる）。
+//                   （null は「Diff triage 結果の再利用不可 → danger-grep 再判定」に倒れる）。
 //   risk          - fail-closed。risk.ok===true かつ value が {ok:boolean, hits:array} のときのみ採用。
 //                   それ以外は {ok:false, hits:[], error} を合成（null は返さない — hits 欠落を clean と
 //                   同一視しない。呼び出し側は risk.ok!==true を dangerFailClosed として HOLD 強制）。
@@ -24,9 +21,6 @@
 //   prMeta        - fail-open。pr.ok===true かつ value が object のときのみ {ok:true, mergeable,
 //                   mergeStateStatus, headRefOid}、それ以外 {ok:false, error}
 //                   （classifyMergeableState が 'unknown' → conflict gate は HOLD しない）。
-//   headTreeOid   - fail-open。head_tree.ok===true かつ value.tree が非空 string のときのみ trim して採用
-//                   （旧 head-tree-oid spawn と同じ受理条件。40hex 検証は script 側）、それ以外 null
-//                   （hash_mismatch 維持 = HOLD）。
 //   checks        - fail-open。checks.ok===true かつ value.checks が array のときのみ {ok:true, checks}、
 //                   それ以外 {ok:false, error}（ENV item 据え置き + 警告 log）。
 //   closes        - fail-open。closes.ok===true かつ value.present が boolean のときのみ 'present' / 'missing'、
@@ -56,10 +50,10 @@ export function mergeTierFactsPrompt({ wt, base, pr, repo, issue }) {
     + `（--worktree で worktree 絶対パスを渡しているため cd は不要）。\n`
     + `2. 手順 1 の stdout の JSON 1 行を **そのまま** 返せ（判定・要約・整形・省略禁止）。`
     + `各サブ結果の \`value\`（中身の object を含む。ok:false のときは null）を省略・空 object 化してはならない。`
-    + `手順 1 自体が実行できなかった、または stdout が JSON でない場合のみ、全サブ結果（diffhash / risk / changed / pr / head_tree / checks / closes）を \`{"ok":false,"value":null,"error":"<stderr の要約>"}\` にし \`"epoch":null\` を付けた JSON を返せ（キーを省略しない）。`
+    + `手順 1 自体が実行できなかった、または stdout が JSON でない場合のみ、全サブ結果（diffhash / risk / changed / pr / checks / closes）を \`{"ok":false,"value":null,"error":"<stderr の要約>"}\` にし \`"epoch":null\` を付けた JSON を返せ（キーを省略しない）。`
     + `失敗時に ok:true を生成してはならない。原因調査はするな。再試行禁止。\n\n`
     + `## Output format\n`
-    + `merge-tier-facts の stdout JSON（{diffhash, risk, changed, pr, head_tree, checks, closes, epoch}。各サブ結果は {ok, value, error?}）\n`
+    + `merge-tier-facts の stdout JSON（{diffhash, risk, changed, pr, checks, closes, epoch}。各サブ結果は {ok, value, error?}）\n`
     + `prose 禁止。JSON のみ返せ。\n\n`
     + `## Token cap\n`
     + `JSON のみ。1 行以内。`;
@@ -79,13 +73,6 @@ export function parseMergeDiffHash(facts) {
   const sub = facts?.diffhash;
   const hash = subOk(sub) ? sub.value?.hash : null;
   return typeof hash === 'string' && hash !== '' ? hash : null;
-}
-
-// mergeDiffHash が null になった原因の診断値（diffhash サブ結果の error。script は子スクリプトの
-// stderr 先頭 300 byte を添える）。hash を採用できるとき・error が無いときは null。
-export function mergeDiffHashError(facts) {
-  if (parseMergeDiffHash(facts) != null) return null;
-  return subError(facts?.diffhash, null);
 }
 
 // risk サブ結果が契約通りの形か。fail-closed に倒れた 2 原因 — proxy が契約外形状を返した /
@@ -130,12 +117,6 @@ export function parsePrMeta(facts) {
     };
   }
   return { ok: false, error: subError(sub, 'merge-tier-facts pr unavailable') };
-}
-
-export function parseHeadTreeOid(facts) {
-  const sub = facts?.head_tree;
-  const tree = subOk(sub) ? sub.value?.tree : null;
-  return typeof tree === 'string' && tree.trim() !== '' ? tree.trim() : null;
 }
 
 export function parseChecks(facts) {
@@ -226,7 +207,6 @@ export function parseMergeTierFacts(facts) {
     risk: parseRiskFact(facts),
     changedFiles: parseChangedFiles(facts),
     prMeta: parsePrMeta(facts),
-    headTreeOid: parseHeadTreeOid(facts),
     checks: parseChecks(facts),
     closes: parseClosesFact(facts),
   };

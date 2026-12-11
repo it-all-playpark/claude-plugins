@@ -9,139 +9,44 @@ import {
 } from './final-ac-reconcile.mjs';
 
 // ---- (2) shouldRunFinalAcReconcile ----
+// 入力は「review の判定を最終 tree の判定に使えるか」と最終 tree のテスト結果（tree が変わった run は test#final、
+// 変わっていない run は Validate）だけ。shape・経路（lite / full）・fix の件数は入力に無い。
 
-test('shouldRunFinalAcReconcile: fixesApplied=0 → no_fixes', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 0,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'no_fixes' });
+const RUN_INPUT = { reviewJudged: false, acCount: 2, testsAvailable: true, testsGreen: true };
+
+test('shouldRunFinalAcReconcile: review の判定を使える run → review_judged（evaluator を起動しない）', () => {
+  assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, reviewJudged: true }), { run: false, reason: 'review_judged' });
+  // AC 0 件・テスト結果なしより先に判定する（review が判定した run の理由を no_ac / final_test_* にしない）
+  assert.deepEqual(shouldRunFinalAcReconcile({ reviewJudged: true, acCount: 0, testsAvailable: false, testsGreen: false }), { run: false, reason: 'review_judged' });
 });
 
-test('shouldRunFinalAcReconcile: fixesApplied が数値でない → no_fixes', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: null,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'no_fixes' });
+test('shouldRunFinalAcReconcile: reviewJudged が true 以外（false / null / 欠落）は review の判定を使わない', () => {
+  for (const reviewJudged of [false, null, undefined, 'true', 1]) {
+    assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, reviewJudged }), { run: true, reason: 'ok' }, String(reviewJudged));
+  }
 });
 
-test('shouldRunFinalAcReconcile: fixesApplied が負数 → no_fixes', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: -1,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'no_fixes' });
+test('shouldRunFinalAcReconcile: acCount が正整数でない（0 / 非整数 / 負数 / 欠落）→ no_ac', () => {
+  for (const acCount of [0, 1.5, -1, null, undefined, '2']) {
+    assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, acCount }), { run: false, reason: 'no_ac' }, String(acCount));
+  }
 });
 
-test('shouldRunFinalAcReconcile: 入力に shape・Evaluate の有無は無く、runEval:false を渡しても fix 適用時は run:true（micro でも走る）', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    runEval: false,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: true, reason: 'ok' });
-});
-
-test('shouldRunFinalAcReconcile: acCount=0 → no_ac', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: 0,
-  });
-  assert.deepEqual(result, { run: false, reason: 'no_ac' });
-});
-
-test('shouldRunFinalAcReconcile: acCount が非整数 → no_ac', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: 1.5,
-  });
-  assert.deepEqual(result, { run: false, reason: 'no_ac' });
-});
-
-test('shouldRunFinalAcReconcile: acCount が負数 → no_ac', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: -2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'no_ac' });
-});
-
-test('shouldRunFinalAcReconcile: acCount=2 + finalReconcile=unavailable → final_test_unavailable', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'unavailable',
-    finalTestGreen: null,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'final_test_unavailable' });
-});
-
-test('shouldRunFinalAcReconcile: finalReconcile=skipped → final_test_unavailable', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'skipped',
-    finalTestGreen: null,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'final_test_unavailable' });
-});
-
-test('shouldRunFinalAcReconcile: finalTestGreen=false → final_test_red', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'reverified',
-    finalTestGreen: false,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: false, reason: 'final_test_red' });
-});
-
-test('shouldRunFinalAcReconcile: finalTestGreen=null(no_tests) + reverified → run:true', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 3,
-    finalReconcile: 'reverified',
-    finalTestGreen: null,
-    acCount: 2,
-  });
-  assert.deepEqual(result, { run: true, reason: 'ok' });
-});
-
-test('shouldRunFinalAcReconcile: finalTestGreen=true → run:true', () => {
-  const result = shouldRunFinalAcReconcile({
-    fixesApplied: 1,
-    finalReconcile: 'reverified',
-    finalTestGreen: true,
-    acCount: 5,
-  });
-  assert.deepEqual(result, { run: true, reason: 'ok' });
-});
-
-// ---- (2b) shouldRunFinalAcReconcile: 'reverified' 以外は final_test_unavailable (issue #1168) ----
-// PR の CI の success で最終 tree の test 状態を代替しない — 撤去した 'ci_verified' を含め、
-// 最終 tree を再検証していない値はどれも AC 再検証へ進まない。
-
-test('shouldRunFinalAcReconcile: finalReconcile が reverified 以外（ci_verified / unavailable / skipped / null）→ finalTestGreen に依らず final_test_unavailable', () => {
-  for (const finalReconcile of ['ci_verified', 'unavailable', 'skipped', null, undefined]) {
-    for (const finalTestGreen of [true, null]) {
-      const result = shouldRunFinalAcReconcile({ fixesApplied: 1, finalReconcile, finalTestGreen, acCount: 2 });
-      assert.deepEqual(result, { run: false, reason: 'final_test_unavailable' }, `${finalReconcile} / ${finalTestGreen}`);
+test('shouldRunFinalAcReconcile: 最終 tree のテスト結果が無い（testsAvailable が true 以外）→ testsGreen に依らず final_test_unavailable', () => {
+  for (const testsAvailable of [false, null, undefined]) {
+    for (const testsGreen of [true, null, false]) {
+      assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, testsAvailable, testsGreen }), { run: false, reason: 'final_test_unavailable' }, `${testsAvailable} / ${testsGreen}`);
     }
   }
+});
+
+test('shouldRunFinalAcReconcile: testsGreen=false → final_test_red（red の tree の AC を判定しない）', () => {
+  assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, testsGreen: false }), { run: false, reason: 'final_test_red' });
+});
+
+test('shouldRunFinalAcReconcile: testsGreen が true / null（no_tests）→ run:true', () => {
+  assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, testsGreen: true }), { run: true, reason: 'ok' });
+  assert.deepEqual(shouldRunFinalAcReconcile({ ...RUN_INPUT, testsGreen: null }), { run: true, reason: 'ok' });
 });
 
 // ---- (3) validateFinalAcResults ----
@@ -452,11 +357,11 @@ test('validateFinalItemResolutions: 入力配列を mutate しない', () => {
 
 const byTestAc = (i, extra = {}) => ({ ac_index: i, satisfied: true, verified_by: 'test', evidence: 'ok', test_files: ['t.test.mjs'], impl_files: ['x.mjs'], ...extra });
 
-test('finalRedgreenTargets: 観測型・未昇格・ci 以外で satisfied:true + verified_by:test + 空でない test_files / impl_files の要素だけを順に返す', () => {
+test('finalRedgreenTargets: 未昇格・ci 以外で satisfied:true + verified_by:test + 空でない test_files / impl_files の要素だけを順に返す', () => {
   const results = [
     byTestAc(0),                                            // 対象
-    byTestAc(1),                                            // 観測型でない
-    byTestAc(2),                                            // Evaluate で昇格済み
+    byTestAc(1),                                            // 対象（観測型かどうかで絞らない）
+    byTestAc(2),                                            // 昇格済み
     byTestAc(3),                                            // ci の AC
     byTestAc(4, { verified_by: 'inspection' }),             // inspection
     byTestAc(5, { satisfied: false }),                      // 未達
@@ -464,13 +369,12 @@ test('finalRedgreenTargets: 観測型・未昇格・ci 以外で satisfied:true 
     byTestAc(7, { impl_files: undefined }),                 // impl_files 欠落
     byTestAc(8),                                            // 対象
   ];
-  const observational = [true, false, true, true, true, true, true, true, true];
-  const out = finalRedgreenTargets({ results, observational, provenIndexes: [2], ciIndexes: [3] });
-  assert.deepEqual(out.map((r) => r.ac_index), [0, 8]);
+  const out = finalRedgreenTargets({ results, provenIndexes: [2], ciIndexes: [3] });
+  assert.deepEqual(out.map((r) => r.ac_index), [0, 1, 8]);
   assert.equal(out[0], results[0], '要素は写さずそのまま返す（buildRedgreenPairs に渡す ac_results 要素）');
 });
 
-test('finalRedgreenTargets: observational / results が配列でなければ空', () => {
-  assert.deepEqual(finalRedgreenTargets({ results: [byTestAc(0)], observational: null, provenIndexes: [], ciIndexes: [] }), []);
-  assert.deepEqual(finalRedgreenTargets({ results: null, observational: [true], provenIndexes: [], ciIndexes: [] }), []);
+test('finalRedgreenTargets: results が配列でなければ空。provenIndexes / ciIndexes が配列でなければ除外なし', () => {
+  assert.deepEqual(finalRedgreenTargets({ results: null, provenIndexes: [], ciIndexes: [] }), []);
+  assert.deepEqual(finalRedgreenTargets({ results: [byTestAc(0)], provenIndexes: null, ciIndexes: undefined }).map((r) => r.ac_index), [0]);
 });

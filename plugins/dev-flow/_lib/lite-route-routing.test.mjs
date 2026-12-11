@@ -22,15 +22,15 @@
 // F3 で lite 経路を実装後、`npx vitest run _lib/lite-route-routing.test.mjs` で全 assert 緑化する。
 // 実測確認済み（F2 時点）: (A) は現行構成で 3 回（analyze#/plan#trivial/pr#。F3 後は
 // pr-review-lite が加わり 4 回想定、いずれも <=10 を満たすため現時点でも green）。
-// (D) は danger hit 時の Evaluate 強制実行が既存実装で機能しているため現時点でも green
-// （AC-3 の非退行 control）。red は (B)(C) の 2 件のみ。
+// (D) は danger hit 時に lite をバイパスしてフル pr-iterate（security の解除を持つ review の判定）へ進むことの
+// 非退行 control（AC-3）。red は (B)(C) の 2 件のみ。
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, runDevFlowInSandbox, JS_GLOBALS, makeWorkflowContext } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, runDevFlowInSandbox, JS_GLOBALS, makeWorkflowContext, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -66,7 +66,7 @@ function makeCleanMicroReq() {
  *
  * @param {object} analyzeReq - Analyze phase の agent が返す req（shape 判定に使う）
  * @param {object} [opts]
- * @param {string[]} [opts.dangerHits] - danger-grep stub が返す hits（既定 []）
+ * @param {Array<{class: string, file: string, severity: string}>} [opts.dangerHits] - danger-grep stub が返す hits（既定 []）
  * @param {object|null} [opts.reviewOverride] - pr-reviewer stub が返す review（既定 clean review）
  * @returns {{ ctx: vm.Context, calls: Array<{label:string, agentType:string}>, workflowCalls: Array<{name:string, opts:object}> }}
  */
@@ -122,16 +122,10 @@ function makeLiteRouteSandbox(analyzeReq, opts = {}) {
     if (label.startsWith('test')) {
       return { tests: 'no_tests', green: true, summary: '' };
     }
-    // Evaluate: evaluator
+    // lite route は review の判定を持たないので、受入条件は evaluator の final-ac-reconcile が判定する
     if (agentType === 'dev-flow:evaluator') {
       return {
-        verdict: 'pass',
-        total: 100,
-        threshold: 80,
-        feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [],
-        security_clearance: [],
+        ac_results: analyzeReq.acceptance_criteria.map((_ac, i) => ({ ac_index: i, gist: `AC-${i + 1} の要旨`, satisfied: true, verified_by: 'inspection', evidence: 'ok' })),
       };
     }
     // PR 作成
@@ -150,9 +144,10 @@ function makeLiteRouteSandbox(analyzeReq, opts = {}) {
   };
 
   const parallelStub = async (fns) => Promise.all((fns || []).map((f) => f()));
+  const iterate = prIterateStub();
   const workflowStub = async (name, wfOpts) => {
     workflowCalls.push({ name, opts: wfOpts });
-    return { status: 'lgtm', iterations: 1, fixes_applied: 0 };
+    return iterate(name, wfOpts);
   };
 
   const sandbox = {
@@ -207,19 +202,19 @@ test('[lite-route][A] clean-micro-lite: 判断系 agent（dev-implementer/dev-ru
 // (B) clean-lite: pr-reviewer 1 回のみ、workflow('pr-iterate') は呼ばれない
 // ============================================================
 
-test('[lite-route][B] clean-micro-lite: evaluator 1 回の後に pr-reviewer（pr-review-lite）が 1 回のみで workflow(\'pr-iterate\') は呼ばれない', async () => {
+test('[lite-route][B] clean-micro-lite: pr-reviewer（pr-review-lite）が 1 回のみで workflow(\'pr-iterate\') は呼ばれず、受入条件は final-ac-reconcile が 1 回判定する', async () => {
   const { ctx, calls, workflowCalls } = makeLiteRouteSandbox(makeCleanMicroReq(), {
     reviewOverride: { decision: 'approve', issues: [] },
   });
   const err = await runDevFlowInSandbox(src, ctx);
   failOnStructuralCrash(err);
 
-  // 強制条件の無い micro でも evaluator が 1 回 AC を判定してから lite route に入る
-  const evaluatorIdx = calls.flatMap((c, i) => (c.agentType === 'dev-flow:evaluator' ? [i] : []));
-  assert.equal(evaluatorIdx.length, 1, `clean-micro-lite: evaluator は 1 回呼ばれるべきだが ${evaluatorIdx.length} 回だった`);
+  // lite review は判定を返さないので、PR の後に evaluator が 1 回だけ AC を判定する（PR の前には判定しない）
+  const evaluatorCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
+  assert.deepEqual(evaluatorCalls.map((c) => c.label), ['final-ac-reconcile'], `clean-micro-lite: evaluator は final-ac-reconcile の 1 回のはず（labels: ${calls.map((c) => c.label).join(', ')}）`);
   assert.ok(
-    evaluatorIdx[0] < calls.findIndex((c) => c.label === 'pr-review-lite'),
-    `evaluator は pr-review-lite より前に呼ばれるべき（labels: ${calls.map((c) => c.label).join(', ')}）`,
+    calls.findIndex((c) => c.label === 'pr-review-lite') < calls.findIndex((c) => c.label === 'final-ac-reconcile'),
+    `final-ac-reconcile は pr-review-lite より後に呼ばれるべき（labels: ${calls.map((c) => c.label).join(', ')}）`,
   );
   const reviewerCalls = calls.filter((c) => c.agentType === 'dev-flow:pr-reviewer');
   assert.equal(
@@ -271,25 +266,24 @@ test('[lite-route][C] lite review が critical finding を返す → workflow(\'
 });
 
 // ============================================================
-// (D) AC-3: danger-grep hit（evalForced=true）では lite に入らず現行 security path を通す
+// (D) AC-3: danger-grep hit では lite に入らず、security の解除を持つフル review へ進む
 // ============================================================
 
-test('[lite-route][D] danger-grep hit（micro でも Evaluate の強制条件）: lite をバイパスし workflow(\'pr-iterate\') + Evaluate 系呼び出しが現れる（AC-3）', async () => {
+test('[lite-route][D] danger-grep hit（micro でも監査の強制条件）: lite をバイパスし、workflow(\'pr-iterate\') に security_focus を渡す（AC-3）', async () => {
   const { ctx, calls, workflowCalls } = makeLiteRouteSandbox(makeCleanMicroReq(), {
-    dangerHits: ['xss'],
+    dangerHits: [{ class: 'xss', file: 'src/x.ts', severity: 'critical' }],
   });
   const err = await runDevFlowInSandbox(src, ctx);
   failOnStructuralCrash(err);
 
-  // AC-3 軸A invariant: danger hit時は security path（通常の Evaluate 強制実行等）が
-  // 現行どおり働くこと。Evaluate 系（evaluator agentType）の呼び出しが現れる。
-  const evaluatorCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(
-    evaluatorCalls.length >= 1,
-    `danger-grep hit（micro）: Evaluate（evaluator 呼び出し）が security path 強制で発生するはずだが `
-      + `${evaluatorCalls.length} 回だった`,
+  // AC-3 軸A invariant: danger hit 時は security path が働くこと。検出した危険クラスは、解除を判定する review への
+  // 依頼（judgement.security_focus）に載る。
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(workflowCalls[0]?.opts?.judgement?.security_focus ?? null)),
+    ['xss'],
+    'danger-grep hit（micro）: 検出した危険クラスが review への判定の依頼に載っていない',
   );
-  // danger hit 時は lite ゲート条件 `!state.evalForced` が false になり lite に入らない
+  // danger hit 時は lite ゲート条件（danger hit 0 件）が false になり lite に入らない
   // （lite の pr-reviewer 呼び出しは発生しない — 現行 workflow('pr-iterate') フル経路のみ）。
   const reviewerCalls = calls.filter((c) => c.agentType === 'dev-flow:pr-reviewer');
   assert.equal(

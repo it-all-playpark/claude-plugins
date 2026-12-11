@@ -29,11 +29,10 @@ const BASE_INPUT = {
   dangerHits: [],
   shape: 'standard',
   testGreen: true,
-  evalVerdict: 'pass',
 };
 
 // AC を 1 件 satisfied にした結果。BASE_INPUT（acResults なし）は判断カードで AC が ⚠️ 未検証になり「✅ 要対応事項なし」を
-// 出さないので、機械の確認 5 項目が ✅ の状態で見出しを確かめるテストはこれを足す（issue #1359）
+// 出さないので、機械の確認 4 項目が ✅ の状態で見出しを確かめるテストはこれを足す（issue #1359）
 const VERIFIED_AC = [{ ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'evaluator' }];
 
 // SEC seed ledger item ヘルパー（merge-tier.mjs の seedDangerLedgerItems 形状に合わせる）。
@@ -75,7 +74,8 @@ function testsurfLedgerItem(pattern, { checked = false, evidence = null } = {}) 
 
 test('at-a-glance テーブルにヘッダー行を含む', () => {
   const body = buildDevflowSummaryBody({ ...BASE_INPUT });
-  assert.ok(body.includes('| Merge tier | shape | テスト | 評価 | 台帳 (Ledger) | AC | 危険検出 |'), 'ヘッダー行を含む');
+  assert.ok(body.includes('| Merge tier | shape | テスト | 台帳 (Ledger) | AC | 危険検出 |'), 'ヘッダー行を含む');
+  assert.ok(!body.includes('| 評価 |'), 'PR 前の評価の列は無い');
 });
 
 const SIX_SATISFIED_AC = Array.from({ length: 6 }, (_, i) => (
@@ -88,10 +88,7 @@ const AT_A_GLANCE_CASES = [
   { name: 'mergeTier=REVIEW', input: { mergeTier: 'REVIEW' }, want: '🔷 **REVIEW**' },
   { name: 'testGreen=true', input: { testGreen: true }, want: '✅ green' },
   { name: 'testGreen=false', input: { testGreen: false }, want: '❌ red' },
-  { name: 'testGreen=null', input: { testGreen: null }, want: '| ⚠️ 未検証 | ✅ pass |' },
-  { name: 'evalVerdict=pass', input: { evalVerdict: 'pass' }, want: '✅ pass' },
-  { name: 'evalVerdict=fail', input: { evalVerdict: 'fail' }, want: '❌ fail' },
-  { name: 'evalVerdict=null', input: { evalVerdict: null }, want: '| ✅ green | ⚠️ 未検証 |' },
+  { name: 'testGreen=null', input: { testGreen: null }, want: '| ⚠️ 未検証 | ✅ 収束 |' },
   { name: 'ledgerConverged=true', input: { ledgerConverged: true }, want: '✅ 収束' },
   { name: 'ledgerConverged=false', input: { ledgerConverged: false }, want: '⚠️ 未収束' },
   { name: 'dangerHits 2件', input: { dangerHits: ['SQL_INJECTION', 'PATH_TRAVERSAL'] }, want: '⚠️ 2 クラス' },
@@ -648,12 +645,12 @@ test('blockingItems も advisoryItems も空 -> 「Goal Ledger: item なし」�
   assert.ok(body.includes('Goal Ledger: item なし'), 'Goal Ledger item なしを含む');
 });
 
-test('acResults undefined -> 「AC 判定なし（evaluator 未実行 or AC 欠落）」を常時可視領域に含む', () => {
+test('acResults undefined -> 「AC 判定なし（判定が得られていない or AC 欠落）」を常時可視領域に含む', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     acResults: undefined,
   });
-  assert.ok(body.includes('AC 判定なし（evaluator 未実行 or AC 欠落）'), 'AC 判定なしを含む');
+  assert.ok(body.includes('AC 判定なし（判定が得られていない or AC 欠落）'), 'AC 判定なしを含む');
   const detailsIdx = body.indexOf('<details>');
   const acNoneIdx = body.indexOf('AC 判定なし');
   if (detailsIdx >= 0) {
@@ -696,7 +693,7 @@ test('末尾マーカーが /<!-- dev-flow:REVIEW -->$/ で末尾一致', () => 
 test('issue #930: HOLD の末尾マーカーは merge tier の holdReasons の code を順に並べた <!-- dev-flow:HOLD codes=... -->', () => {
   const mt = classifyMergeTier({
     ledgerUnconverged: [], unresolvedDanger: false, breakingStructured: false, breakingKeyword: false,
-    escalateCount: 0, evalStaleness: 'none', unsatisfiedAgentAc: false,
+    escalateCount: 0, unsatisfiedAgentAc: false,
     iterateStatus: 'stuck', unsatisfiedHumanAc: true, ciChecks: { ok: true, checks: [{ name: 'Bats Tests', bucket: 'fail' }] },
   });
   assert.equal(mt.tier, 'HOLD');
@@ -762,7 +759,6 @@ test('決定性: 同入力 -> 2回呼んで byte 完全一致', () => {
     dangerHits: ['SQL_INJECTION'],
     shape: 'complex',
     testGreen: true,
-    evalVerdict: 'pass',
   };
   const first = buildDevflowSummaryBody(input);
   const second = buildDevflowSummaryBody(input);
@@ -847,92 +843,59 @@ test('要対応テーブルあり + securityClearance 空 -> Security clearance 
   assert.equal(lines[secIdx - 1], '', `Security clearance 空状態行の直前行（index ${secIdx - 1}）が空行`);
 });
 
-// ─── eval_staleness 4分岐 (issue #288) ───────────────────────────────────────
+// ─── pr-iterate が fix を適用した run の 1 行（修正と AC の判定の基準） ─────────────
 
-const STALE_WARNINGS = [
-  { evalStaleness: 'hash_mismatch', warning: 'Evaluate は古い tree に対して実行された' },
-  { evalStaleness: 'iterate_incomplete', warning: 'pr-iterate が LGTM 以外で終端' },
+// acJudgedBy ごとの「AC・security clearance がどの tree の判定か」の文言
+const FIX_BASIS_CASES = [
+  { acJudgedBy: 'review', basis: 'AC と security clearance は修正後の review の判定' },
+  { acJudgedBy: 'final', basis: 'AC は最終 tree で再検証済み。security clearance は fix 前 tree 基準' },
+  { acJudgedBy: 'stale', basis: 'AC の表は修正前の review の判定（最終 tree では再判定していない）。security clearance は fix 前 tree 基準' },
+  { acJudgedBy: null, basis: 'AC は判定されていない。security clearance は fix 前 tree 基準' },
 ];
 
-test.each(STALE_WARNINGS)('evalStaleness=$evalStaleness -> ⚠️ blockquote で「$warning」を含む', ({ evalStaleness, warning }) => {
-  const body = buildDevflowSummaryBody({ ...BASE_INPUT, evalStaleness });
-  const lines = body.split('\n');
-  const warnIdx = lines.findIndex(l => l.includes(warning));
-  assert.ok(warnIdx >= 0, `${evalStaleness} 警告文字列を含む`);
-  assert.ok(lines[warnIdx].startsWith('> ⚠️'), '警告行は ⚠️ blockquote');
-});
-
-test('evalStaleness=hash_mismatch -> 警告行が「あなたがやること」より前、at-a-glance テーブルより後に位置する', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_mismatch',
-  });
-  const lines = body.split('\n');
-  const tableRowIdx = lines.findIndex(l => l.startsWith('| ') && l.includes('\u{1F537} **REVIEW**'));
-  const warnIdx = lines.findIndex(l => l.includes('Evaluate は古い tree に対して実行された'));
-  const youDoIdx = lines.indexOf('### あなたがやること');
-  assert.ok(tableRowIdx >= 0, 'at-a-glance テーブル行が存在する');
-  assert.ok(warnIdx >= 0, '警告行が存在する');
-  assert.ok(youDoIdx >= 0, '「あなたがやること」見出しが存在する');
-  assert.ok(warnIdx > tableRowIdx, '警告はテーブル行より後');
-  assert.ok(warnIdx < youDoIdx, '警告は「あなたがやること」より前');
-});
-
-test('evalStaleness=hash_mismatch -> テーブル最終行と警告の間に空行があり GFM テーブルが壊れない', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_mismatch',
-  });
-  const lines = body.split('\n');
-  // at-a-glance テーブルの最終データ行（| tier | shape | ... | の行）を探す
-  const tableDataIdx = lines.findIndex(l => l.startsWith('| ') && l.includes('\u{1F537} **REVIEW**'));
-  assert.ok(tableDataIdx >= 0, 'テーブルデータ行が存在する');
-  // その直後の行が空行であること
-  assert.equal(lines[tableDataIdx + 1], '', `テーブル最終行（index ${tableDataIdx}）の直後行（index ${tableDataIdx + 1}）が空行`);
-});
-
-test('evalStaleness=iterate_fixed, iterateFixesApplied=2 -> ℹ️ blockquote で件数・担保済み・fix 前 tree 基準を含み stale ⚠️ は出ない', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'iterate_fixed',
-    iterateFixesApplied: 2,
-  });
+test.each(FIX_BASIS_CASES)('iterateFixesApplied=2・LGTM・acJudgedBy=$acJudgedBy -> ℹ️ blockquote で件数・担保済み・判定の基準を含む', ({ acJudgedBy, basis }) => {
+  const body = buildDevflowSummaryBody({ ...BASE_INPUT, iterateStatus: 'lgtm', iterateFixesApplied: 2, acJudgedBy });
   const lines = body.split('\n');
   const infoIdx = lines.findIndex(l => l.includes('2 件の fix'));
   assert.ok(infoIdx >= 0, 'fix 件数を含む情報行が存在する');
-  assert.ok(lines[infoIdx].startsWith('> ℹ️'), '情報行は ℹ️ blockquote');
-  assert.ok(body.includes('pr-reviewer の再レビューで担保済み'), '担保済み文言を含む');
-  assert.ok(body.includes('fix 前 tree 基準'), 'fix 前 tree 基準文言を含む');
-  assert.ok(!body.includes('Evaluate は古い tree に対して実行された'), 'hash_mismatch 警告は出ない（AC-1）');
-  assert.ok(!body.includes('pr-iterate が LGTM 以外で終端'), 'iterate_incomplete 警告は出ない（AC-1）');
+  assert.equal(lines[infoIdx], `> ℹ️ **pr-iterate が 2 件の fix を適用して LGTM 終端**（fix 内容は pr-reviewer の再レビューで担保済み。${basis}）`);
 });
 
-test('evalStaleness=iterate_fixed, iterateFixesApplied=null -> 件数部分が崩れず情報行自体は出る', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'iterate_fixed',
-    iterateFixesApplied: null,
-  });
+test.each(FIX_BASIS_CASES)('iterateFixesApplied=1・LGTM 以外・acJudgedBy=$acJudgedBy -> ⚠️ blockquote で LGTM 以外の終端と判定の基準を含み、担保済みとは書かない', ({ acJudgedBy, basis }) => {
+  const body = buildDevflowSummaryBody({ ...BASE_INPUT, iterateStatus: 'stuck', iterateFixesApplied: 1, acJudgedBy });
   const lines = body.split('\n');
-  const infoIdx = lines.findIndex(l => l.startsWith('> ℹ️'));
-  assert.ok(infoIdx >= 0, 'ℹ️ 情報行が存在する');
-  assert.ok(lines[infoIdx].includes('件の fix を適用して LGTM 終端'), '情報行の文言が崩れていない');
+  const warnIdx = lines.findIndex(l => l.includes('LGTM 以外で終端した'));
+  assert.ok(warnIdx >= 0, '警告行が存在する');
+  assert.equal(lines[warnIdx], `> ⚠️ **pr-iterate が 1 件の fix を適用したが LGTM 以外で終端した**（${basis}）`);
+  assert.ok(!body.includes('再レビューで担保済み'), 'LGTM していない run を担保済みと書かない');
+});
+
+test('fix を適用した run の 1 行は at-a-glance テーブルより後・「あなたがやること」より前で、テーブル末尾との間に空行がある', () => {
+  const body = buildDevflowSummaryBody({ ...BASE_INPUT, iterateStatus: 'lgtm', iterateFixesApplied: 2, acJudgedBy: 'final' });
+  const lines = body.split('\n');
+  const tableRowIdx = lines.findIndex(l => l.startsWith('| ') && l.includes('\u{1F537} **REVIEW**'));
+  const infoIdx = lines.findIndex(l => l.includes('2 件の fix'));
+  const youDoIdx = lines.indexOf('### あなたがやること');
+  assert.ok(tableRowIdx >= 0 && infoIdx >= 0 && youDoIdx >= 0, '各行が存在する');
+  assert.ok(infoIdx > tableRowIdx, '1 行はテーブル行より後');
+  assert.ok(infoIdx < youDoIdx, '1 行は「あなたがやること」より前');
+  assert.equal(lines[tableRowIdx + 1], '', 'テーブル直後は空行（GFM テーブルを壊さない）');
+  assert.equal(lines[infoIdx + 1], '', '1 行の次は空行');
 });
 
 test.each([
-  ['none', { evalStaleness: 'none' }],
+  ['0', { iterateFixesApplied: 0, iterateStatus: 'lgtm' }],
   ['未指定', {}],
-  ['null', { evalStaleness: null }],
-])('evalStaleness=%s -> stale 系文字列をいずれも含まない', (_name, input) => {
+  ['null', { iterateFixesApplied: null, iterateStatus: 'lgtm' }],
+])('iterateFixesApplied=%s -> fix を適用した run の 1 行を出さない', (_name, input) => {
   const body = buildDevflowSummaryBody({ ...BASE_INPUT, ...input });
-  assert.ok(!body.includes('Evaluate は古い tree に対して実行された'), 'hash_mismatch 警告を含まない');
-  assert.ok(!body.includes('pr-iterate が LGTM 以外で終端'), 'iterate_incomplete 警告を含まない');
-  assert.ok(!body.includes('件の fix を適用して LGTM 終端'), 'iterate_fixed 情報行を含まない');
+  assert.ok(!body.includes('件の fix を適用'), 'fix を適用した run の 1 行を含まない');
 });
 
 // out-of-enum は validation error（finalReconcile の撤去した ci_verified も enum 外。issue #1168）
 test.each([
-  { field: 'evalStaleness', value: 'bogus' },
+  { field: 'acJudgedBy', value: 'bogus' },
+  { field: 'acJudgedBy', value: 'evaluator' },
   { field: 'finalReconcile', value: 'bogus' },
   { field: 'finalReconcile', value: 'ci_verified' },
   { field: 'finalAcReconcile', value: 'stale' },
@@ -942,119 +905,8 @@ test.each([
   }, new RegExp(`invalid ${field}`));
 });
 
-// ─── issue #631 ────────────────────────────────────────────────────────────
-
-function make12StaleDiffFiles() {
-  return Array.from({ length: 12 }, (_, i) => ({
-    path: `docs/f${String(i + 1).padStart(2, '0')}.md`,
-    insertions: 0,
-    deletions: 10,
-  }));
-}
-
-test('evalStaleness=hash_mismatch + staleDiffFiles 12件 -> 両 short hash・差分12件・先頭10件+他2件を含み、警告行直後が差分行・その次が空行', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: '7d79f517' + 'a'.repeat(32),
-    prDiffHash: 'be8e7f58' + 'b'.repeat(32),
-    staleDiffFiles: make12StaleDiffFiles(),
-  });
-  const lines = body.split('\n');
-  assert.ok(body.includes('eval 7d79f517 / PR 直前 be8e7f58'), 'short hash を含む');
-  assert.ok(body.includes('差分 12 件'), '件数を含む');
-  assert.ok(body.includes('docs/f01.md (+0/-10)'), '先頭ファイルを含む');
-  assert.ok(body.includes('docs/f10.md (+0/-10)'), '10件目を含む');
-  assert.ok(!body.includes('docs/f11.md'), '11件目は含まない');
-  assert.ok(!body.includes('docs/f12.md'), '12件目は含まない');
-  assert.ok(body.includes('他 2 件'), '残数を含む');
-  assert.ok(body.includes('Evaluate は古い tree に対して実行された'), '既存文字列を含む');
-  const warnIdx = lines.findIndex(l => l.includes('Evaluate は古い tree に対して実行された'));
-  assert.ok(lines[warnIdx].startsWith('> ⚠️'), '警告行は ⚠️ blockquote');
-  assert.ok(lines[warnIdx + 1].startsWith('> '), '差分行は警告行の直後で blockquote 継続');
-  assert.equal(lines[warnIdx + 2], '', 'その次は空行');
-});
-
-test('evalStaleness=hash_mismatch + staleDiffFiles=null -> 両 hash 全文と手動確認コマンドを含む', () => {
-  const evalFull = '7d79f517' + 'a'.repeat(32);
-  const prFull = 'be8e7f58' + 'b'.repeat(32);
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: evalFull,
-    prDiffHash: prFull,
-    staleDiffFiles: null,
-  });
-  assert.ok(body.includes(evalFull), 'eval hash 全文を含む');
-  assert.ok(body.includes(prFull), 'PR hash 全文を含む');
-  assert.ok(body.includes(`git diff --stat ${evalFull} ${prFull}`), '手動確認コマンドを含む');
-  assert.ok(body.includes('手動確認'), '手動確認文言を含む');
-});
-
-test('evalStaleness=hash_mismatch + staleDiffFiles=[] -> 差分 0 件を含む', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: '7d79f517' + 'a'.repeat(32),
-    prDiffHash: 'be8e7f58' + 'b'.repeat(32),
-    staleDiffFiles: [],
-  });
-  assert.ok(body.includes('差分 0 件'), '0 件表記を含む');
-});
-
-test('evalStaleness=hash_reconverged -> ℹ️ 行に PR head short hash を含み、⚠️ 警告・stale 文言は出ず一時差分件数を含む', () => {
-  const sameHash = '7d79f517' + 'a'.repeat(32);
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_reconverged',
-    evalDiffHash: sameHash,
-    prDiffHash: 'be8e7f58' + 'b'.repeat(32),
-    prHeadTreeOid: sameHash,
-    staleDiffFiles: [
-      { path: 'docs/a.md', insertions: 1, deletions: 0 },
-      { path: 'docs/b.md', insertions: 0, deletions: 1 },
-    ],
-  });
-  const lines = body.split('\n');
-  const infoIdx = lines.findIndex(l => l.includes('PR head tree は評価済み tree と一致'));
-  assert.ok(infoIdx >= 0, 'ℹ️ 行が存在する');
-  assert.ok(lines[infoIdx].startsWith('> ℹ️'), 'ℹ️ blockquote で始まる');
-  assert.ok(lines[infoIdx].includes('PR head 7d79f517'), 'PR head short hash を含む');
-  assert.ok(!body.includes('Evaluate は古い tree に対して実行された'), 'hash_mismatch 警告は出ない');
-  const tableRowIdx = lines.findIndex(l => l.startsWith('| ') && l.includes('\u{1F537} **REVIEW**'));
-  const youDoIdx = lines.indexOf('### あなたがやること');
-  const noWarnInRange = lines.slice(tableRowIdx + 1, youDoIdx).every(l => !l.startsWith('> ⚠️'));
-  assert.ok(noWarnInRange, '2b 節の範囲に ⚠️ 行が無い');
-  assert.ok(body.includes('一時差分 2 件'), '一時差分件数を含む');
-});
-
-test('evalStaleness=hash_reconverged -> 警告行が at-a-glance テーブルより後・「あなたがやること」より前、テーブル末尾との間に空行がある', () => {
-  const sameHash = '7d79f517' + 'a'.repeat(32);
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalStaleness: 'hash_reconverged',
-    evalDiffHash: sameHash,
-    prDiffHash: 'be8e7f58' + 'b'.repeat(32),
-    prHeadTreeOid: sameHash,
-    staleDiffFiles: [{ path: 'docs/a.md', insertions: 1, deletions: 0 }],
-  });
-  const lines = body.split('\n');
-  const tableRowIdx = lines.findIndex(l => l.startsWith('| ') && l.includes('\u{1F537} **REVIEW**'));
-  const infoIdx = lines.findIndex(l => l.includes('PR head tree は評価済み tree と一致'));
-  const youDoIdx = lines.indexOf('### あなたがやること');
-  assert.ok(tableRowIdx >= 0 && infoIdx >= 0 && youDoIdx >= 0, '各行が存在する');
-  assert.ok(infoIdx > tableRowIdx, 'ℹ️ 行はテーブル行より後');
-  assert.ok(infoIdx < youDoIdx, 'ℹ️ 行は「あなたがやること」より前');
-  assert.equal(lines[tableRowIdx + 1], '', 'テーブル直後は空行');
-});
-
-test('evalStaleness=hash_reconverged は enum 検証で throw しない', () => {
-  assert.doesNotThrow(() => {
-    buildDevflowSummaryBody({
-      ...BASE_INPUT,
-      evalStaleness: 'hash_reconverged',
-    });
-  });
+test.each(['review', 'final', 'stale', null, undefined])('acJudgedBy=%s は enum 検証で throw しない', (acJudgedBy) => {
+  assert.doesNotThrow(() => buildDevflowSummaryBody({ ...BASE_INPUT, acJudgedBy }));
 });
 
 // ─── 環境ノート (issue #296) ──────────────────────────────────────────────────
@@ -1286,12 +1138,13 @@ test.each([
 
 test.each([
   { finalReconcile: 'reverified', finalTestGreen: true },
-])('finalReconcile=$finalReconcile, finalAcReconcile=reverified -> 「, final AC: reverified」と再検証済み注記を含み stale 注記は出ない', ({ finalReconcile, finalTestGreen }) => {
+])('finalReconcile=$finalReconcile, finalAcReconcile=reverified, acJudgedBy=final -> 「, final AC: reverified」と再検証済み注記を含み stale 注記は出ない', ({ finalReconcile, finalTestGreen }) => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     finalReconcile,
     finalTestGreen,
     finalAcReconcile: 'reverified',
+    acJudgedBy: 'final',
     acResults: [
       { ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'evaluator' },
     ],
@@ -1303,31 +1156,47 @@ test.each([
   assert.ok(!body.includes('⚠️ AC 判定は stale'), 'stale 注記は出ない');
 });
 
-test('finalReconcile=reverified, finalAcReconcile=skipped + acResults 有り -> stale 注記を含み再検証済み注記は含まない', () => {
+test('finalReconcile=reverified, finalAcReconcile=skipped, acJudgedBy=stale + acResults 有り -> stale 注記を含み再検証済み注記は含まない', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     finalReconcile: 'reverified',
     finalTestGreen: true,
     finalAcReconcile: 'skipped',
+    acJudgedBy: 'stale',
     acResults: [
       { ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'evaluator' },
     ],
   });
-  assert.ok(body.includes('⚠️ AC 判定は stale（fix 適用後の最終 tree に対する AC 再検証が未実施/判定不能 — AC テーブルは Evaluate 時点（fix 前 tree）基準であり final ではない）'), 'stale 注記を含む');
+  assert.ok(body.includes('⚠️ AC 判定は stale（fix 適用後の最終 tree に対する AC 再検証が未実施/判定不能 — AC テーブルは修正前の review の判定であり final ではない）'), 'stale 注記を含む');
   assert.ok(!body.includes('✅ AC は最終 PR tree で再検証済み'), '再検証済み注記は出ない');
 });
 
-test('finalReconcile=reverified, finalAcReconcile=skipped + acResults:null -> stale 注記は出ず既存 AC 空状態行のみ', () => {
+test('finalReconcile=reverified, finalAcReconcile=skipped, acJudgedBy=stale + acResults:null -> stale 注記は出ず既存 AC 空状態行のみ', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     finalReconcile: 'reverified',
     finalTestGreen: true,
     finalAcReconcile: 'skipped',
+    acJudgedBy: 'stale',
     acResults: null,
   });
   assert.ok(!body.includes('⚠️ AC 判定は stale'), 'stale 注記は出ない');
   assert.ok(!body.includes('✅ AC は最終 PR tree で再検証済み'), '再検証済み注記も出ない');
-  assert.ok(body.includes('Acceptance Criteria: AC 判定なし（evaluator 未実行 or AC 欠落）'), '既存の AC 空状態行のみ出る');
+  assert.ok(body.includes('Acceptance Criteria: AC 判定なし（判定が得られていない or AC 欠落）'), '既存の AC 空状態行のみ出る');
+});
+
+// review の判定がそのまま最終 tree の判定である run（判定の後に fix なし）は、AC の表に注記を付けない
+test('acJudgedBy=review + acResults 有り -> 再検証済み注記も stale 注記も出ない', () => {
+  const body = buildDevflowSummaryBody({
+    ...BASE_INPUT,
+    finalAcReconcile: 'skipped',
+    acJudgedBy: 'review',
+    acResults: [
+      { ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'inspection' },
+    ],
+  });
+  assert.ok(!body.includes('⚠️ AC 判定は stale'), 'stale 注記は出ない');
+  assert.ok(!body.includes('✅ AC は最終 PR tree で再検証済み'), '再検証済み注記は出ない');
 });
 
 test('finalReconcile 未指定（fix 非適用）+ finalAcReconcile=skipped -> 「final AC:」を含まない', () => {
@@ -1829,7 +1698,7 @@ test('issue #626 AC2: triaged advisory は <details> に 観点/内容/triaged_e
       },
     ],
   });
-  assert.ok(body.includes('<details><summary>🔹 トリアージ済み 1 件（evaluator 判断 — 誤トリアージ検算用）</summary>'), 'details summary を含む');
+  assert.ok(body.includes('<details><summary>🔹 トリアージ済み 1 件（判定役の判断 — 誤トリアージ検算用）</summary>'), 'details summary を含む');
   assert.ok(body.includes('</details>'), 'details 終端を含む');
   const detailsStart = body.indexOf('<details>');
   const detailsEnd = body.indexOf('</details>') + '</details>'.length;
@@ -2049,12 +1918,12 @@ test('issue #626: dimension:environment の triaged item は環境ノート経�
 
 function glanceRow(body) {
   const lines = body.split('\n');
-  const i = lines.indexOf('|---|---|---|---|---|---|---|');
+  const i = lines.indexOf('|---|---|---|---|---|---|');
   assert.ok(i >= 0, 'at-a-glance 区切り行を含む');
   return lines[i + 1];
 }
 function glanceCells(body) {
-  // 先頭/末尾の空セルを除いた 7 セル。[0]=tier [1]=shape [2]=テスト [3]=評価 [4]=台帳 [5]=AC [6]=危険検出
+  // 先頭/末尾の空セルを除いた 6 セル。[0]=tier [1]=shape [2]=テスト [3]=台帳 [4]=AC [5]=危険検出
   return glanceRow(body).split('|').slice(1, -1).map((s) => s.trim());
 }
 
@@ -2089,102 +1958,38 @@ test('issue #1168: finalReconcile=unavailable の run は結論行で CI の tes
   assert.ok(conclusion.includes('CI の test 結果を確認してからマージ'), conclusion);
 });
 
-// AC3: evalVerdict='fail' は evalStaleness/iterateStatus/finalAcReconcile の 4 条件 AND が
-// 揃ったときのみ「✅ pass (fix 後 LGTM)」に反転する。
-test('issue #625 AC3: 4 条件揃うと ✅ pass (fix 後 LGTM)', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalVerdict: 'fail',
-    evalStaleness: 'iterate_fixed',
-    iterateStatus: 'lgtm',
-    finalAcReconcile: 'reverified',
-    iterateFixesApplied: 1,
-  });
-  assert.equal(glanceCells(body)[3], '✅ pass (fix 後 LGTM)');
-});
-
-test('issue #625 AC3: 4 条件のいずれか 1 つでも欠けると ❌ fail のまま', () => {
-  const variants = [
-    { evalStaleness: 'none' },
-    { iterateStatus: 'fix_failed' },
-    { finalAcReconcile: 'skipped' },
-    { evalStaleness: 'iterate_incomplete' },
-    { iterateStatus: null },
-    { finalAcReconcile: null },
-    { finalAcReconcile: 'unavailable' },
-  ];
-  for (const override of variants) {
-    const body = buildDevflowSummaryBody({
-      ...BASE_INPUT,
-      evalVerdict: 'fail',
-      evalStaleness: 'iterate_fixed',
-      iterateStatus: 'lgtm',
-      finalAcReconcile: 'reverified',
-      iterateFixesApplied: 1,
-      ...override,
-    });
-    assert.equal(glanceCells(body)[3], '❌ fail', `override=${JSON.stringify(override)}`);
-  }
-});
-
-test('issue #625 AC3: evalVerdict=pass は 4 条件の有無に関係なく ✅ pass', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalVerdict: 'pass',
-    evalStaleness: 'iterate_fixed',
-    iterateStatus: 'lgtm',
-    finalAcReconcile: 'reverified',
-  });
-  assert.equal(glanceCells(body)[3], '✅ pass');
-});
-
-test('issue #625: evalCell 反転後も iterate_fixed 注記行は残る（確定仕様1）', () => {
-  const body = buildDevflowSummaryBody({
-    ...BASE_INPUT,
-    evalVerdict: 'fail',
-    evalStaleness: 'iterate_fixed',
-    iterateStatus: 'lgtm',
-    finalAcReconcile: 'reverified',
-    iterateFixesApplied: 1,
-  });
-  assert.ok(body.includes('pr-iterate が 1 件の fix を適用して LGTM 終端'));
-});
-
 // 確定仕様5（理由欄は消さない）+ AC4（merge tier 不変・byte 一致）。
 test('issue #625 確定仕様5+AC4: merge tier は不変のまま at-a-glance 表示のみ最終状態を反映する', () => {
   const tierInput = {
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'iterate_fixed', evalVerdictFail: true,
+    iterateStatus: 'lgtm',
     finalReconcile: 'reverified', finalTestGreen: true, finalAcReconcile: 'reverified',
   };
   const r = classifyMergeTier(tierInput);
   assert.equal(r.tier, 'REVIEW');
   assert.deepEqual(r.holdReasons, []);
-  assert.deepEqual(r.reasons, [
-    '標準 — 人間が LGTM して merge',
-    'evaluator verdict=fail のまま PR へ進行 — 未解消 findings は ledger/HOLD 条件が別途担保するため tier 判定は不変（可視化のみ。issue #536）',
-  ]);
+  assert.deepEqual(r.reasons, ['標準 — 人間が LGTM して merge']);
 
-  const frozenReasons = Object.freeze([...r.reasons]);
+  // 既定の理由だけだと理由の節は出ないので、echo を見るための理由を 1 行足す
+  const frozenReasons = Object.freeze([...r.reasons, 'breaking keyword hit（可視化のみ）']);
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     mergeTier: r.tier,
     mergeTierReasons: frozenReasons,
     testGreen: false,
-    evalVerdict: 'fail',
-    evalStaleness: 'iterate_fixed',
     iterateFixesApplied: 1,
     iterateStatus: 'lgtm',
     finalReconcile: 'reverified',
     finalTestGreen: true,
     finalAcReconcile: 'reverified',
+    acJudgedBy: 'final',
     acResults: [{ ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'evaluator' }],
   });
 
   assert.equal(glanceCells(body)[2], '✅ green');
-  assert.equal(glanceCells(body)[3], '✅ pass (fix 後 LGTM)');
+  assert.equal(glanceCells(body).length, 6);
 
   // issue #658: Final reconcile 行は「参考」セクションへ移動したため、Merge tier 理由の直後には
   // 隣接しなくなった。理由欄は次の空行までの範囲で byte そのまま echo されることのみを検証する。
@@ -2206,7 +2011,7 @@ test('issue #625: 決定性 — 確定仕様5+AC4 と同一入力で 2 回呼ん
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'iterate_fixed', evalVerdictFail: true,
+    iterateStatus: 'lgtm',
     finalReconcile: 'reverified', finalTestGreen: true, finalAcReconcile: 'reverified',
   };
   const r = classifyMergeTier(tierInput);
@@ -2216,13 +2021,12 @@ test('issue #625: 決定性 — 確定仕様5+AC4 と同一入力で 2 回呼ん
     mergeTier: r.tier,
     mergeTierReasons: frozenReasons,
     testGreen: false,
-    evalVerdict: 'fail',
-    evalStaleness: 'iterate_fixed',
     iterateFixesApplied: 1,
     iterateStatus: 'lgtm',
     finalReconcile: 'reverified',
     finalTestGreen: true,
     finalAcReconcile: 'reverified',
+    acJudgedBy: 'final',
     acResults: [{ ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'evaluator' }],
   };
   const body1 = buildDevflowSummaryBody(input);
@@ -2238,7 +2042,7 @@ test('issue #625: 既存表示の回帰なし — 未指定と null 明示は by
     finalTestGreen: null,
     finalAcReconcile: null,
     iterateStatus: null,
-    evalStaleness: null,
+    acJudgedBy: null,
   });
   assert.equal(bodyImplicit, bodyExplicit);
 });
@@ -2668,7 +2472,7 @@ test('issue #858: public-api 検出 + SEC seed cleared -> マージ後の告知�
     blockingItems: [secLedgerItem('public-api', { checked: true, evidence: 'security cleared: 公開 API の追加・変更は diff に無い' })],
   });
   assert.ok(!body.includes(PUBLIC_API_NOTICE), 'cleared クラスのマージ後の告知行は出ない');
-  assert.equal(glanceCells(body)[6], '✅ cleared（1 クラス）', '危険検出セルは cleared 表示');
+  assert.equal(glanceCells(body)[5], '✅ cleared（1 クラス）', '危険検出セルは cleared 表示');
   assert.ok(body.includes('検出クラス: public-api（cleared）'), '検出クラス行は残し cleared と分かる形');
 });
 
@@ -2680,7 +2484,7 @@ test('issue #858: public-api 検出 + SEC seed unchecked -> 従来どおり告�
     blockingItems: [secLedgerItem('public-api', { checked: false, evidence: null })],
   });
   assert.ok(body.includes(PUBLIC_API_NOTICE), '未確認クラスのマージ後の告知行は出る');
-  assert.equal(glanceCells(body)[6], '⚠️ 1 クラス', '危険検出セルは ⚠️');
+  assert.equal(glanceCells(body)[5], '⚠️ 1 クラス', '危険検出セルは ⚠️');
   assert.ok(body.split('\n').includes('検出クラス: public-api'), '未確認クラスに（cleared）は付かない');
 });
 
@@ -2698,7 +2502,7 @@ test('issue #858: 2 クラス検出で片方だけ cleared -> cleared でない�
   assert.equal(postMerge.length, 1, 'マージ後の行は cleared でない 1 クラス分だけ');
   assert.ok(postMerge[0].includes('migration を含む'), 'data-migration の定型文');
   assert.ok(!body.includes(PUBLIC_API_NOTICE), 'cleared の public-api は出ない');
-  assert.equal(glanceCells(body)[6], '⚠️ 2 クラス', 'cleared でないクラスが残るので ⚠️');
+  assert.equal(glanceCells(body)[5], '⚠️ 2 クラス', 'cleared でないクラスが残るので ⚠️');
   assert.ok(body.includes('検出クラス: public-api（cleared）, data-migration'), 'cleared の方だけ（cleared）が付く');
 });
 
@@ -2855,7 +2659,6 @@ const MIXED_738 = {
   ],
   ledgerConverged: false,
   acResults: [0, 1, 2, 3, 4].map((i) => ({ ac_index: i, satisfied: i < 3, evidence: `ev${i}`, verified_by: 'evaluator' })),
-  evalVerdict: 'fail',
 };
 
 test('issue #738 AC1: 必須と未解消の助言が両方あるとき、助言は「⚠️ 要対応」の表に入らず「ℹ️ 任意の確認事項」の節に出る', () => {
@@ -2934,7 +2737,7 @@ test('issue #738 AC5: 結論行・「あなたがやること」が指す「要�
 test('issue #747 AC4: HOLD 理由の表でエージェント AC 未達（取りこぼし）と人手 AC 待ちが別の現状・対応で出る', () => {
   const mt = classifyMergeTier({
     iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false, breakingStructured: false,
-    breakingKeyword: false, escalateCount: 0, evalStaleness: 'none',
+    breakingKeyword: false, escalateCount: 0,
     unsatisfiedAgentAc: true, unsatisfiedHumanAc: true,
   });
   const body = buildDevflowSummaryBody({
@@ -3023,7 +2826,7 @@ function input794({ blockingItems = [AC4_FINAL_794], advisoryItems = [AC4_ESC_79
     iterateStatus: 'lgtm', ledgerUnconverged: partitionUncheckedBlocking(blockingItems, { dangerFailClosed: false, riskValueDropped: false }).ledger_unconverged,
     unresolvedDanger: false, breakingStructured: false,
     breakingKeyword: false, escalateCount: advisoryItems.filter((it) => it.escalate === true).length,
-    evalStaleness: 'none', unsatisfiedAgentAc: agent.length > 0, unsatisfiedHumanAc: human.length > 0,
+    unsatisfiedAgentAc: agent.length > 0, unsatisfiedHumanAc: human.length > 0,
   });
   return {
     ...BASE_INPUT,
@@ -3126,7 +2929,7 @@ const OBS_ACTION_844 = '実行して AC の主張を確認する（例: merge �
 function input844({ human = [0], observational = [0] } = {}) {
   const mt = classifyMergeTier({
     iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false, breakingStructured: false,
-    breakingKeyword: false, escalateCount: 0, evalStaleness: 'none',
+    breakingKeyword: false, escalateCount: 0,
     unsatisfiedAgentAc: false, unsatisfiedHumanAc: human.length > 0,
   });
   return {
@@ -3242,7 +3045,7 @@ test('issue #1297: 同じ AC にまとめた行でも、AC 判定の現状に AC
 
 const CLASSIFY_BASE_829 = {
   iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false, breakingStructured: false,
-  breakingKeyword: false, escalateCount: 0, evalStaleness: 'none',
+  breakingKeyword: false, escalateCount: 0,
   unsatisfiedAgentAc: false, unsatisfiedHumanAc: false,
 };
 
@@ -3276,11 +3079,11 @@ const ESCALATE_OPEN_829 = { id: 'EVAL-1-limit', text: '上限超過時の挙動'
 const FIXTURES_829 = {
   // REVIEW: pr-iterate が fix を適用して LGTM・最終 tree で test / AC を再検証済み・助言の一部は fix 後 tree で解消
   reviewFixedReverified: fixture829({
-    classify: { evalStaleness: 'iterate_fixed', finalReconcile: 'reverified', finalTestGreen: true, finalAcReconcile: 'reverified' },
+    classify: { finalReconcile: 'reverified', finalTestGreen: true, finalAcReconcile: 'reverified' },
     blockingItems: [...secItems829(), ...CHECKED_AC_ITEMS_829],
     advisoryItems: [RESOLVED_ADVISORY_829, OPEN_ADVISORY_829, STILL_OPEN_ADVISORY_829],
     acResults: AC_ALL_OK_829,
-    evalStaleness: 'iterate_fixed',
+    acJudgedBy: 'final',
     iterateFixesApplied: 2,
     iterateStatus: 'lgtm',
     finalReconcile: 'reverified',
@@ -3300,10 +3103,10 @@ const FIXTURES_829 = {
     blockingItems: secItems829(),
     iterateStatus: 'lgtm',
   }),
-  // HOLD: auth が hit して evaluator が evidence で clear・blocking 未解消・ESCALATE 未判断・AC 未達・
-  // fix 後の Final AC reconcile が判定不能（バナーは fix 前 tree 基準のまま）
+  // HOLD: auth が hit して判定役が evidence で clear・blocking 未解消・ESCALATE 未判断・AC 未達・
+  // fix 後の Final AC reconcile が判定不能（AC の表は修正前の review の判定のまま）
   holdMixed: fixture829({
-    classify: { ledgerUnconverged: [BLOCKING_OPEN_829.id], escalateCount: 1, unsatisfiedAgentAc: true, evalStaleness: 'iterate_fixed', finalReconcile: 'reverified', finalTestGreen: true, finalAcReconcile: 'unavailable' },
+    classify: { ledgerUnconverged: [BLOCKING_OPEN_829.id], escalateCount: 1, unsatisfiedAgentAc: true, finalReconcile: 'reverified', finalTestGreen: true, finalAcReconcile: 'unavailable' },
     blockingItems: [
       ...secItems829(['auth']).map((it) => (it.danger_class === 'auth' ? { ...it, checked: true, evidence: AUTH_CLEARANCE_829 } : it)),
       ...CHECKED_AC_ITEMS_829.slice(0, 1),
@@ -3317,8 +3120,7 @@ const FIXTURES_829 = {
     ],
     unsatisfiedAcByActor: { agent: [1], human: [] },
     dangerHits: ['auth'],
-    evalVerdict: 'fail',
-    evalStaleness: 'iterate_fixed',
+    acJudgedBy: 'stale',
     iterateFixesApplied: 1,
     iterateStatus: 'lgtm',
     finalReconcile: 'reverified',
@@ -3389,9 +3191,9 @@ test('issue #829 AC3: finalAcReconcile=reverified のバナーは「AC は最終
   assert.ok(!body.includes('eval/AC テーブル'), 'eval/AC テーブルを fix 前 tree 基準とは書かない');
   assert.ok(body.includes('AC テーブルは final snapshot'), '参考の final snapshot 注記と並んでも矛盾しない');
 
-  // 最終 tree の AC 再検証が無い run は従来どおり fix 前 tree 基準と書く
+  // 最終 tree の AC 再検証が無い run は、AC の表が修正前の review の判定だと書く
   const unverified = buildDevflowSummaryBody(FIXTURES_829.holdMixed);
-  assert.ok(unverified.includes('下記の eval/AC テーブル・security clearance は fix 前 tree 基準'), 'reverified でなければ従来の文言');
+  assert.ok(unverified.includes('AC の表は修正前の review の判定（最終 tree では再判定していない）。security clearance は fix 前 tree 基準'), 'reverified でなければ修正前の判定だと書く');
   assert.ok(!unverified.includes('final snapshot'), 'final snapshot とは書かない');
 });
 
@@ -3472,7 +3274,7 @@ test('issue #829: summary の既定理由文は classifyMergeTier の REVIEW の
 
 // ─── issue #1359: 判断カード（問い / 機械の確認の件数 / あなたが確かめること）と HOLD を解く手段の区分 ───
 
-const COUNT_1359 = (tally) => `機械の確認（テスト、評価、AC、危険検出、台帳）: ${tally}`;
+const COUNT_1359 = (tally) => `機械の確認（テスト、AC、危険検出、台帳）: ${tally}`;
 
 // 判断カードの行: 結論行の直後に 問い / 件数 / 「あなたが確かめること」の見出しと箇条書き（次の空行まで）
 function card1359(body) {
@@ -3492,13 +3294,12 @@ function card1359(body) {
 // danger-grep が clean と判定した SEC seed（evidence 'danger-grep clean' で checked）
 const cleanSec1359 = () => reconcileDanger({ items: seedSecurityLedger() }, { ok: true, hits: [] }).items;
 
-test('issue #1359 AC-1: evaluator の判定が無い run（REVIEW・micro・AC 判定なし・テスト green・danger-grep clean）は評価と AC を ⚠️ に数え、AC の行を出して「✅ 要対応事項なし」を出さない', () => {
+test('issue #1359 AC-1: AC の判定が無い run（REVIEW・micro・AC 判定なし・テスト green・danger-grep clean）は AC を ⚠️ に数え、AC の行を出して「✅ 要対応事項なし」を出さない', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     mergeTier: 'REVIEW',
     mergeTierReasons: ['標準 — 人間が LGTM して merge'],
     shape: 'micro',
-    evalVerdict: null,
     acResults: null,
     testGreen: true,
     validateTests: 'passed',
@@ -3507,48 +3308,46 @@ test('issue #1359 AC-1: evaluator の判定が無い run（REVIEW・micro・AC �
   });
   const card = card1359(body);
   assert.ok(card.conclusionIdx >= 0 && card.headingIdx > card.conclusionIdx && card.tableIdx > card.headingIdx, '結論行 < 判断カード < tier 表');
-  assert.ok(card.question.startsWith('**あなたが決めること**: ') && card.question.includes('2 項目'), card.question);
-  assert.equal(card.count, COUNT_1359('✅ 確認済み 3 / ⚠️ 未検証 2'));
+  assert.ok(card.question.startsWith('**あなたが決めること**: ') && card.question.includes('1 項目'), card.question);
+  assert.equal(card.count, COUNT_1359('✅ 確認済み 3 / ⚠️ 未検証 1'));
   assert.deepEqual(card.checks, [
-    '- ⚠️ 評価: evaluator が判定していない — diff が issue の意図どおりかを確かめる',
     '- ⚠️ AC: AC を誰も判定していない — issue の受入条件を 1 つずつ diff と突き合わせる',
   ]);
-  assert.ok(body.includes('| 🔷 **REVIEW** | micro | ✅ green | ⚠️ 未検証 | ✅ 収束 | ⚠️ 未検証 | ✅ clean |'), 'tier 表の評価・AC は ⚠️ 未検証');
+  assert.ok(body.includes('| 🔷 **REVIEW** | micro | ✅ green | ✅ 収束 | ⚠️ 未検証 | ✅ clean |'), 'tier 表の AC は ⚠️ 未検証');
   assert.ok(!body.includes('✅ 要対応事項なし'), '要対応事項なしを出さない');
-  assert.ok(body.includes('### ⚠️ 要確認（機械の確認が ✅ でない 2 項目 — 上の「あなたが確かめること」）'), body);
+  assert.ok(body.includes('### ⚠️ 要確認（機械の確認が ✅ でない 1 項目 — 上の「あなたが確かめること」）'), body);
 });
 
 test('issue #1359 AC-1: テストの結果が不明で他が確認済みなら、テストだけを ⚠️ に数え「✅ 要対応事項なし」を出さない', () => {
   const body = buildDevflowSummaryBody({ ...BASE_INPUT, acResults: VERIFIED_AC, testGreen: null });
   const card = card1359(body);
-  assert.equal(card.count, COUNT_1359('✅ 確認済み 4 / ⚠️ 未検証 1'));
+  assert.equal(card.count, COUNT_1359('✅ 確認済み 3 / ⚠️ 未検証 1'));
   assert.deepEqual(card.checks, ['- ⚠️ テスト: 結果が分からない — CI の test 結果か手元の実行で確かめる']);
-  assert.ok(body.includes('| 🔷 **REVIEW** | standard | ⚠️ 未検証 | ✅ pass |'), 'tier 表のテストは ⚠️ 未検証');
+  assert.ok(body.includes('| 🔷 **REVIEW** | standard | ⚠️ 未検証 | ✅ 収束 |'), 'tier 表のテストは ⚠️ 未検証');
   assert.ok(!body.includes('✅ 要対応事項なし'), '要対応事項なしを出さない');
 });
 
-test('issue #1359 AC-1: 5 項目すべて確認済みなら「あなたが確かめること」の下は「なし」だけで、要対応事項なしを出す', () => {
+test('issue #1359 AC-1: 4 項目すべて確認済みなら「あなたが確かめること」の下は「なし」だけで、要対応事項なしを出す', () => {
   const body = buildDevflowSummaryBody({ ...BASE_INPUT, acResults: VERIFIED_AC, blockingItems: cleanSec1359() });
   const card = card1359(body);
-  assert.equal(card.question, '**あなたが決めること**: この diff を merge してよいか（機械の確認は 5 項目とも ✅）');
-  assert.equal(card.count, COUNT_1359('✅ 確認済み 5'));
+  assert.equal(card.question, '**あなたが決めること**: この diff を merge してよいか（機械の確認は 4 項目とも ✅）');
+  assert.equal(card.count, COUNT_1359('✅ 確認済み 4'));
   assert.deepEqual(card.checks, ['なし']);
   assert.ok(body.includes('### ✅ 要対応事項なし'), body);
 });
 
-test('issue #1359 AC-1: 不合格（red・eval fail・AC 未達）は ❌、danger-grep 実行不能は検出 0 件でも ⚠️ に数える', () => {
+test('issue #1359 AC-1: 不合格（red・AC 未達）は ❌、danger-grep 実行不能は検出 0 件でも ⚠️ に数える', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     testGreen: false,
-    evalVerdict: 'fail',
     acResults: [{ ac_index: 0, satisfied: true, evidence: 'ok', verified_by: 'evaluator' }, { ac_index: 1, satisfied: false, evidence: 'ng', verified_by: 'evaluator' }],
     blockingItems: reconcileDanger({ items: seedSecurityLedger() }, { ok: false }).items,
     ledgerConverged: false,
   });
   const card = card1359(body);
-  assert.equal(card.count, COUNT_1359('⚠️ 未検証 2 / ❌ 不合格 3'));
-  assert.deepEqual(card.checks.map((l) => l.split(':')[0]), ['- ❌ テスト', '- ❌ 評価', '- ❌ AC', '- ⚠️ 危険検出', '- ⚠️ 台帳']);
-  assert.ok(card.checks[2].includes('未達 1 件（AC#2）'), card.checks[2]);
+  assert.equal(card.count, COUNT_1359('⚠️ 未検証 2 / ❌ 不合格 2'));
+  assert.deepEqual(card.checks.map((l) => l.split(':')[0]), ['- ❌ テスト', '- ❌ AC', '- ⚠️ 危険検出', '- ⚠️ 台帳']);
+  assert.ok(card.checks[1].includes('未達 1 件（AC#2）'), card.checks[1]);
   assert.ok(body.includes('| ⚠️ 未収束 | ❌ 1/2 | ⚠️ 未検証 |'), 'danger-grep 実行不能の危険検出セルは clean と出さない');
 });
 
@@ -3573,7 +3372,7 @@ test('issue #1359 AC-2: HOLD_REASON_CODES の全 code について HOLD の表�
 
 // ─── issue #1406: merge 前に人がやることの一覧（判断カードと各節を同じ一覧から描く） ───
 
-// 機械の確認が 5 項目とも ✅ で、ほかの出どころも空の入力（判断カードは「なし」）
+// 機械の確認が 4 項目とも ✅ で、ほかの出どころも空の入力（判断カードは「なし」）
 const CLEAN_1406 = () => ({ ...BASE_INPUT, acResults: VERIFIED_AC, blockingItems: cleanSec1359() });
 const CLOSES_REASON_1406 = 'PR body に Closes 行なし';
 const CLOSES_ACTION_1406 = '`gh pr edit 42 --body-file <本文ファイル>` で Closes 行を含む本文を再投入する';
@@ -3589,7 +3388,7 @@ const SOURCES_1406 = [
     name: '機械の確認の ✅ 以外',
     input: { testGreen: null },
     card: '- ⚠️ テスト: 結果が分からない — CI の test 結果か手元の実行で確かめる',
-    tally: '✅ 確認済み 4 / ⚠️ 未検証 1',
+    tally: '✅ 確認済み 3 / ⚠️ 未検証 1',
   },
   { name: 'PR 本文の作り直しの失敗', input: { prBodySynced: false }, card: `- ${PR_BODY_STALE_NOTE}` },
   {
@@ -3626,7 +3425,7 @@ for (const src of SOURCES_1406) {
   test(`issue #1406 AC-1: 出どころが ${src.name} だけの入力で、その項目が判断カードに出る${src.section ? '（該当する節にも出る）' : ''}`, () => {
     const body = buildDevflowSummaryBody({ ...CLEAN_1406(), ...src.input });
     const card = card1359(body);
-    assert.equal(card.count, COUNT_1359(src.tally ?? '✅ 確認済み 5'), 'ほかの出どころ（機械の確認）は空');
+    assert.equal(card.count, COUNT_1359(src.tally ?? '✅ 確認済み 4'), 'ほかの出どころ（機械の確認）は空');
     assert.deepEqual(card.checks, [src.card]);
     if (src.section) {
       const lines = body.split('\n');
@@ -3660,7 +3459,7 @@ test('issue #1406 AC-1: HOLD の表で対応が「不要」の行は判断カー
   assert.ok(checks[0].includes(CLOSES_REASON_1406) && !checks.some((l) => l.includes('ESCALATE 1 件')), checks.join('\n'));
 });
 
-test('issue #1406 AC-3: HOLD でない run で機械の確認以外の項目があるとき、問いを「5 項目とも ✅」の文にせず、カードの項目を確かめたうえで merge してよいかを問う', () => {
+test('issue #1406 AC-3: HOLD でない run で機械の確認以外の項目があるとき、問いを「4 項目とも ✅」の文にせず、カードの項目を確かめたうえで merge してよいかを問う', () => {
   const nonHold = SOURCES_1406.filter((s) => s.tally == null && s.input.mergeTier !== 'HOLD');
   assert.equal(nonHold.length, 4);
   for (const src of nonHold) {

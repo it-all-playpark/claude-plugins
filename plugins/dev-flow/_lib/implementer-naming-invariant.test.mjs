@@ -68,7 +68,6 @@ test('[implementer-naming] (c) dev-flow.js の実装経路の識別子がモデ�
     'function isImplTask(t)',
     'function isImplPlan(p)',
     'function implPrompt(t, ',
-    'const implFeedback = ',
     'function adoptReportedFiles(plan, results)',
     'function diffDeclaredPaths(planTasks, changedFiles)',
     'function buildCommitMessage({ issue, req, plan, titleFormat = null })',

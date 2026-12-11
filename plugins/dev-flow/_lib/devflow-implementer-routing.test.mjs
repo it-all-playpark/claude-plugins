@@ -4,7 +4,7 @@
 //   AC-3: 全 shape で Analyze 直後に合成 plan のみ（implement#synth-plan log）。Implement は
 //         dev-implementer の単一 serial spawn（impl:serial:issue-<N>）で、parallel / pipeline を
 //         sandbox に置かなくても完走する。返却 null は implDroppedCount に 1 として計上される
-//   AC-5: Evaluate 差し戻し（reimpl#i、fix_feedback 付き）が dev-implementer に渡る
+//   AC-5: 差し戻し（local-verify の失敗 → reimpl-local-verify#i、fix_feedback 付き）が dev-implementer に渡る
 //   AC-6: Validate green-fix（green-fix#i / green-fix#retry-i）が dev-implementer で spawn され、
 //         テスト弱体化禁止・失敗内容・STAGING_CONVENTION が prompt に残る
 //   AC-7: PR phase の pr.head_sha が workflow('dev-flow:pr-iterate-run') の nested.head_sha へ渡る
@@ -22,7 +22,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, MICRO_FILES, analyzeArgs, devFlowArgs } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, MICRO_FILES, analyzeArgs, devFlowArgs, prIterateStub, recordPrIterate } from './test-helpers/vm-sandbox.mjs';
+import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 import { visualSnapshotsScenarioNote } from './visual-snapshots.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -57,10 +58,11 @@ function filesOf(shape) {
 }
 
 async function runFlow(shape, overrides = {}, extra = {}, analyzeOverrides = {}) {
-  const { ctx, calls, logs } = makeDevFlowSandbox({ overrides: { ...filesOf(shape), ...overrides }, extra: { args: argsOf(shape, analyzeOverrides), ...extra } });
+  const review = recordPrIterate();
+  const { ctx, calls, logs } = makeDevFlowSandbox({ overrides: { ...filesOf(shape), ...overrides }, workflow: review.workflow, extra: { args: argsOf(shape, analyzeOverrides), ...extra } });
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, shape);
-  return { calls, logs, result, error, ctx };
+  return { calls, logs, result, error, ctx, review };
 }
 
 const byType = (calls, t) => calls.filter((c) => c.agentType === t);
@@ -90,12 +92,13 @@ for (const shape of ['micro', 'standard', 'complex']) {
   });
 }
 
-test('[implementer] AC-3: dev-implementer が null を返すと drop 1 として log され、micro でも evaluator が強制される', async () => {
-  const { calls, logs, error } = await runFlow('micro', { 'impl:serial:issue-1': null });
+test('[implementer] AC-3: dev-implementer が null を返すと drop 1 として log され、micro でも lite route に入らずフル review になる', async () => {
+  const { logs, error, result, review } = await runFlow('micro', { 'impl:serial:issue-1': null });
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.ok(logs.some((l) => l.includes('impl: dev-implementer 1 件が失敗(null)')), `drop の log が無い: ${logs.filter((l) => l.includes('失敗')).join(' | ')}`);
-  assert.ok(logs.some((l) => l.includes('implement drop 1 件')), `implDroppedCount=1 で Evaluate 強制の log が無い: ${logs.filter((l) => l.includes('drop')).join(' | ')}`);
-  assert.ok(byType(calls, 'dev-flow:evaluator').length >= 1, 'drop 発生時は micro でも evaluator が起動するはず');
+  assert.ok(logs.some((l) => l.includes('implement drop 1 件')), `implDroppedCount=1 で監査を強制する log が無い: ${logs.filter((l) => l.includes('drop')).join(' | ')}`);
+  assert.equal(result?.route, 'full', 'drop 発生時は micro でも lite route に入らないはず');
+  assert.ok(review.args() != null, 'drop 発生時は micro でもフル pr-iterate（review の判定）が起動するはず');
 });
 
 // ============================================================
@@ -115,18 +118,15 @@ test('[implementer] dev-implementer の prompt に本文ファイルの Read 指
   assert.ok(!call.prompt.includes('前回実装が BLOCKED になった'), '初回 Implement の prompt に BLOCKED 再実装の文言が含まれている');
 });
 
-test('[implementer] setup に本文が混ざっても prompt に埋め込まず、Implement・BLOCKED 再実装・Evaluate 差し戻しの全 prompt が本文ファイルの Read 指示と AC を持つ', async () => {
+test('[implementer] setup に本文が混ざっても prompt に埋め込まず、Implement・BLOCKED 再実装の全 prompt が本文ファイルの Read 指示と AC を持つ', async () => {
   const STRAY_BODY = 'STRAY-BODY-MUST-NOT-BE-EMBEDDED';
   const { calls, error } = await runFlow('standard', {
     'impl:serial:issue-1': { status: 'BLOCKED', task_id: 'issue-1', files: [], summary: '', concerns: [], blocking_reason: { block_class: 'approach_mismatch', detail: 'R1' } },
     'reimpl-blocked#1:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts'], summary: 's', concerns: [] },
-    'reimpl#1:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts'], summary: 's', concerns: [] },
-    'eval#1': EVAL_FAIL('implementation'),
-    'eval#2': EVAL_PASS,
   }, {}, { issue_body: STRAY_BODY, scope: STRAY_BODY });
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   const prompts = byType(calls, IMPLEMENTER);
-  for (const label of ['impl:serial:issue-1', 'reimpl-blocked#1:serial:issue-1', 'reimpl#1:serial:issue-1']) {
+  for (const label of ['impl:serial:issue-1', 'reimpl-blocked#1:serial:issue-1']) {
     assert.ok(prompts.some((c) => c.label === label), `${label} が spawn されていない: ${prompts.map((c) => c.label).join(', ')}`);
   }
   for (const c of prompts) {
@@ -149,7 +149,7 @@ async function runMicro(overrides = {}) {
   const workflowCalls = [];
   const { ctx, calls, logs } = makeDevFlowSandbox({
     overrides: { ...filesOf('micro'), ...overrides },
-    workflow: async (name, opts) => { workflowCalls.push({ name, opts }); return { status: 'lgtm', iterations: 1, fixes_applied: 0 }; },
+    workflow: async (name, opts) => { workflowCalls.push({ name, opts }); return prIterateStub()(name, opts); },
     extra: { args: argsOf('micro') },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
@@ -162,7 +162,7 @@ const implementerStubWith = (files) => ({ prompt }) => {
   return { status: 'DONE', task_id: m ? m[1] : 'unknown', files, summary: 's', concerns: [] };
 };
 
-test('[implementer] micro（clean, docs-only）: LITE 経路 — pr-review-lite 1 回・workflow(pr-iterate) 0 回・evaluator 1 回・merge_tier REVIEW', async () => {
+test('[implementer] micro（clean, docs-only）: LITE 経路 — pr-review-lite 1 回・workflow(pr-iterate) 0 回・evaluator は final-ac-reconcile の 1 回・merge_tier REVIEW', async () => {
   const DOCS = ['docs/x.md'];
   const { calls, result, error, workflowCalls } = await runMicro({
     'impl:serial:issue-1': implementerStubWith(DOCS),
@@ -172,7 +172,8 @@ test('[implementer] micro（clean, docs-only）: LITE 経路 — pr-review-lite 
   });
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.deepEqual(byType(calls, IMPLEMENTER).map((c) => c.label), ['impl:serial:issue-1'], 'dev-implementer は Implement で 1 回のはず');
-  assert.equal(byType(calls, 'dev-flow:evaluator').length, 1, 'clean micro は evaluator 1 回のはず');
+  // lite route は review の判定を持たないので、受入条件は evaluator の final-ac-reconcile が 1 回判定する
+  assert.deepEqual(byType(calls, 'dev-flow:evaluator').map((c) => c.label), ['final-ac-reconcile'], 'clean micro の evaluator は final-ac-reconcile の 1 回のはず');
   const reviewers = byType(calls, 'dev-flow:pr-reviewer');
   assert.equal(reviewers.length, 1, `pr-reviewer は lite 1 回のはず: ${reviewers.map((c) => c.label).join(', ')}`);
   assert.ok(/lite/i.test(reviewers[0].label), `pr-reviewer の label が lite 経路でない: ${reviewers[0].label}`);
@@ -181,68 +182,48 @@ test('[implementer] micro（clean, docs-only）: LITE 経路 — pr-review-lite 
   assert.equal(result?.shape, 'micro', `clean micro の実効 shape が micro でない: ${result?.shape}`);
 });
 
-test('[implementer] AC 2 件 + realized 6 files（adoptReportedFiles 由来の宣言 6 件）: 実効 shape complex で evaluator が起動する（LITE を通らない）', async () => {
+test('[implementer] AC 2 件 + realized 6 files（adoptReportedFiles 由来の宣言 6 件）: 実効 shape complex でフル pr-iterate に進む（LITE を通らない）', async () => {
   const SIX = ['a', 'b', 'c', 'd', 'e', 'f'];
-  const { calls, result, error } = await runMicro({
+  const { calls, result, error, workflowCalls } = await runMicro({
     'impl:serial:issue-1': implementerStubWith(SIX),
     'danger-grep': { risk: { ok: true, hits: [] }, files: SIX, diffhash: { hash: 'AAA', empty: false } },
   });
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.equal(result?.shape, 'complex', `realized 6 files で complex になっていない: ${JSON.stringify({ shape: result?.shape, reason: result?.shape_reason })}`);
-  assert.ok(byType(calls, 'dev-flow:evaluator').length >= 1, 'complex は evaluator が起動するはず');
+  assert.equal(result?.route, 'full');
+  assert.equal(workflowCalls.length, 1, 'complex は nested pr-iterate（review の判定）が 1 回起動するはず');
+  assert.equal(byType(calls, 'dev-flow:evaluator').length, 0, 'review の判定がある run で evaluator が起動した');
   assert.equal(byType(calls, 'dev-flow:pr-reviewer').filter((c) => /lite/i.test(c.label)).length, 0, 'complex で lite review が走った');
   assert.equal(goneCalls(calls).length, 0, 'complex でも planner 系 agent は起動しないはず');
 });
 
 // ============================================================
-// AC-5: Evaluate 差し戻し（reimpl#i）— design / implementation どちらも dev-implementer へ
+// AC-5: 差し戻し（reimpl-*）は dev-implementer へ渡る。PR の前の判定からの差し戻しは無いので、local-verify の失敗で確かめる
 // ============================================================
-const CRITICAL = (dimension) => [{ topic: 'arch-split', severity: 'critical', dimension, description: 'split the module boundary', suggestion: 'move x to y' }];
-const EVAL_FAIL = (level) => ({ verdict: 'fail', total: 50, threshold: 80, feedback: CRITICAL(level), feedback_level: level, ac_results: [], security_clearance: [], concern_resolutions: [] });
-const EVAL_PASS = { verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: [], security_clearance: [], concern_resolutions: [], critical_resolutions: [{ id: 'EVAL-1-arch-split', resolved: true, evidence: 'boundary split and verified' }] };
+const LOCAL_VERIFY_REIMPL = DEV_FLOW_SCENARIOS['local-verify-reimpl'];
+const LOCAL_VERIFY_REIMPL_LABEL = 'reimpl-local-verify#1:serial:issue-1';
 
-for (const level of ['design', 'implementation']) {
-  test(`[implementer] AC-5 complex / feedback_level=${level}: reimpl#1 が fix_feedback 付きで dev-implementer に渡り、planner 系 agent は起動しない`, async () => {
-    const echoed = [];
-    const stub = ({ prompt }) => {
-      const m = prompt.match(/task_id: (\S+?)（/);
-      echoed.push(m ? m[1] : null);
-      return { status: 'DONE', task_id: m ? m[1] : 'unknown', files: ['src/x.ts'], summary: 's', concerns: [] };
-    };
-    const { calls, logs, error } = await runFlow('complex', {
-      'impl:serial:issue-1': stub,
-      'reimpl#1:serial:issue-1': stub,
-      'eval#1': EVAL_FAIL(level),
-      'eval#2': EVAL_PASS,
-    });
-    assert.equal(error, null, `run が throw した: ${error?.message}`);
-    const reimpl = calls.filter((c) => c.label === 'reimpl#1:serial:issue-1');
-    assert.equal(reimpl.length, 1, `reimpl#1:serial:issue-1 は 1 回のはず: ${calls.filter((c) => c.label.startsWith('reimpl')).map((c) => c.label).join(', ')}`);
-    assert.equal(reimpl[0].agentType, IMPLEMENTER, `reimpl#1 の agentType が ${reimpl[0].agentType}`);
-    assert.ok(reimpl[0].prompt.includes('fix_feedback'), 'reimpl#1 prompt に fix_feedback が無い');
-    assert.ok(reimpl[0].prompt.includes('split the module boundary'), 'reimpl#1 prompt に evaluator feedback の本文が無い');
-    assert.equal(calls.filter((c) => /^fix#\d+$/.test(c.label)).length, 0, 'implementer 向け fix#i が起動した');
-    assert.equal(calls.filter((c) => /^replan#\d+$/.test(c.label)).length, 0, 'dev-planner 向け replan#i が起動した');
-    assert.equal(goneCalls(calls).length, 0, `差し戻しで planner 系 agent が起動した: ${goneCalls(calls).map((c) => c.label).join(', ')}`);
-    assert.deepEqual(echoed, ['issue-1', 'issue-1'], `Implement / reimpl の両 prompt が合成 task id を渡すはず: ${JSON.stringify(echoed)}`);
-    assert.ok(logs.some((l) => l.includes('replan#1: 実装 agent 経路')), 'replan#1: 実装 agent 経路 の log が無い');
+test('[implementer] AC-5: local-verify の失敗 → reimpl-local-verify#1 が fix_feedback 付きで dev-implementer に渡り、planner 系 agent は起動しない', async () => {
+  const echoed = [];
+  const stub = ({ prompt }) => {
+    const m = prompt.match(/task_id: (\S+?)（/);
+    echoed.push(m ? m[1] : null);
+    return { status: 'DONE', task_id: m ? m[1] : 'unknown', files: ['src/x.ts'], summary: 's', concerns: [] };
+  };
+  const { ctx, calls } = makeDevFlowSandbox({
+    overrides: { ...LOCAL_VERIFY_REIMPL.overrides, 'impl:serial:issue-1': stub, [LOCAL_VERIFY_REIMPL_LABEL]: stub },
+    extra: LOCAL_VERIFY_REIMPL.extra,
   });
-}
-
-test('[implementer] AC-5 AC 4 件 + realized 6 files（complex）: reimpl#1 が dev-implementer に渡る', async () => {
-  const SIX = ['a', 'b', 'c', 'd', 'e', 'f'];
-  const { calls, error } = await runFlow('standard', {
-    'impl:serial:issue-1': implementerStubWith(SIX),
-    'reimpl#1:serial:issue-1': implementerStubWith(SIX),
-    'danger-grep': { risk: { ok: true, hits: [] }, files: SIX, diffhash: { hash: 'AAA', empty: false } },
-    'eval#1': EVAL_FAIL('design'),
-    'eval#2': EVAL_PASS,
-  });
+  const { error } = await runWorkflowCapture(src, ctx);
   assert.equal(error, null, `run が throw した: ${error?.message}`);
-  const reimpl = calls.filter((c) => c.label === 'reimpl#1:serial:issue-1');
-  assert.equal(reimpl.length, 1, `reimpl#1:serial:issue-1 は 1 回のはず: ${calls.filter((c) => c.label.startsWith('reimpl')).map((c) => c.label).join(', ')}`);
-  assert.equal(reimpl[0].agentType, IMPLEMENTER);
-  assert.equal(goneCalls(calls).length, 0, 'planner 系 agent が起動した');
+  const reimpl = calls.filter((c) => c.label.startsWith('reimpl'));
+  assert.deepEqual(reimpl.map((c) => c.label), [LOCAL_VERIFY_REIMPL_LABEL], `差し戻しは local-verify の 1 回だけのはず: ${reimpl.map((c) => c.label).join(', ')}`);
+  assert.equal(reimpl[0].agentType, IMPLEMENTER, `差し戻しの agentType が ${reimpl[0].agentType}`);
+  assert.ok(reimpl[0].prompt.includes('fix_feedback'), '差し戻しの prompt に fix_feedback が無い');
+  assert.equal(calls.filter((c) => /^fix#\d+$/.test(c.label)).length, 0, 'implementer 向け fix#i が起動した');
+  assert.equal(calls.filter((c) => /^replan#\d+$/.test(c.label)).length, 0, 'dev-planner 向け replan#i が起動した');
+  assert.equal(goneCalls(calls).length, 0, `差し戻しで planner 系 agent が起動した: ${goneCalls(calls).map((c) => c.label).join(', ')}`);
+  assert.deepEqual(echoed, ['issue-1', 'issue-1'], `Implement / 差し戻しの両 prompt が合成 task id を渡すはず: ${JSON.stringify(echoed)}`);
 });
 
 // ============================================================
@@ -258,15 +239,14 @@ function assertGreenFixPrompt(call, label) {
 }
 
 test('[implementer] AC-6: test#1 red → green-fix#1 が dev-implementer で spawn され、prompt 文言は現行のまま', async () => {
-  const { calls, error } = await runFlow('standard', {
+  const { calls, error, review } = await runFlow('standard', {
     'test#1': { tests: 'failed', green: false, summary: 'assert mismatch' },
     'green-fix#1': { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts'], summary: 'fixed', concerns: ['gf-concern'] },
   });
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assertGreenFixPrompt(calls.find((c) => c.label === 'green-fix#1'), 'green-fix#1');
   assert.equal(goneCalls(calls).length, 0, 'green-fix で planner 系 agent が起動した');
-  const ev = calls.find((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(ev && ev.prompt.includes('gf-concern'), 'green-fix の concerns が evaluator prompt に伝搬していない');
+  assert.ok(review.concernTexts().some((t) => t.includes('gf-concern')), `green-fix の concerns が review への判定の依頼に伝搬していない: ${review.concernTexts().join(' | ')}`);
 });
 
 test('[implementer] AC-6: empty-diff retry 後の test#retry-1 red → green-fix#retry-1 が dev-implementer で spawn される', async () => {
@@ -281,27 +261,23 @@ test('[implementer] AC-6: empty-diff retry 後の test#retry-1 red → green-fix
 });
 
 // ============================================================
-// visual_snapshots（issue #1413）: 宣言のある run だけ、dev-implementer の全 spawn（Implement・green-fix・Evaluate 差し戻し）の
+// visual_snapshots（issue #1413）: 宣言のある run だけ、dev-implementer の全 spawn（Implement・green-fix・差し戻し）の
 // prompt に撮影シナリオの指示（_lib/visual-snapshots.mjs の visualSnapshotsScenarioNote）が入る
 // ============================================================
 const VISUAL_DECL = { command: 'pnpm test:visual', db: { engine: 'postgres', version: '17' }, env: 'E2E_EXTERNAL_DATABASE_URL', timeout_seconds: 900, paths: ['apps/web/e2e/__screenshots__'] };
 const SCENARIO_RULE = '画面の表示を変えたら、その画面とその状態を写す撮影シナリオがあるかを確かめ、無ければ足すか直す';
-// [shape, 確かめる spawn の label, その spawn を起こす stub]（green-fix は Validate の red、reimpl は Evaluate の差し戻し）
+// [shape, 確かめる spawn の label, その spawn を起こす stub, setup に足す値]（green-fix は Validate の red、reimpl は local-verify の失敗）
 const IMPL_SPAWN_RUNS = [
   ['standard', ['impl:serial:issue-1', 'green-fix#1'], {
     'test#1': { tests: 'failed', green: false, summary: 'assert mismatch' },
     'green-fix#1': { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts'], summary: 'fixed', concerns: [] },
-  }],
-  ['complex', ['reimpl#1:serial:issue-1'], {
-    'reimpl#1:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts'], summary: 's', concerns: [] },
-    'eval#1': EVAL_FAIL('implementation'),
-    'eval#2': EVAL_PASS,
-  }],
+  }, { analyze: argsOf('standard').setup.analyze }],
+  ['standard', [LOCAL_VERIFY_REIMPL_LABEL], LOCAL_VERIFY_REIMPL.overrides, (({ analyze, ci_verify, local_verify }) => ({ analyze, ci_verify, local_verify }))(LOCAL_VERIFY_REIMPL.extra.args.setup)],
 ];
 async function implSpawnPrompts(setupOverrides) {
   const out = [];
-  for (const [shape, labels, overrides] of IMPL_SPAWN_RUNS) {
-    const { calls, error } = await runFlow(shape, overrides, { args: devFlowArgs(1, { analyze: argsOf(shape).setup.analyze, ...setupOverrides }) });
+  for (const [shape, labels, overrides, setup] of IMPL_SPAWN_RUNS) {
+    const { calls, error } = await runFlow(shape, overrides, { args: devFlowArgs(1, { ...setup, ...setupOverrides }) });
     assert.equal(error, null, `run が throw した: ${error?.message}`);
     for (const label of labels) {
       const call = calls.find((c) => c.label === label);
@@ -313,7 +289,7 @@ async function implSpawnPrompts(setupOverrides) {
   return out;
 }
 
-test('[implementer] visual_snapshots の宣言がある run は Implement・green-fix・Evaluate 差し戻しの全 prompt に撮影シナリオの指示と宣言の paths が入る', async () => {
+test('[implementer] visual_snapshots の宣言がある run は Implement・green-fix・差し戻しの全 prompt に撮影シナリオの指示と宣言の paths が入る', async () => {
   for (const c of await implSpawnPrompts({ visual_snapshots: VISUAL_DECL })) {
     assert.ok(c.prompt.includes(SCENARIO_RULE), `${c.label} prompt に撮影シナリオの指示が無い: ${c.prompt}`);
     assert.ok(c.prompt.includes('["apps/web/e2e/__screenshots__"] の下の PNG'), `${c.label} prompt に宣言の paths が無い: ${c.prompt}`);

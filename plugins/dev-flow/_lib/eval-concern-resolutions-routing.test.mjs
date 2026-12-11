@@ -2,10 +2,10 @@
 //
 // AC-1/2/3/4 を VM sandbox 実行で固定する:
 //   - implementer が返す concerns のうち既知 4 パターンにマッチする文字列は ENV-* item に
-//     分類され、eval#1 prompt の「未解消 concern 一覧」（CONCERN-* のみ対象）に現れない。
+//     分類され、review に渡る未解消 concern（pr-iterate の引数 judgement.concerns。CONCERN-* のみ対象）に現れない。
 //   - 同一パターン key の concern は 1 件の ENV item に dedup され、発生件数が注記される。
 //   - 非該当の concern は従来どおり CONCERN-* として要対応に残る。
-//   - evaluator の concern_resolutions で resolution:'resolved' かつ evidence 付きの CONCERN-* は
+//   - review の判定の concern_resolutions で resolution:'resolved' かつ evidence 付きの CONCERN-* は
 //     checked になり要対応から消える。ENV-*/不明 id への指定は無視される。
 //
 // AC-5 は gate-policy.mjs の gateLane を直接呼び出す純関数ユニットとして固定する
@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeRecordingSandbox, runWorkflowCapture, mergeTierFacts, acObservationalNone } from './test-helpers/vm-sandbox.mjs';
+import { makeRecordingSandbox, runWorkflowCapture, mergeTierFacts, acObservationalNone, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { gateLane, isConvergedUnderPolicy, DEFAULT_GATE_POLICY } from './gate-policy.mjs';
 import { makeLedger, appendItem } from './goal-ledger.mjs';
 
@@ -28,9 +28,27 @@ const devFlowPath = join(repoRoot, '.claude/workflows/dev-flow.js');
 // ============================================================
 // responder: concern classify routing 専用の agent 応答
 // implementer が Turbopack 系 concern ×3（同一パターン key） + 非該当 concern ×1 を返す。
-// evaluator は concern_resolutions で CONCERN-1 / CONCERN-99（不明 id）/ ENV-TURBOPACK-SANDBOX
-// （dimension 相違で無視される）を resolved:true として返す。
+// review の判定（nested pr-iterate の stub）は concern_resolutions で CONCERN-1 / CONCERN-99（不明 id）/
+// ENV-TURBOPACK-SANDBOX（dimension 相違で無視される）を resolved として返す。
 // ============================================================
+
+// review の判定の concern_resolutions（CONCERN-1 を解消。CONCERN-99 / ENV-* は無視される想定）
+const CONCERN_RESOLUTIONS = [
+  { id: 'CONCERN-1', resolution: 'resolved', evidence: 'src/x.ts:10 で検証追加' },
+  { id: 'CONCERN-2', resolution: 'triaged', evidence: 'lib/y.ts:20 の shorthand 判定は未変更。advisory で実害なし、修正不要と判断' },
+  { id: 'CONCERN-99', resolution: 'resolved', evidence: 'x' },
+  { id: 'ENV-TURBOPACK-SANDBOX', resolution: 'resolved', evidence: 'x' },
+];
+
+/** responder と review の concern_resolutions で dev-flow.js を走らせ、nested pr-iterate に渡った引数も返す。 */
+async function runWithReview(responder, concernResolutions) {
+  const src = readFileSync(devFlowPath, 'utf8');
+  let prArgs = null;
+  const stub = prIterateStub({ judgement: { concern_resolutions: concernResolutions } });
+  const { ctx, calls } = makeRecordingSandbox(responder, { workflow: async (name, wargs) => { prArgs = wargs; return stub(name, wargs); } });
+  const { result, error } = await runWorkflowCapture(src, ctx);
+  return { result, error, calls, prArgs };
+}
 
 function createResponder() {
   return function({ label, agentType, prompt }) {
@@ -44,29 +62,6 @@ function createResponder() {
     // Validate: test runner
     if (label.startsWith('test')) {
       return { tests: 'passed', green: true, summary: '' };
-    }
-    // Evaluate: evaluator（concern_resolutions で CONCERN-1 を解消。CONCERN-99/ENV-* は無視される想定）
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass',
-        total: 100,
-        threshold: 80,
-        feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [
-          { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 2, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 3, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-        ],
-        security_clearance: [],
-        concern_resolutions: [
-          { id: 'CONCERN-1', resolution: 'resolved', evidence: 'src/x.ts:10 で検証追加' },
-          { id: 'CONCERN-2', resolution: 'triaged', evidence: 'lib/y.ts:20 の shorthand 判定は未変更。advisory で実害なし、修正不要と判断' },
-          { id: 'CONCERN-99', resolution: 'resolved', evidence: 'x' },
-          { id: 'ENV-TURBOPACK-SANDBOX', resolution: 'resolved', evidence: 'x' },
-        ],
-      };
     }
     if (label === 'merge-tier-facts') return mergeTierFacts({ files: [] });
     // PR 系
@@ -109,15 +104,15 @@ function createResponder() {
 let sharedCalls = null;
 let sharedErr = null;
 let sharedResult = null;
+let sharedPrArgs = null;
 
 async function ensureSharedRun() {
   if (sharedCalls !== null) return;
-  const src = readFileSync(devFlowPath, 'utf8');
-  const { ctx, calls } = makeRecordingSandbox(createResponder());
-  const { result, error } = await runWorkflowCapture(src, ctx);
+  const { result, error, calls, prArgs } = await runWithReview(createResponder(), CONCERN_RESOLUTIONS);
   sharedCalls = calls;
   sharedErr = error;
   sharedResult = result;
+  sharedPrArgs = prArgs;
 }
 
 test('[eval-concern-resolutions] crash guard: dev-flow.js が sandbox で ReferenceError / SyntaxError を throw しない', async () => {
@@ -127,20 +122,21 @@ test('[eval-concern-resolutions] crash guard: dev-flow.js が sandbox で Refere
   }
 });
 
-test('[eval-concern-resolutions] AC-1/3: eval#1 prompt の未解消 concern 一覧に CONCERN-1 は含まれ ENV-TURBOPACK-SANDBOX は含まれない', async () => {
+test('[eval-concern-resolutions] AC-1/3: review に渡る未解消 concern に CONCERN-1 は含まれ ENV-TURBOPACK-SANDBOX は含まれない', async () => {
   await ensureSharedRun();
-  const eval1 = sharedCalls.find((c) => c.label === 'eval#1');
   assert.ok(
-    eval1 != null,
-    `label === 'eval#1' の call が見つからない (全 labels: ${sharedCalls.map((c) => c.label).join(', ')})`,
+    sharedPrArgs != null,
+    `nested pr-iterate が起動していない (全 labels: ${sharedCalls.map((c) => c.label).join(', ')})`,
+  );
+  const ids = (sharedPrArgs.judgement?.concerns ?? []).map((c) => c.id);
+  assert.ok(ids.includes('CONCERN-1'), `review に渡る concerns に CONCERN-1 が含まれていない: ${JSON.stringify(ids)}`);
+  assert.ok(
+    ids.every((id) => /^CONCERN-\d+$/.test(id)),
+    `review に渡る未解消 concern は CONCERN-* のみが対象のはずが、他の id を含んでいる: ${JSON.stringify(ids)}`,
   );
   assert.ok(
-    eval1.prompt.includes('CONCERN-1'),
-    `eval#1 の prompt に CONCERN-1 が含まれていない`,
-  );
-  assert.ok(
-    !eval1.prompt.includes('ENV-TURBOPACK-SANDBOX'),
-    `eval#1 の未解消 concern 一覧は CONCERN-* のみが対象のはずが ENV-TURBOPACK-SANDBOX を含んでいる`,
+    !JSON.stringify(sharedPrArgs.judgement?.concerns ?? []).includes('TurbopackInternalError'),
+    'review に渡る未解消 concern に ENV-TURBOPACK-SANDBOX に分類された concern の本文が含まれている',
   );
 });
 
@@ -178,7 +174,7 @@ test('[eval-concern-resolutions] AC-2: turbopack-sandbox の concern 3 件は環
   );
 });
 
-test('[eval-concern-resolutions] AC-4: CONCERN-1 は evaluator の concern_resolutions で resolve され、post-summary の解消済み表に evidence 付きで載る', async () => {
+test('[eval-concern-resolutions] AC-4: CONCERN-1 は review の判定の concern_resolutions で resolve され、post-summary の解消済み表に evidence 付きで載る', async () => {
   await ensureSharedRun();
   const rows = resolvedRows(postSummaryPrompt(sharedCalls));
   const row = rows.find((l) => l.includes('ORDER BY 検証が未実装'));
@@ -186,7 +182,7 @@ test('[eval-concern-resolutions] AC-4: CONCERN-1 は evaluator の concern_resol
   assert.ok(row.startsWith('| advisory |'), `CONCERN-1 は advisory lane の行のはず: ${row}`);
   assert.ok(
     row.includes('src/x.ts:10 で検証追加'),
-    `CONCERN-1 の解消根拠が evaluator の concern_resolutions で返した文字列を含まない: ${row}`,
+    `CONCERN-1 の解消根拠が review の concern_resolutions で返した文字列を含まない: ${row}`,
   );
 });
 
@@ -225,7 +221,7 @@ test('[eval-concern-resolutions][AC-5] 両 item が unchecked のまま isConver
 // issue #614: triaged resolution の routing 回帰
 // ============================================================
 
-test('[eval-concern-resolutions][#626] CONCERN-2 は triaged として解消済み表に含まれず、post-summary prompt に merge_tier marker + triaged evidence（evaluator データの echo）が現れる', async () => {
+test('[eval-concern-resolutions][#626] CONCERN-2 は triaged として解消済み表に含まれず、post-summary prompt に merge_tier marker + triaged evidence（review の判定のデータの echo）が現れる', async () => {
   await ensureSharedRun();
   const post = sharedCalls.find((c) => c.label === 'post-summary');
   assert.ok(post != null, `label === 'post-summary' の call が見つからない`);
@@ -239,7 +235,7 @@ test('[eval-concern-resolutions][#626] CONCERN-2 は triaged として解消済�
   );
   assert.ok(
     post.prompt.includes('lib/y.ts:20 の shorthand 判定は未変更。advisory で実害なし、修正不要と判断'),
-    `post-summary の prompt に CONCERN-2 の triaged evidence（evaluator が concern_resolutions で返したデータの echo）が無い:\nprompt(先頭2000):\n${post.prompt.slice(0, 2000)}`,
+    `post-summary の prompt に CONCERN-2 の triaged evidence（review が concern_resolutions で返したデータの echo）が無い:\nprompt(先頭2000):\n${post.prompt.slice(0, 2000)}`,
   );
   const rows = resolvedRows(post.prompt);
   assert.ok(
@@ -264,7 +260,7 @@ test('[eval-concern-resolutions][#614] triaged は ledger 収束を変えない�
 // (Q) CONCERN routing: resolution 値による merge_tier 差異が無いこと（reviewer 指摘の代替ケース）
 // ============================================================
 
-function createSingleConcernResponder(concernResolutions) {
+function createSingleConcernResponder() {
   return function ({ label, agentType, prompt }) {
     if (label === 'worktree') return { worktree: '/tmp/wt', branch: 'feature/issue-296-q' };
     if (label.startsWith('ac-observational#')) return acObservationalNone(prompt);
@@ -278,14 +274,6 @@ function createSingleConcernResponder(concernResolutions) {
     if (label === 'security-scope') return { ok: true, target: false, reasons: [] };
     if (label.startsWith('danger-grep')) return { ok: true, hits: [] };
     if (label.startsWith('test')) return { tests: 'passed', green: true, summary: '' };
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation',
-        ac_results: [{ ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' }],
-        security_clearance: [],
-        concern_resolutions: concernResolutions,
-      };
-    }
     if (label === 'realized-diff' || label === 'declared-path-check') return { files: [] };
     if (label === 'merge-tier-facts') return mergeTierFacts({ files: [] });
     if (label.startsWith('pr')) return { pr_url: 'http://x', pr_number: 1, committed: true };
@@ -302,9 +290,7 @@ function createSingleConcernResponder(concernResolutions) {
 }
 
 async function runSingleConcernScenario(concernResolutions) {
-  const src = readFileSync(devFlowPath, 'utf8');
-  const { ctx } = makeRecordingSandbox(createSingleConcernResponder(concernResolutions));
-  return runWorkflowCapture(src, ctx);
+  return runWithReview(createSingleConcernResponder(), concernResolutions);
 }
 
 test('[eval-concern-resolutions][Q] concern が unresolved のままでも merge_tier は HOLD にならない（advisory lane、既定 gate_policy）', async () => {

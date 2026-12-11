@@ -6,7 +6,7 @@ export const meta = {
     { title: 'Implement' },
     { title: 'Validate' },
     { title: 'PR' },
-    // Validate と PR の間の 'Diff triage' / 'Evaluate' は workflow('dev-flow-evaluate-run')、PR レビュー&fix ループの 'Iterate' phase は
+    // Validate と PR の間の 'Diff triage' は workflow('dev-flow-evaluate-run')、PR レビュー&fix ループの 'Iterate' phase は
     // workflow('pr-iterate-run')、pr-iterate 後の 'Final reconcile' / 'Merge tier' は workflow('dev-flow-finalize-run') 側が持ち、
     // 親 meta には現れない。
   ],
@@ -54,11 +54,9 @@ const EVALUATE_RESULT_SPEC = {
     plan: 'object', ledger: 'object', risk: 'object', dangerHits: 'array', testsurfHits: 'array', testsurfPatterns: 'array',
     securityReview: { target: 'boolean', reasons: 'array', reviewer_context_changed: 'boolean' },
     triage: 'object', EFFECTIVE_SHAPE: 'string', evalForced: 'boolean',
-    evalResult: 'object|null', evalDiffHash: 'string|null', secDiffHash: 'string|null',
-    unsatisfiedAcByActor: 'object', val: 'object|null', greenFixCount: 'number', concerns: 'array',
+    secDiffHash: 'string|null', val: 'object|null', greenFixCount: 'number', concerns: 'array',
     visualSnapshots: 'object|null',
   },
-  redgreen_state_dir: 'string|null',
   visual_snapshots_tree: 'string|null',
 }
 
@@ -482,7 +480,6 @@ const CLOCK_MARK_ORDER = [
   'setup_end',
   'implement_end',
   'validate_end',
-  'evaluate_end',
   'pr_end',
   'iterate_end',
   'final_end',
@@ -492,7 +489,6 @@ const CLOCK_MARK_ORDER = [
 const CLOCK_PHASE_ENDS = [
   ['implement', 'implement_end'],
   ['validate', 'validate_end'],
-  ['evaluate', 'evaluate_end'],
   ['pr', 'pr_end'],
   ['iterate', 'iterate_end'],
   ['final', 'final_end'],
@@ -580,8 +576,6 @@ function computeDurations(marks) {
 
 
 // ==== BEGIN inline: _lib/ac-actor.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
-const AC_ACTORS = ['agent', 'human', 'ci']
-
 const AGENT_AC_REIMPL_MAX = 2
 
 const EXPLICIT_HUMAN_RE = /[（(]\s*人手\s*[)）]/
@@ -793,10 +787,6 @@ function ciAcIndexes(actors) {
   return out
 }
 
-function isReimplUnfixableGap(r) {
-  return r != null && (r.unreachable_env === true || r.proof_missing === true)
-}
-
 function mixedScopeAcReasons(acceptanceCriteria, opts = {}) {
   const acs = Array.isArray(acceptanceCriteria) ? acceptanceCriteria : []
   const reasons = []
@@ -806,19 +796,6 @@ function mixedScopeAcReasons(acceptanceCriteria, opts = {}) {
     reasons.push(`AC-${i + 1}「${String(ac)}」は repo 内の作業と repo 外の作業（${[...new Set(markers)].join(' / ')}）が混ざっている — dev-flow は 1 issue = 1 PR・単一 worktree で repo 外の作業を満たせない。repo 外の作業は \`human-task\` ラベルの別 issue に切り出し、この issue の AC は repo 内で検証できるものだけにしてから再起動せよ。依存の向き: merge 前に人がやる作業ならこの issue に \`Blocked by #<human issue>\`、merge 後に確認する作業なら human issue に \`Blocked by #<実装 issue>\` を書く`)
   })
   return reasons
-}
-
-function unsatisfiedAcByActor(acResults, actors) {
-  const out = { agent: [], human: [], ci: [] }
-  const list = Array.isArray(actors) ? actors : []
-  for (const r of (Array.isArray(acResults) ? acResults : [])) {
-    if (!r || r.satisfied !== false || !Number.isInteger(r.ac_index)) continue
-    let actor = list[r.ac_index]
-    if (!AC_ACTORS.includes(actor)) continue
-    if (actor === 'agent' && isReimplUnfixableGap(r)) actor = 'human'
-    if (!out[actor].includes(r.ac_index)) out[actor].push(r.ac_index)
-  }
-  return out
 }
 // ==== END inline: _lib/ac-actor.mjs ====
 // ==== BEGIN inline: _lib/local-verify.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
@@ -1119,41 +1096,6 @@ function blockedByReasons(req) {
 }
 // ==== END inline: _lib/analyze-contract.mjs ====
 
-// ==== BEGIN inline: _lib/tree-diff-stat.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
-const TREE_DIFF_STAT_MAX_FILES = 50;
-
-function parseTreeDiffStat(lines) {
-  if (!Array.isArray(lines)) return { files: [], truncated: false };
-
-  const files = [];
-  let truncated = false;
-
-  for (const line of lines) {
-    if (typeof line !== 'string') continue;
-    if (line.trim() === '') continue;
-
-    const parts = line.split('\t');
-    if (parts.length < 3) continue;
-
-    const [rawInsertions, rawDeletions, ...rest] = parts;
-    let path = rest.join('\t');
-    path = path.replace(/\r$/, '');
-    if (path === '') continue;
-
-    if (files.length >= TREE_DIFF_STAT_MAX_FILES) {
-      truncated = true;
-      continue;
-    }
-
-    const insertions = rawInsertions === '-' ? 0 : (Number.parseInt(rawInsertions, 10) || 0);
-    const deletions = rawDeletions === '-' ? 0 : (Number.parseInt(rawDeletions, 10) || 0);
-
-    files.push({ path, insertions, deletions });
-  }
-
-  return { files, truncated };
-}
-// ==== END inline: _lib/tree-diff-stat.mjs ====
 // ==== BEGIN inline: _lib/base-failure-triage.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 const BASE_FAILING_LABEL = 'base でも失敗する既存の失敗';
 function normalizeTestPaths(list) {
@@ -1967,10 +1909,6 @@ function visualSnapshotsSection(visualSnapshots) {
   return lines.join('\n');
 }
 
-function diagramCheckAfterFixes(diagramCheck) {
-  return diagramCheck?.consistent === false ? diagramCheck : null;
-}
-
 function noteLines(plan) {
   const all = arr(plan?.pr_notes)
     .filter((n) => PR_NOTE_SECTIONS.includes(n?.section) && collapseWhitespace(n?.text))
@@ -2309,8 +2247,8 @@ function prPhaseFailureComment({ worktree, branch, facts, commands }) {
   return `## dev-flow: PR phase で停止（step: ${facts.failed_step}）\n\n`
     + `${prPhaseProgressLine(facts)}\n\n`
     + (facts.push_hook?.reimpl
-      ? `Implement〜Evaluate は完了済み。run は pre-push hook の失敗を dev-implementer に 1 回差し戻したが、PR を作れずに終了した（これ以上の再試行はしていない）。\n\n`
-      : `Implement〜Evaluate は完了済み。run は push / PR 作成を再試行せずに終了した。\n\n`)
+      ? `Implement〜Diff triage は完了済み。run は pre-push hook の失敗を dev-implementer に 1 回差し戻したが、PR を作れずに終了した（これ以上の再試行はしていない）。\n\n`
+      : `Implement〜Diff triage は完了済み。run は push / PR 作成を再試行せずに終了した。\n\n`)
     + `- 失敗段: \`${facts.failed_step}\`\n`
     + `- commit: ${commit}\n`
     + `- branch: \`${branch}\`\n`
@@ -2848,8 +2786,8 @@ function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFa
       + `task_id: ${t.id}（返却 JSON の task_id にそのまま echo せよ）\n`
       + `repo: ${repo ?? '(unknown)'} / issue: #${issue} ${String(req?.issue_title ?? '')} / worktree: ${wt} / base: ${base}\n`
       + `最初に ${wt}/${ISSUE_BODY_FILE} を Read せよ。issue 本文の全文で、この prompt には載せていない（大きければ offset / limit で分けて末尾まで読め）。\n`
-      + `acceptance_criteria（evaluator はこの AC を採点軸にする。全 AC を満たし、各 AC を守るテストを残せ）:\n${JSON.stringify(req?.acceptance_criteria ?? [])}\n`
-      + (fixFeedback ? `fix_feedback（Evaluate 差し戻し。各項目を解消）:\n${JSON.stringify(fixFeedback)}\n` : '')
+      + `acceptance_criteria（PR の後の判定役はこの AC を採点軸にする。全 AC を満たし、各 AC を守るテストを残せ）:\n${JSON.stringify(req?.acceptance_criteria ?? [])}\n`
+      + (fixFeedback ? `fix_feedback（差し戻し。各項目を解消）:\n${JSON.stringify(fixFeedback)}\n` : '')
       + (blocked
           ? `前回実装が BLOCKED になった。別アプローチで計画を立て直して実装せよ。\n`
             + (blocked.done.length
@@ -2964,8 +2902,6 @@ function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFa
       v = raw
       if (kind === 'retry') {
         log(`validate(after empty-diff retry) iteration ${i}: tests=${v.tests} green=${v.green}`)
-      } else if (kind === 'post-eval') {
-        log(`validate(after Evaluate reimpl) iteration ${i}: tests=${v.tests} green=${v.green}`)
       } else {
         log(`validate iteration ${i}: tests=${v.tests} green=${v.green}`)
       }
@@ -2999,11 +2935,9 @@ function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFa
       if (hookFail) v = { ...v, green: false }
       if (i === GREEN_MAX) {
         if (kind === 'retry') {
-          log(`⚠️ empty-diff gate 後の再 validate: ${GREEN_MAX} 回試行しても test green にならず — Evaluate へ（human review 想定）`)
-        } else if (kind === 'post-eval') {
-          log(`⚠️ Evaluate 差し戻し後の再 validate: ${GREEN_MAX} 回試行しても test green にならず — PR へ（human review 想定）`)
+          log(`⚠️ empty-diff gate 後の再 validate: ${GREEN_MAX} 回試行しても test green にならず — red のまま PR へ進む（human review 想定）`)
         } else {
-          log(`⚠️ ${GREEN_MAX} 回試行しても test green にならず — Evaluate へ（human review 想定）`)
+          log(`⚠️ ${GREEN_MAX} 回試行しても test green にならず — red のまま PR へ進む（human review 想定）`)
         }
         break
       }
@@ -3079,7 +3013,7 @@ async function failOpenAgent(prompt, opts) {
 let WT // Setup で確定
 let DEPS_NOTE = '' // Setup(deps) で確定。install 失敗/未確認時のみ非空（fail-open）
 let TURBOPACK_NOTE = '' // Setup(stack) で確定。対象 repo が Next.js のときのみ Turbopack fallback 規約の本文、それ以外は空文字
-let TEST_DISCOVERY_NOTE = '' // Setup（テストコマンドの解決後）で確定。evaluator の test_files 受理条件（解決したテストコマンドと解決元）
+let TEST_DISCOVERY_NOTE = '' // Setup（テストコマンドの解決後）で確定。判定役の test_files 受理条件（解決したテストコマンドと解決元）
 let DELETION_HINT_NOTE = '' // Implement で確定。ファイル削除を理由に guard_blocked で止まった run のみ GIT_RM_DELETION_HINT、それ以外は空文字
 
 // sandbox 内の `next build`（Turbopack）は TurbopackInternalError (os error 1) で決定的に落ちるので、`next build --webpack`
@@ -3090,7 +3024,7 @@ const TURBOPACK_FALLBACK_CONVENTION = `Next.js/Turbopack 固有の build 検証�
   + `sandbox 環境依存の既知事象の可能性が高い。git stash 等の対照実験を再発明せず、`
   + `\`next build --webpack\` 等の非 Turbopack fallback で build 検証してよい。`
   + `fallback で build が成功した場合は「sandbox 環境依存の Turbopack 失敗の可能性（環境要因と断定しない）。実 CI での Turbopack build 確認を推奨」`
-  + `の旨を自分の出力（実装 agent は summary/concerns、evaluator は feedback、dev-runner は summary）に必ず記録せよ。`
+  + `の旨を自分の出力（実装 agent は summary/concerns、dev-runner は summary）に必ず記録せよ。`
   + `fallback でも build が失敗する場合は通常どおりコード欠陥として扱え。\n`
 
 // agents/dev-implementer.md と同じ内容。削除を理由に guard_blocked で止まった run の以降の実装 spawn に渡す
@@ -3126,7 +3060,7 @@ DEPS_NOTE = deps.implNote ?? ''
 log(deps.logLine)
 TURBOPACK_NOTE = hasNextJs(PRERUN.frameworks) ? TURBOPACK_FALLBACK_CONVENTION : ''
 log(hasNextJs(PRERUN.frameworks)
-  ? 'Setup(stack): Next.js 検出 — Turbopack fallback 規約を implementer / evaluator prompt へ注入'
+  ? 'Setup(stack): Next.js 検出 — Turbopack fallback 規約を implementer prompt へ注入'
   : `Setup(stack): Next.js 非検出（frameworks=${JSON.stringify(PRERUN.frameworks)}）— Turbopack fallback 規約は注入しない`)
 const branch = PRERUN.branch
 const setup = PRERUN
@@ -3196,7 +3130,7 @@ if (blockedReasons.length) {
 }
 
 // 5 条件ゲート（AC 空 / AC が上限超え / comment_conflicts / uncertain / repo 内外が混ざった AC）。引いたら clarify を 1 spawn して終端する。
-// 混ざった AC は単一 worktree では満たせず、Evaluate 後に agent AC の取りこぼしと誤分類されるので実装前に分割を求める。
+// 混ざった AC は単一 worktree では満たせず、判定の後に agent AC の取りこぼしと誤分類されるので実装前に分割を求める。
 const gateReasons = analyzeGateReasons(req)
 const mixedAcReasons = mixedScopeAcReasons(req.acceptance_criteria, { repo: REPO })
 gateReasons.push(...mixedAcReasons)
@@ -3233,9 +3167,9 @@ if (!acObsAgent) log('⚠️ analyze: 観測型の分類 agent が null — 全 
 req.ac_observational = resolveAcObservational(req.acceptance_criteria, acObsAgent)
 const AC_VERIFY = freezeAcVerify(req.acceptance_criteria, acObsAgent)
 if (req.ac_observational.includes(true)) log(`analyze: 観測型 AC ${req.ac_observational.filter(Boolean).length} 件（AC-${req.ac_observational.map((o, i) => o ? i + 1 : null).filter((n) => n != null).join(', AC-')}）— red→green 実証が無ければ inspection で達成扱いにせず人手 AC 待ちへ回す`)
-// AC ごとの actor（_lib/ac-actor.mjs）。Evaluate の差し戻し（agent AC だけ）と Merge tier の HOLD 理由を分ける。
+// AC ごとの actor（_lib/ac-actor.mjs）。local-verify・AC コマンドの差し戻し（agent AC だけ）と Merge tier の HOLD 理由を分ける。
 // ci の AC（ci_verify の commands / label に当たる AC）は sandbox で実行できない検証を CI の check で判定する —
-// evaluator に判定させず差し戻さない。pr-iterate が LGTM 後に checks を待った結果で決める（未完了は ac_ci_pending）。
+// 判定役に判定させず差し戻さない。pr-iterate が LGTM 後に checks を待った結果で決める（未完了は ac_ci_pending）。
 const CI_VERIFY = PRERUN.ci_verify
 req.ac_actors = acActorsOf(req.acceptance_criteria, { repo: REPO, observational: req.ac_observational, ciVerify: CI_VERIFY })
 const CI_AC_INDEXES = ciAcIndexes(req.ac_actors)
@@ -3244,16 +3178,16 @@ const CI_AC_INDEXES = ciAcIndexes(req.ac_actors)
 const AC_VERIFY_INDEXES = acVerifyCandidateIndexes(req.acceptance_criteria, req.ac_observational, { repo: REPO, ciVerify: CI_VERIFY })
   .filter((i) => req.ac_actors[i] === 'human' && AC_VERIFY[i]?.verify_command)
 if (AC_VERIFY_INDEXES.length) log(`analyze: AC コマンド ${AC_VERIFY_INDEXES.length} 件（${AC_VERIFY_INDEXES.map((i) => `AC-${i + 1}: ${AC_VERIFY[i].verify_command}${AC_VERIFY[i].expect_paths.length ? ` → ${AC_VERIFY[i].expect_paths.join(', ')}` : ''}`).join(' / ')}）— Validate green 後に sandbox 内で実行し、失敗は差し戻す（exit 0 は人手 AC の確認材料として開示するだけ）`)
-if (CI_VERIFY) log(`analyze: ci_verify（label=${CI_VERIFY.label} / checks=${CI_VERIFY.checks.join(', ')} / 上限 ${CI_VERIFY.wait_ceiling_seconds}s）— ci の AC ${CI_AC_INDEXES.length} 件${CI_AC_INDEXES.length ? `（AC-${CI_AC_INDEXES.map((n) => n + 1).join(', AC-')}）— evaluator に判定させず、PR に label を付けて CI の check で判定する` : ''}`)
+if (CI_VERIFY) log(`analyze: ci_verify（label=${CI_VERIFY.label} / checks=${CI_VERIFY.checks.join(', ')} / 上限 ${CI_VERIFY.wait_ceiling_seconds}s）— ci の AC ${CI_AC_INDEXES.length} 件${CI_AC_INDEXES.length ? `（AC-${CI_AC_INDEXES.map((n) => n + 1).join(', AC-')}）— 判定役に判定させず、PR に label を付けて CI の check で判定する` : ''}`)
 // local_verify: 宣言した repo は ci の AC を PR 前に pg-broker の DB でローカル実行する（届かなければ CI の check 待ち）。
 const LOCAL_VERIFY = PRERUN.local_verify
 if (LOCAL_VERIFY && CI_AC_INDEXES.length) log(`analyze: local_verify（${LOCAL_VERIFY.command} / postgres ${LOCAL_VERIFY.db.version} / 上限 ${LOCAL_VERIFY.timeout_seconds}s）— ci の AC を PR の前にローカル実行で判定する（pg-broker に届かなければ CI の check で判定）`)
 if (req.ac_actors.includes('human')) log(`analyze: 人手 AC ${req.ac_actors.filter((a) => a === 'human').length} 件（AC-${req.ac_actors.map((a, i) => a === 'human' ? i + 1 : null).filter((n) => n != null).join(', AC-')}）— 未達でも差し戻さず Merge tier の人手 AC 待ちへ回す`)
 
 // isolation probe: implementer と同じ Write tool 経路で書けるかを subagent で確かめる（wrapper の Bash では代替できない）。
-// visual_snapshots: 宣言した repo は Evaluate の各評価の前に基準画像を撮り直し、変わった PNG を PR に入れる（dev-flow-evaluate.js）。
+// visual_snapshots: 宣言した repo は PR を作る前に基準画像を撮り、変わった PNG を PR に入れる（dev-flow-evaluate.js）。
 const VISUAL_SNAPSHOTS = PRERUN.visual_snapshots
-if (VISUAL_SNAPSHOTS) log(`analyze: visual_snapshots（${VISUAL_SNAPSHOTS.command} / paths ${VISUAL_SNAPSHOTS.paths.join(', ')} / 上限 ${VISUAL_SNAPSHOTS.timeout_seconds}s）— Evaluate の各評価の前に基準画像を撮り直す`)
+if (VISUAL_SNAPSHOTS) log(`analyze: visual_snapshots（${VISUAL_SNAPSHOTS.command} / paths ${VISUAL_SNAPSHOTS.paths.join(', ')} / 上限 ${VISUAL_SNAPSHOTS.timeout_seconds}s）— PR を作る前に基準画像を撮る`)
 const isoToken = String(PRERUN.epoch)
 const isoProbe = await trackedAgent(isolationProbePrompt(WT, isoToken), { agentType: 'dev-runner-haiku-wo', schema: ISOLATION_PROBE, label: 'isolation-probe', phase: 'Setup' })
 if (isoProbe && isoProbe.written === false) {
@@ -3263,7 +3197,7 @@ if (!isoProbe) log('⚠️ isolation probe 自体が失敗 — 書き込み可�
 
 // テストコマンドの解決: 工程の workflow（dev-flow-test-commands.js）が origin/<base> の tree から解決元（user 設定 /
 // tests/run-*.sh / resolver agent）を決め、run ごとの場所のコマンドファイルに置く。実装より前に 1 回だけ起動し、結果は Validate・
-// Evaluate・pr-iterate・Final reconcile と終端サマリーに引数で渡す（解決し直さない）。子の throw・形の不正な返り値は解決できな
+// pr-iterate・Final reconcile と終端サマリーに引数で渡す（解決し直さない）。子の throw・形の不正な返り値は解決できな
 // かったものとして扱う（commands_file null — run-tests は base の tree の tests/run-*.sh だけを見る）。
 ABORT_CTX.label = 'dev-flow-test-commands'
 let TEST_COMMANDS
@@ -3275,12 +3209,11 @@ try {
   TEST_COMMANDS = unresolvedTestCommands(null, null, `dev-flow-test-commands が throw（${e && e.message ? e.message : e}）`)
 }
 if (TEST_COMMANDS.source == null) log(`⚠️ テストコマンドを解決できなかった（${TEST_COMMANDS.error}）— run-tests は base の tests/run-*.sh だけを見る`)
-// redgreen-verify は解決したテストコマンドの形でだけ test_files を実行するので、evaluator にも同じ解決結果を渡す
+// redgreen-verify は解決したテストコマンドの形でだけ test_files を実行するので、判定役（full review・final-ac-reconcile）にも同じ解決結果を渡す
 TEST_DISCOVERY_NOTE = testDiscoveryNote(TEST_COMMANDS)
 
 // 実装 spawn と test ⇄ green-fix ループ（Implement・Validate・empty-diff retry・local-verify / AC コマンドの差し戻し）は
-// Evaluate と共有する（_lib/implement-loop.mjs。dev-flow-evaluate.js も同じ canonical を inline する）。注記は spawn ごとに
-// 読む — 削除手段の注記は Implement の途中で決まる。
+// _lib/implement-loop.mjs が持つ。注記は spawn ごとに読む — 削除手段の注記は Implement の途中で決まる。
 const { runImplement, trimPrSectionsIfOver, rewriteNonJapanesePrBodyItems, runValidateLoop } = makeImplementLoop({
   wt: WT, issue: ISSUE, repo: REPO, base: BASE, commandsFile: TEST_COMMANDS.commands_file, spawn: trackedAgent, spawnFailOpen: failOpenAgent, log,
   notes: () => ({ deletion: DELETION_HINT_NOTE, deps: DEPS_NOTE, turbopack: TURBOPACK_NOTE, visual: visualSnapshotsScenarioNote(VISUAL_SNAPSHOTS) }),
@@ -3299,20 +3232,17 @@ let state = {
   val: null, greenFixCount: 0, greenFixIterations: [],
   ledger: null, risk: null, dangerHits: [], realized: null,
   realizedCount: NaN, triage: null,
-  EFFECTIVE_SHAPE: null, EVAL_PASSES: null, evalForced: null,
-  dhPrompt: null, evalResult: null, designReplanCount: 0, reimplCount: 0,
-  postEvalVal: null, postEvalRecheck: null,
+  EFFECTIVE_SHAPE: null, evalForced: null,
+  dhPrompt: null,
   // Validate が green 要件から外した「base でも失敗する既存の失敗」（env）と、base 再実行済みで ENV でなかったファイル（ran）
   baseFailing: { env: [], ran: [] },
-  unsatisfiedAc: false, unsatisfiedAcByActor: { agent: [], human: [], ci: [] },
   // local-verify の結果と差し戻し回数（AGENT_AC_REIMPL_MAX を共有）
   localVerify: null, localVerifyReimplCount: 0,
   // AC コマンドの AC ごとの記録と差し戻し回数（AGENT_AC_REIMPL_MAX を共有）
   acVerify: [], acVerifyReimplCount: 0,
-  // PR phase の push の pre-push hook 失敗を dev-implementer に差し戻したか（Evaluate の後で tree が変わった run）
+  // PR phase の push の pre-push hook 失敗を dev-implementer に差し戻したか（Validate の後で tree が変わった run）
   pushHookReimpl: false,
-  evalDiffHash: null, secDiffHash: null, validateDiffHash: null,
-  prDiffHash: null, staleDiffFiles: null, prHeadTreeOid: null,
+  secDiffHash: null, validateDiffHash: null,
   testsurfHits: [], testsurfPatterns: [],
 }
 
@@ -3343,7 +3273,7 @@ async function execImplementPhase(state) {
   const { req } = state
   let plan = state.plan
   let implResults = await runImplement(req, plan, null, 'impl')
-  // drop 件数を Evaluate 強制条件へ積む（diff が非空なら empty-diff gate・shape 判定を素通りし、micro では AC 未検証で
+  // drop 件数をフル経路の強制条件へ積む（diff が非空なら empty-diff gate・shape 判定を素通りし、micro では AC 未検証で
   // PR に到達しうる）。BLOCKED 除去分を drop と誤認しないよう extractGuardBlocked より前に数える。
   state.implDroppedCount += implementDrops(plan, implResults)
   let blockedConcerns = []
@@ -3370,7 +3300,7 @@ async function execImplementPhase(state) {
     const priorBlock = blockSeen.prior()  // 当該 iteration 分も含む累積全件
     // DONE 成果の抽出（適用済み成果を再 spawn prompt へ注入して重複実装・矛盾設計を防ぐ）
     const doneSoFar = implResults.filter((r) => r && (r.status === 'DONE' || r.status === 'DONE_WITH_CONCERNS'))
-    // 直前の DONE は保持（concerns を Evaluate へ伝搬）、同 task_id は新結果優先、BLOCKED/NEEDS_CONTEXT は捨てる（stale BLOCKED の再発火防止）
+    // 直前の DONE は保持（concerns を判定役へ伝搬）、同 task_id は新結果優先、BLOCKED/NEEDS_CONTEXT は捨てる（stale BLOCKED の再発火防止）
     const retryResults = await runImplement(req, plan, null, `reimpl-blocked#${b}`, {
       findings: priorBlock,
       done: doneSoFar.map((r) => ({ id: r.task_id, files: r.files, summary: r.summary })),
@@ -3389,7 +3319,7 @@ async function execImplementPhase(state) {
       const stillBlocked = implResults.filter((r) => r && r.status === 'BLOCKED')
       if (stillBlocked.length) {
         blockedConcerns.push(...stillBlocked.map((r) => `approach_mismatch(${r.task_id}): ${scrubBlockingDetail(normalizeBlockingReason(r.blocking_reason ?? null).detail)}`))
-        log(`⚠️ ${BLOCK_MAX} 回再実装しても ${stillBlocked.length} task が BLOCKED — Evaluate/human review へ`)
+        log(`⚠️ ${BLOCK_MAX} 回再実装しても ${stillBlocked.length} task が BLOCKED — review / human review へ`)
       }
     }
   }
@@ -3414,7 +3344,7 @@ async function execImplementPhase(state) {
     }
   }
 
-  // DONE_WITH_CONCERNS / 未解消 BLOCKED を evaluator の focus_areas に渡す材料にする
+  // DONE_WITH_CONCERNS / 未解消 BLOCKED を判定役（full review）に concern として渡す材料にする
   const concerns = [
     ...implResults.flatMap((r) => (r && Array.isArray(r.concerns)) ? r.concerns : []),
     ...blockedConcerns,
@@ -3442,7 +3372,7 @@ async function execValidatePhase(state) {
   const validateEpochCandidates = []
   val = await runValidateLoop('', loopCtx)
   validateEpochCandidates.push(val)
-  // green-fix 分を evaluator focus_areas へ注入する（テスト弱体化監査。empty-diff retry 経路でも使う）。
+  // green-fix 分を concern として判定役へ注入する（テスト弱体化監査。empty-diff retry 経路でも使う）。
   function pushGreenFixAudit(iters) {
     if (iters.length === 0) return
     const gfFiles = [...new Set(iters.flatMap((it) => it.files))]
@@ -3452,11 +3382,11 @@ async function execValidatePhase(state) {
       + `テスト変更がある場合はその正当性（テスト自体の誤りの根拠）を検証すること。`
       + (gfFiles.length > 0 ? `green-fix が変更したファイル: ${JSON.stringify(gfFiles)}。` : '')
       + `申告された根拠: ${JSON.stringify(gfSummaries)}`)
-    log(`green-fix ${iters.length} 回 → evaluator focus_areas にテスト弱体化監査を注入（files: ${gfFiles.join(', ') || 'none'}）`)
+    log(`green-fix ${iters.length} 回 → concern にテスト弱体化監査を注入（files: ${gfFiles.join(', ') || 'none'}）`)
   }
   pushGreenFixAudit(greenFixIterations)
 
-  // diff-gate/diff-hash 共通 prompt（worktree-diff-hash.sh の契約に依存）。PR / Evaluate phase でも使うので state.dhPrompt に保持する。
+  // diff-gate/diff-hash 共通 prompt（worktree-diff-hash.sh の契約に依存）。Diff triage・Final reconcile でも使うので state.dhPrompt に保持する。
   const dhPrompt = `次のコマンドを **先頭トークンが worktree-diff-hash の bare 単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
     + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止`
     + `（exec-proxy は決定論スクリプトへの verbatim 転写契約であり、argv の書き換えは転写の破壊にあたる。第 1 引数で worktree 絶対パスを渡しているため cd は不要）:\n`
@@ -3465,7 +3395,7 @@ async function execValidatePhase(state) {
 
   // empty-diff gate: Diff triage の直前に置き、retry 後の tree に danger-grep / realized-diff / shape 判定が当たるようにする。
   // 判定は tree OID 一致の二値、差し戻しはループ無しの 1 回。
-  // validateDiffHash: 最後に test を走らせた tree の hash。eval 直前と一致したときだけ validate_result を渡す（取れなければ null）。
+  // validateDiffHash: 最後に test を走らせた tree の hash（取れなければ null）。local-verify / AC コマンドが実行した tree の記録に使う。
   let validateDiffHash = null
   {
     const dhGate = need(await trackedAgent(
@@ -3558,7 +3488,7 @@ async function execValidatePhase(state) {
   return state
 }
 
-// local-verify: ci_verify の AC を、local_verify を宣言した run だけ Validate green 後・Evaluate 前に pg-broker の Postgres で
+// local-verify: ci_verify の AC を、local_verify を宣言した run だけ Validate green 後・Diff triage 前に pg-broker の Postgres で
 // 実行する（経路の判定は _lib/local-verify.mjs）。
 //   passed: ci の AC を satisfied にする（pr-iterate は check を待たない）
 //   failed: dev-implementer に差し戻し（AGENT_AC_REIMPL_MAX 共有）、上限後も失敗なら ac_agent_unsatisfied で HOLD
@@ -3722,14 +3652,6 @@ async function localVerifyTreeHash(dhPrompt, label, phaseName) {
   return dh && typeof dh.hash === 'string' ? dh.hash : null
 }
 
-// `git diff --numstat <from> <to>`（tree OID / commit）の stdout 行を verbatim 転写させる read-only exec-proxy の prompt。
-function treeDiffNumstatPrompt(from, to) {
-  return `次のコマンドを **先頭トークンが git の bare 単文** で 1 回だけ実行し、stdout の各行を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
-    + `（stdout が空なら {"ok": true, "lines": []}。exit 非0・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない。`
-    + `cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。-C で worktree を渡しているため cd は不要）:\n`
-    + `git -C ${WT} diff --numstat ${from} ${to}`
-}
-
 phase('Implement')
 state = await execImplementPhase(state)
 if (state.__earlyReturn) return state.__earlyReturn
@@ -3742,21 +3664,18 @@ state = await execLocalVerify(state)
 state = await execAcVerify(state)
 feedClockMark('validate_end', epochResOf(state.validateEndEpochRes))
 
-// Diff triage・Evaluate（Evaluate 後の Validate と green-fix の再評価を含む）は工程の workflow（dev-flow-evaluate.js）が持つ。
-// 評価ループの状態は子の中だけにあり、親は子の最終の state だけを受け取って PR 工程に進む（途中経過で判定しない）。
+// Diff triage は工程の workflow（dev-flow-evaluate.js）が持つ。親は子の最終の state だけを受け取って PR 工程に進む。
 // workflow('dev-flow-evaluate-run') もネスト 1 段 — dev-flow-evaluate.js に workflow() を足すと 2 段になり throw する。
-// 子の throw・形の不正な返り値は評価を通ったものとして扱わず、PR を作らずに HOLD で終える（評価できなかった diff を PR に
-// しない。abort にしないのは、評価できなかったことを返り値と journal に残して人間に渡すため）。handoff は親が 1 回だけ行う。
+// 子の throw・形の不正な返り値は Diff triage を通ったものとして扱わず、PR を作らずに HOLD で終える（danger・shape・security review の
+// 対象を判定できなかった diff を PR にしない。abort にしないのは、判定できなかったことを返り値と journal に残して人間に渡すため）。
+// handoff は親が 1 回だけ行う。
 const EVALUATE_FAILED_CATEGORY = 'evaluate_failed'
 ABORT_CTX.phase = 'Diff triage'; ABORT_CTX.label = 'dev-flow-evaluate'
 let evaluated = null
 let evaluateError = null
 try {
   evaluated = await workflow('dev-flow:dev-flow-evaluate-run', {
-    issue: ISSUE, repo: REPO, base: BASE, worktree: WT, gate_policy: GATE_POLICY, state, ci_ac_indexes: CI_AC_INDEXES,
-    notes: { deletion: DELETION_HINT_NOTE, deps: DEPS_NOTE, turbopack: TURBOPACK_NOTE, test_discovery: TEST_DISCOVERY_NOTE },
-    test_commands: TEST_COMMANDS,
-    visual_snapshots: VISUAL_SNAPSHOTS,
+    base: BASE, worktree: WT, gate_policy: GATE_POLICY, state, visual_snapshots: VISUAL_SNAPSHOTS,
   })
   const shapeErrors = stageShapeErrors(evaluated, EVALUATE_RESULT_SPEC)
   if (shapeErrors.length) evaluateError = `返り値の形が不正（${shapeErrors.join(' / ')}）`
@@ -3764,8 +3683,8 @@ try {
   evaluateError = `throw（${e && e.message ? e.message : e}）`
 }
 if (evaluateError) {
-  const evaluateReason = `dev-flow-evaluate が ${evaluateError} — Diff triage・Evaluate の評価を確定できていない`
-  log(`⚠️ ${evaluateReason}。評価を通ったものとして扱わず、PR を作らずに HOLD で終える（⚠️ 評価できなかった）`)
+  const evaluateReason = `dev-flow-evaluate が ${evaluateError} — Diff triage の判定を確定できていない`
+  log(`⚠️ ${evaluateReason}。Diff triage を通ったものとして扱わず、PR を作らずに HOLD で終える`)
   const evalFailDurations = computeDurations(clockMarks)
   const evalFailPayload = buildJournalHandoffPayload({
     skill: 'dev-flow',
@@ -3813,60 +3732,26 @@ if (evaluateError) {
     merge_tier_hold_kind: 'human_judgment',
     evaluate_error: evaluateError,
     journal_log_status: evalFailJournalStatus,
-    note: `HOLD（人間判断必須）: ${evaluateReason}。⚠️ 評価できなかったため PR は作成していない。worktree は保持済み — 原因を確かめて /dev-flow を再起動するか、人間が評価して PR を作ること`,
+    note: `HOLD（人間判断必須）: ${evaluateReason}。⚠️ diff の危険検出・shape を判定できなかったため PR は作成していない。worktree は保持済み — 原因を確かめて /dev-flow を再起動するか、人間が diff を確かめて PR を作ること`,
   }
 }
 state = evaluated.state
-// Evaluate の redgreen が作った state dir。Final reconcile の redgreen-final が使い回す。
-const redgreenStateDir = evaluated.redgreen_state_dir
-// Evaluate が基準画像を最後に撮影できた tree（宣言が無い・最後の撮影が失敗した run は null）。pr-iterate に渡す。
+// 基準画像を最後に撮影できた tree（宣言が無い・最後の撮影が失敗した run は null）。pr-iterate に渡す。
 const visualSnapshotsTree = evaluated.visual_snapshots_tree
 ABORT_CTX.shape = state.EFFECTIVE_SHAPE
-feedClockMark('evaluate_end', maxEpochRes([state.evalResult, state.postEvalVal, state.postEvalRecheck]))
 
-// Phase PR: PR 直前の diff hash を Evaluate 時点と完全一致で突合する。
-// hash_reconverged への置換は Merge tier の merge-tier-facts 取得後に行う。
-let evalStaleness = 'none'
-if (state.evalDiffHash != null) {
-  // throw は failOpenAgent で吸収。read-only probe のため契約違反リトライ opt-in
-  const dhPr = await failOpenAgent(state.dhPrompt, { agentType: 'dev-runner-haiku-ro', schema: DIFFHASH, label: 'diff-hash-pr', phase: 'PR', retryOnContractViolation: true })
-  const prDiffHash = (dhPr && typeof dhPr.hash === 'string') ? dhPr.hash : null
-  state.prDiffHash = prDiffHash
-  if (prDiffHash == null) log('⚠️ diff-hash-pr の取得に失敗 — stale-eval 検出は skip（summary 警告は付けない）')
-  if (prDiffHash != null && state.evalDiffHash !== prDiffHash) {
-    evalStaleness = 'hash_mismatch'
-    log('⚠️ Evaluate 時点と PR 直前の diff hash が不一致 — 終端サマリーに stale-eval 警告を付記する（issue #215/#288 hash_mismatch）')
-    // 何が乖離したかを決定論取得する（tree OID は object DB に残る）。取得失敗は fail-open（staleDiffFiles=null）。
-    const numstat = await failOpenAgent(
-      treeDiffNumstatPrompt(state.evalDiffHash, prDiffHash),
-      { agentType: 'dev-runner-haiku-ro', schema: TREE_DIFF_LINES, label: 'tree-diff-numstat', phase: 'PR', retryOnContractViolation: true },
-    )
-    if (numstat && numstat.ok === true && Array.isArray(numstat.lines)) {
-      const parsed = parseTreeDiffStat(numstat.lines)
-      state.staleDiffFiles = parsed.files
-      log(`tree-diff-numstat: eval ${state.evalDiffHash.slice(0, 8)} → PR 直前 ${prDiffHash.slice(0, 8)} の差分 ${parsed.files.length} 件${parsed.truncated ? `（${TREE_DIFF_STAT_MAX_FILES} 件で打ち切り）` : ''}`)
-    } else {
-      state.staleDiffFiles = null
-      log(`⚠️ tree-diff-numstat の取得に失敗（${numstat?.error ?? 'null / schema 不一致'}）— HOLD 理由には両 hash 全文と手動確認手順を載せる（fail-open）`)
-    }
-  }
-}
 phase('PR')
 // commit message / PR body は state から純関数で確定し（pr-artifacts）、dev-runner-haiku は保存と git / gh の転写だけを担う
 // （LLM に diff を読み直させて本文を再生成させない）。
 const prCommitMessage = buildCommitMessage({ issue: ISSUE, req, plan: state.plan, titleFormat: PRERUN.pr_title_format })
 // PR body の danger-grep 行は {class, file} の hit 単位で出す。state.dangerHits はクラス名 string[]
 // （security_focus / telemetry 用）なので渡さない。
-// 受入条件の結果の表と checkbox は Evaluate の ac_results から付ける（Evaluate を通らない run は全 AC が未検証）。
-// 構成の変化の図は Evaluate の diagram_check で出し分ける（食い違った図は載せない。Evaluate を通らない run は未照合）。
-// afterReimpl: pre-push hook の失敗を差し戻した後の本文。Evaluate の判定は差し戻し前の tree のものなので、受入条件の結果を
-// 「修正後に未再評価」にし、図は未照合として出す（Final reconcile が最終 tree の結果で作り直す）。
-const prBodyOf = ({ afterReimpl = false } = {}) => buildPrBody({
+// PR 作成時の本文は受入条件が全件「未検証」、構成の変化の図が未照合。判定は PR の後の full review が返し、Final reconcile が
+// その結果で本文を作り直す（判定する前の本文に結果を書かない）。
+const prBodyOf = () => buildPrBody({
   issue: ISSUE, req, plan: state.plan,
   testsurfHits: state.testsurfHits, dangerHits: secHitsOf(state.risk),
-  acResults: state.evalResult?.ac_results ?? null, acStale: afterReimpl,
-  diagramCheck: afterReimpl ? diagramCheckAfterFixes(state.evalResult?.diagram_check) : (state.evalResult?.diagram_check ?? null),
-  // 「画面の変化」: Evaluate が撮り直した基準画像のうち PR の差分で変わった PNG と、撮影できなかった理由（宣言の無い run は null）
+  // 「画面の変化」: PR の前に撮った基準画像のうち PR の差分で変わった PNG と、撮影できなかった理由（宣言の無い run は null）
   visualSnapshots: state.visualSnapshots,
 })
 let prBody = prBodyOf()
@@ -3894,8 +3779,8 @@ const runPrPhase = async (body, label) => need(await prPhaseJob({
 // push が対象 repo の pre-push hook で落ちた run は、pr_phase_failed で終える前に 1 回だけ dev-implementer に差し戻す
 // （順序と分岐は _lib/pre-push-hook.mjs の runPushHookReimpl）。hook を push せずに単体実行して exit 非 0 と確かめた run
 // だけが対象で、それ以外の push 失敗・commit / gh pr create の失敗は下の pr_phase_failed にそのまま進む。
-// 差し戻した run は Evaluate の後で tree が変わるので state.pushHookReimpl を立て、lite route に入れず、Final reconcile が
-// pr-iterate の fix 適用 run と同じ最終 tree の再検証（全件テスト・Final AC reconcile）を行う。
+// 差し戻した run は Validate の後で tree が変わるので state.pushHookReimpl を立て、lite route に入れず、Final reconcile が
+// pr-iterate の fix 適用 run と同じ最終 tree の全件テストを行う。
 const pushHookRun = await runPushHookReimpl({
   pr: await runPrPhase(prBody), wt: WT, maxWaitSec: PR_PUSH_MAX_WAIT_SEC, log,
   spawn: (prompt, o) => failOpenAgent(prompt, { ...prSpawnOpts, ...o }),
@@ -3918,7 +3803,7 @@ const pushHookRun = await runPushHookReimpl({
     state.greenFixCount = state.greenFixIterations.length
   },
   repush: () => {
-    prBody = prBodyOf({ afterReimpl: true })
+    prBody = prBodyOf()
     return runPrPhase(prBody, `pr#${ISSUE}.repush`)
   },
 })
@@ -3936,7 +3821,6 @@ if (prFailure) {
   feedClockMark('pr_end', epochResOf(pr))
   feedClockMark('end', epochResOf(pr))
   const prFailDurations = computeDurations(clockMarks)
-  const prFailVerdict = state.evalResult?.verdict ?? null
   const prFailPayload = buildJournalHandoffPayload({
     skill: 'dev-flow',
     outcome: 'failure',
@@ -3948,7 +3832,6 @@ if (prFailure) {
     error_phase: 'PR',
     telemetry: {
       shape: state.EFFECTIVE_SHAPE,
-      ...(prFailVerdict ? { eval_verdict: prFailVerdict } : {}),
       eval_model_config: 'opus',
       review_model_config: 'opus',
       impl_model_config: 'fable',
@@ -3982,7 +3865,6 @@ if (prFailure) {
     branch: state.setup.branch,
     ...prFacts,
     shape: state.EFFECTIVE_SHAPE,
-    eval_verdict: prFailVerdict,
     phase_durations: prFailDurations.phase_durations,
     duration_seconds: prFailDurations.duration_seconds,
     recovery_commands: recoveryCommands,
@@ -4011,16 +3893,18 @@ const prIterateArgs = () => ({
   security_reviewer: PRERUN.security_reviewer,
   // Setup で解決したテストコマンド（pr-iterate は解決し直さない）
   test_commands: TEST_COMMANDS,
-  // 基準画像の撮影の宣言（Setup で検証した値。無ければ null）と、Evaluate が最後に撮影できた tree。pr-iterate は tree がこれと
+  // 基準画像の撮影の宣言（Setup で検証した値。無ければ null）と、PR の前に最後に撮影できた tree。pr-iterate は tree がこれと
   // 違う round の review の前に撮り直して push する
   visual_snapshots: VISUAL_SNAPSHOTS,
   visual_snapshots_tree: visualSnapshotsTree,
   ...(CI_AC_INDEXES.length ? { ci_verify: { label: CI_VERIFY.label, checks: CI_VERIFY.checks, wait_ceiling_seconds: CI_VERIFY.wait_ceiling_seconds, ...(LOCAL_VERIFY_DECIDED ? { wait: false } : {}) } } : {}),
-  // full review に受入条件ごとの判定と SEC / TESTSURF seed の解除も返させる入力（pr-iterate の reviewJudgementRequest が検証する）。
-  // 返り値 iterate.judgement は使わない（pr-iterate が log に出す）。ledger と Merge tier は Evaluate の結果を使う
+  // full review に判定（受入条件・SEC / TESTSURF seed の解除・concern の解消・図の照合）も返させる入力（pr-iterate の
+  // reviewJudgementRequest が検証する）。返り値 iterate.judgement を Final reconcile が ledger と Merge tier に反映する
   judgement: {
     ac_actors: req.ac_actors, ac_observational: req.ac_observational,
     security_focus: state.dangerHits, testsurf_focus: state.testsurfPatterns.length ? state.testsurfHits : [],
+    concerns: state.ledger.items.filter((it) => it.source === 'concern' && it.dimension === 'concern' && !it.checked).map((it) => ({ id: it.id, text: it.text })),
+    diagram: state.plan.diagram ?? null,
     test_discovery_note: TEST_DISCOVERY_NOTE,
   },
   nested: {
@@ -4033,12 +3917,13 @@ const prIterateArgs = () => ({
   },
 })
 
-// PR phase 経路分岐: LITE（実効 shape micro・Evaluate 非強制・danger hit なし）は pr-reviewer 1-pass + CI gate で完結し、
-// pr-iterate を起動しない。Evaluate の強制条件（state.evalForced。軸A invariant 由来）が 1 つでもあればフル経路。
+// PR phase 経路分岐: LITE（実効 shape micro・フル経路の強制条件なし・danger hit なし）は pr-reviewer 1-pass + CI gate で完結し、
+// pr-iterate を起動しない。フル経路の強制条件（state.evalForced。軸A invariant 由来）が 1 つでもあればフル経路。
+// lite の review は判定を返さないので、受入条件は Final reconcile の final-ac-reconcile が判定する。
 // workflow('pr-iterate-run') はネスト 1 段で合法 — nested の pr-iterate.js から workflow() を起動すると 2 段になり throw する
 // （pr-iterate.js がテストコマンドの解決の工程を起動するのは test_commands を受け取らない単体起動だけ）。
 // ci の AC がある run・security review の対象の run も lite に入れない（どちらも pr-iterate だけが持つ）。
-// pre-push hook の失敗を差し戻した run も lite に入れない（PR の tree は Evaluate が判定した tree と違う）。
+// pre-push hook の失敗を差し戻した run も lite に入れない（PR の tree は Validate が確かめた tree と違う）。
 const LITE = state.EFFECTIVE_SHAPE === 'micro' && !state.evalForced && state.dangerHits.length === 0 && CI_AC_INDEXES.length === 0 && !state.securityReview.target && !state.pushHookReimpl
 let iterate
 // route: PR phase の経路識別子（'lite'|'full'）。返り値と telemetry に載る。
@@ -4092,18 +3977,6 @@ if (LITE) {
 }
 feedClockMark('iterate_end', iterateEpochRes)
 
-// fix 適用 / lgtm 以外の終端は PR tree が変わった可能性がある。
-// 'none' からのみ昇格させて hash_mismatch を優先する。
-if (evalStaleness === 'none') {
-  if (iterate?.status != null && iterate.status !== 'lgtm') {
-    evalStaleness = 'iterate_incomplete'
-    log(`⚠️ pr-iterate が lgtm 以外で終端（status=${iterate?.status ?? 'null'}）— 終端サマリーに stale-eval 警告を付記する（issue #288 iterate_incomplete）`)
-  } else if ((iterate?.fixes_applied ?? 0) > 0) {
-    evalStaleness = 'iterate_fixed'
-    log('ℹ️ pr-iterate が fix を適用して lgtm 終端（fixes_applied=' + (iterate?.fixes_applied ?? 0) + '）— 終端サマリーに情報行を付記する（issue #288 iterate_fixed）')
-  }
-}
-
 // Final reconcile・Merge tier・終端サマリーは工程の workflow（dev-flow-finalize.js）が持つ。判定結果は引数でだけ渡し、子は
 // Final reconcile と merge-tier-facts を自分で取り直す（親の値で HOLD を外さない）。返り値は dev-flow の返り値にする。
 // workflow('dev-flow-finalize-run') もネスト 1 段 — dev-flow-finalize.js に workflow() を足すと 2 段になり throw する。
@@ -4114,9 +3987,9 @@ let finalizeError = null
 try {
   finalized = await workflow('dev-flow:dev-flow-finalize-run', {
     issue: ISSUE, repo: REPO, base: BASE, worktree: WT, gate_policy: GATE_POLICY,
-    state, pr, pr_body: prBody, iterate: iterate ?? null, route, eval_staleness: evalStaleness,
+    state, pr, pr_body: prBody, iterate: iterate ?? null, route,
     ac_verify: AC_VERIFY, ac_verify_indexes: AC_VERIFY_INDEXES, ci_ac_indexes: CI_AC_INDEXES,
-    test_discovery_note: TEST_DISCOVERY_NOTE, redgreen_state_dir: redgreenStateDir, test_commands: TEST_COMMANDS,
+    test_discovery_note: TEST_DISCOVERY_NOTE, test_commands: TEST_COMMANDS,
   })
   const shapeErrors = stageShapeErrors(finalized, FINALIZE_RESULT_SPEC)
   if (shapeErrors.length) finalizeError = `返り値の形が不正（${shapeErrors.join(' / ')}）`
@@ -4162,7 +4035,6 @@ const telemetryHandoff = buildJournalHandoffPayload({
     ...(finalizeHandoff.final_test_flaky ? { final_test_flaky: finalizeHandoff.final_test_flaky } : {}),
     // shape: 実効 shape（Diff triage が realized diff の file 数・行数から決めた値）
     shape: state.EFFECTIVE_SHAPE,
-    ...(state.evalResult?.verdict ? { eval_verdict: state.evalResult.verdict } : {}),
     ...(iterate?.status ? { iterate_status: iterate.status } : {}),
     // nested pr-iterate の fix の終わり方と security review の結果（dev-flow-health が HOLD の signature の細目にする）。
     // nested が返さない（lite の clean 終端・fix_failed 以外の fix_terminal_reason）null は Stop hook が落とす
@@ -4170,7 +4042,7 @@ const telemetryHandoff = buildJournalHandoffPayload({
     security_review_status: iterate?.security_review?.status ?? null,
     security_review_stop_reason: iterate?.security_review?.stop_reason ?? null,
     route,  // PR phase 経路識別子（'lite'|'full'）。常時出力
-    eval_model_config: 'opus',  // evaluator 系 3 call site（eval#i / final-ac-reconcile / security-clearance-final）の model。override を渡さないので agents/evaluator.md frontmatter の値（一致は review-model-frontmatter.test.mjs が pin）
+    eval_model_config: 'opus',  // evaluator の 2 call site（final-ac-reconcile / security-clearance-final）の model。override を渡さないので agents/evaluator.md frontmatter の値（一致は review-model-frontmatter.test.mjs が pin）
     review_model_config: 'opus',  // pr-reviewer（pr-review-lite / nested pr-iterate の review#i）の model。override を渡さないので agents/pr-reviewer.md frontmatter の値（一致は review-model-frontmatter.test.mjs が pin）
     impl_model_config: 'fable',  // dev-implementer の既定 model（agents/dev-implementer.md frontmatter の値、一致は review-model-frontmatter.test.mjs が pin）。green-fix の sonnet override は固定値なのでキーを持たない（世代は plugin_version）
     plugin_version: PLUGIN_VERSION,  // _lib/plugin-version.mjs 定数。plugin.json との一致は plugin-version.sync.test.mjs が pin
@@ -4201,15 +4073,12 @@ if (finalizeReason) {
     branch: state.setup.branch,
     pr_url: pr.pr_url,
     pr_number: pr.pr_number,
-    eval_verdict: state.evalResult?.verdict ?? null,
-    design_replan_count: state.designReplanCount,
     test_green: state.val?.green ?? null,
     validate_tests: state.val?.tests ?? null,
     iterate_status: iterate?.status ?? null,
     route,
     shape: state.EFFECTIVE_SHAPE,
     shape_reason: state.triage.reason,
-    eval_staleness: evalStaleness,
     realized_file_count: state.realizedCount,
     gate_policy: GATE_POLICY,
     merge_tier: 'HOLD',

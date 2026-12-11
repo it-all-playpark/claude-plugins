@@ -1,6 +1,6 @@
 // Setup(stack) routing test: dev-flow.js の Setup phase が読む args.setup.stack.frameworks
 // （dev-flow-prerun の detect-stack 出力）に基づき、Turbopack fallback 規約（TURBOPACK_NOTE 経由）が
-// implementer / evaluator prompt へ注入されるか否か（test prompt へは常に注入しない）を VM sandbox で pin する。
+// implementer prompt へ注入されるか否か（test prompt へは常に注入しない）を VM sandbox で pin する。
 // test-helpers/vm-sandbox.mjs の makeRecordingSandbox / runDevFlowInSandbox を使い、
 // args.setup.stack.frameworks だけをテストケースごとに差し替える。
 
@@ -38,17 +38,6 @@ function createResponder() {
     if (label.startsWith('test')) {
       return { tests: 'no_tests', green: true, summary: '' };
     }
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass',
-        total: 100,
-        threshold: 80,
-        feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [],
-        security_clearance: [],
-      };
-    }
     if (label.startsWith('pr')) {
       return { pr_url: 'http://x', pr_number: 1, committed: true };
     }
@@ -71,26 +60,24 @@ async function run(frameworks) {
 
 function groupPrompts(calls) {
   const implCalls = calls.filter((c) => c.agentType === 'dev-flow:dev-implementer');
-  const evalCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
   const testCalls = calls.filter((c) => c.label.startsWith('test'));
-  return { implCalls, evalCalls, testCalls };
+  return { implCalls, testCalls };
 }
 
 // (a) frameworks: ['next'] → 注入あり
 // test prompt は exec-proxy run-tests の stdout 転写だけで、転写 agent はテストを実行し直さないため
 // Next.js でも規約を注入しない（issue #821）。
-test('[turbopack-stack-gate] (a) frameworks:["next"] → run 完走 & implementer/evaluator prompt に Turbopack 規約が注入され、test prompt には注入されない', async () => {
+test('[turbopack-stack-gate] (a) frameworks:["next"] → run 完走 & implementer prompt に Turbopack 規約が注入され、test prompt には注入されない', async () => {
   const { error, calls } = await run(['next']);
   assertNoCrash(error);
   assert.equal(error, null, `run が完走しない: ${error?.message}`);
 
-  const { implCalls, evalCalls, testCalls } = groupPrompts(calls);
+  const { implCalls, testCalls } = groupPrompts(calls);
   assert.ok(implCalls.length >= 1, 'implementer が呼ばれていない');
-  assert.ok(evalCalls.length >= 1, 'evaluator が呼ばれていない');
   assert.ok(testCalls.length >= 1, 'test runner が呼ばれていない');
 
   // 規約の識別トークン（error 名 TurbopackInternalError と fallback コマンド next build --webpack）が verbatim 到達する
-  for (const c of [...implCalls, ...evalCalls]) {
+  for (const c of implCalls) {
     assert.ok(c.prompt.includes('TurbopackInternalError'), `prompt (label=${c.label}) に 'TurbopackInternalError' が含まれない`);
     assert.ok(c.prompt.includes('next build --webpack'), `prompt (label=${c.label}) に 'next build --webpack' が含まれない`);
     assert.ok(!/context7/i.test(c.prompt), `prompt (label=${c.label}) に 'context7' が含まれてはいけない`);
@@ -102,17 +89,16 @@ test('[turbopack-stack-gate] (a) frameworks:["next"] → run 完走 & implemente
 });
 
 // (b) frameworks: ['react']（Vite 相当）→ 注入なし
-test('[turbopack-stack-gate] (b) frameworks:["react"] → implementer/evaluator/test prompt に Turbopack 規約が注入されない', async () => {
+test('[turbopack-stack-gate] (b) frameworks:["react"] → implementer/test prompt に Turbopack 規約が注入されない', async () => {
   const { error, calls } = await run(['react']);
   assertNoCrash(error);
   assert.equal(error, null, `run が完走しない: ${error?.message}`);
 
-  const { implCalls, evalCalls, testCalls } = groupPrompts(calls);
+  const { implCalls, testCalls } = groupPrompts(calls);
   assert.ok(implCalls.length >= 1, 'implementer が呼ばれていない');
-  assert.ok(evalCalls.length >= 1, 'evaluator が呼ばれていない');
   assert.ok(testCalls.length >= 1, 'test runner が呼ばれていない');
 
-  for (const c of [...implCalls, ...evalCalls, ...testCalls]) {
+  for (const c of [...implCalls, ...testCalls]) {
     assert.ok(!c.prompt.includes('Turbopack'), `prompt (label=${c.label}) に 'Turbopack' が含まれてはいけない`);
     assert.ok(!/context7/i.test(c.prompt), `prompt (label=${c.label}) に 'context7' が含まれてはいけない`);
     assert.ok(!c.prompt.includes('TurbopackInternalError'), `prompt (label=${c.label}) に 'TurbopackInternalError' が含まれてはいけない`);
@@ -126,12 +112,11 @@ test('[turbopack-stack-gate] (c) frameworks:[] → 注入されない', async ()
   assertNoCrash(error);
   assert.equal(error, null, `run が完走しない: ${error?.message}`);
 
-  const { implCalls, evalCalls, testCalls } = groupPrompts(calls);
+  const { implCalls, testCalls } = groupPrompts(calls);
   assert.ok(implCalls.length >= 1, 'implementer が呼ばれていない');
-  assert.ok(evalCalls.length >= 1, 'evaluator が呼ばれていない');
   assert.ok(testCalls.length >= 1, 'test runner が呼ばれていない');
 
-  for (const c of [...implCalls, ...evalCalls, ...testCalls]) {
+  for (const c of [...implCalls, ...testCalls]) {
     assert.ok(!c.prompt.includes('Turbopack'), `prompt (label=${c.label}) に 'Turbopack' が含まれてはいけない`);
     assert.ok(!/context7/i.test(c.prompt), `prompt (label=${c.label}) に 'context7' が含まれてはいけない`);
   }
