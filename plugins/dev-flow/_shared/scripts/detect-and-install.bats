@@ -831,3 +831,32 @@ STUBEOF
     [ ! -L "$SHARED/pnpm-$hash/node_modules" ]
     [ ! -L "$SHARED/pnpm-$hash/packages/backend/node_modules" ]
 }
+
+@test "(ak) node_modules が symlink の共有キャッシュ entry からは復元せず install し、entry を実体で置き換える" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    mkdir -p "$WT" "$MAIN/node_modules"
+    echo '{"name":"test","version":"1.0.0"}' > "$WT/package.json"
+    echo '{}' > "$WT/package-lock.json"
+    make_marking_stub_npm
+    SHARED="$TMP_DIR/shared-cache"
+    export DEVFLOW_DEPS_CACHE_DIR="$SHARED"
+    hash=$(compute_hash "$WT/package-lock.json")
+    # symlink 越しの install が書いた形の entry: manifest はあるが node_modules は別の checkout への link
+    mkdir -p "$SHARED/npm-$hash"
+    ln -s "$MAIN/node_modules" "$SHARED/npm-$hash/node_modules"
+    printf '.\n' > "$SHARED/npm-$hash/node_modules.list"
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only --dry-run
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .status == "dry_run")'
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "installed")'
+    [ ! -L "$WT/node_modules" ]
+    [ -f "$WT/node_modules/.installed-here" ]
+    [ ! -L "$SHARED/npm-$hash/node_modules" ]
+    [ -f "$SHARED/npm-$hash/node_modules/.installed-here" ]
+    [ -d "$MAIN/node_modules" ]
+    [ ! -e "$MAIN/node_modules/.installed-here" ]
+}

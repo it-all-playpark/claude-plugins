@@ -76,6 +76,9 @@
 # that stays inside the tree is the repo's own layout and is left alone. If
 # the link cannot be removed the node result is "failed" and no install
 # runs: installing through it is the write this guards against.
+# A shared cache entry that holds a link where a node_modules tree should be
+# (written by an install that ran through such a link) is never restored,
+# and the next successful install replaces it.
 
 set -euo pipefail
 
@@ -346,6 +349,19 @@ has_dangling_symlink() {
     return 1
 }
 
+# True when the shared cache entry $1 can be restored: it has a manifest and
+# every node_modules it lists is a real directory, not a symlink (restoring a
+# link would hand this worktree another checkout's node_modules).
+cache_entry_usable() {
+    local entry="$1" rel
+    [[ -f "$entry/$CACHE_MANIFEST" ]] || return 1
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        [[ -d "$entry/$rel/node_modules" && ! -L "$entry/$rel/node_modules" ]] || return 1
+    done < "$entry/$CACHE_MANIFEST"
+    return 0
+}
+
 # Restore node_modules for ($pm, $hash) from the cross-worktree shared
 # cache into this worktree (issue #387): every dir listed in the entry's
 # manifest — the root and each workspace package (issue #748). On success,
@@ -359,7 +375,7 @@ restore_from_shared_cache() {
     local pm="$1"
     local hash="$2"
     local entry="$SHARED_CACHE_ROOT/${pm}-${hash}"
-    [[ -f "$entry/$CACHE_MANIFEST" ]] || return 1
+    cache_entry_usable "$entry" || return 1
     local rel
     while IFS= read -r rel; do
         [[ -n "$rel" ]] || continue
@@ -423,15 +439,16 @@ rebase_pnpm_workspace_state() {
 # renames it into place atomically, so a concurrent dev-flow run populating
 # the same hash can never observe a partially-written cache entry (first
 # writer to complete the rename wins; the loser's staging dir is
-# discarded). No-ops if a manifest-bearing entry already exists; an entry
-# without a manifest is never restored, so it is removed to make room.
+# discarded). No-ops if a restorable entry already exists
+# (cache_entry_usable); any other entry is never restored, so it is removed
+# to make room.
 # Every failure (mkdir/mktemp/copy/mv/rm) is swallowed — populate is
 # best-effort and never affects the caller's install result.
 populate_shared_cache() {
     local pm="$1"
     local hash="$2"
     local final="$SHARED_CACHE_ROOT/${pm}-${hash}"
-    [[ -f "$final/$CACHE_MANIFEST" ]] && return 0
+    cache_entry_usable "$final" && return 0
     mkdir -p "$SHARED_CACHE_ROOT" 2>/dev/null || return 0
     local staging
     staging=$(mktemp -d "$SHARED_CACHE_ROOT/.staging.XXXXXX" 2>/dev/null) || return 0
@@ -449,7 +466,7 @@ populate_shared_cache() {
         rm -rf "$staging" 2>/dev/null || true
         return 0
     fi
-    [[ -e "$final" && ! -f "$final/$CACHE_MANIFEST" ]] && { rm -rf "$final" 2>/dev/null || true; }
+    [[ -e "$final" ]] && ! cache_entry_usable "$final" && { rm -rf "$final" 2>/dev/null || true; }
     mv "$staging" "$final" 2>/dev/null || rm -rf "$staging" 2>/dev/null || true
     return 0
 }
@@ -522,7 +539,7 @@ install_node() {
     # above, which both require node_modules to already exist), and only
     # under the --lockfile-only dev-flow Setup contract (so direct/manual
     # invocations without the flag never touch the shared cache).
-    if [[ "$LOCKFILE_ONLY" == true && -n "$lockfile" && -n "$current_hash" && ! -d "$TARGET_PATH/node_modules" && -n "$SHARED_CACHE_ROOT" && -f "$SHARED_CACHE_ROOT/${pm}-${current_hash}/$CACHE_MANIFEST" ]]; then
+    if [[ "$LOCKFILE_ONLY" == true && -n "$lockfile" && -n "$current_hash" && ! -d "$TARGET_PATH/node_modules" && -n "$SHARED_CACHE_ROOT" ]] && cache_entry_usable "$SHARED_CACHE_ROOT/${pm}-${current_hash}"; then
         if [[ "$DRY_RUN" == true ]]; then
             echo "{\"ecosystem\":\"node\",\"pm\":\"$pm\",\"status\":\"cross_worktree_restore\",\"command\":\"$cmd\"}"
             return 0
