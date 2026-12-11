@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { makePrIterateSandbox, runWorkflowCapture, assertNoCrash } from './test-helpers/vm-sandbox.mjs';
 import { runCheckCiWithRollup } from './test-helpers/check-ci-gh-stub.mjs';
-import { CI_RELAY_STDOUT, ciVerifyPrompt, checkCiCommand, CI_VERIFY_POLL_SECONDS } from './ci-check.mjs';
+import { CI_RELAY_STDOUT, CI_WAIT_MISS_TOLERANCE, ciVerifyPrompt, checkCiCommand, CI_VERIFY_POLL_SECONDS } from './ci-check.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude', 'workflows', 'pr-iterate.js'), 'utf8');
@@ -123,12 +123,24 @@ for (const [name, response] of [
   ['{"stdout": ""}', { stdout: '' }],
   ['slept:false の stdout', { stdout: JSON.stringify({ slept: false, status: 'pending', passed: 0, failed: 0, pending: 0, skipped: 0 }) }],
 ]) {
-  test(`[ci-verify] 待機の不成立（${name}）は積算せず pending で打ち切る`, async () => {
-    const { result, calls } = await run({ 'ci-verify#1.1': verifyPending(false), 'ci-verify#1.2': response });
+  test(`[ci-verify] 待機の不成立（${name}）が続くなら積算せず、見送りの上限を超えた回で pending で打ち切る`, async () => {
+    const overrides = { 'ci-verify#1.1': verifyPending(false) };
+    for (let k = 2; k <= CI_WAIT_MISS_TOLERANCE + 2; k++) overrides[`ci-verify#1.${k}`] = response;
+    const { result, calls } = await run(overrides);
     assert.equal(result.status, 'lgtm');
     assert.equal(result.ci_verify.status, 'pending');
     assert.equal(result.ci_verify.waited_seconds, 0);
-    assert.equal(verifyCalls(calls).length, 2);
+    assert.equal(result.ci_verify.poll_attempts, 1);
+    assert.deepEqual(verifyCalls(calls).map((c) => c.label), ['ci-verify#1.1', 'ci-verify#1.2', 'ci-verify#1.3', 'ci-verify#1.4']);
+  });
+
+  test(`[ci-verify] 待機の不成立（${name}）が 1 回だけなら見送り、次の待ちの success で passed（見送った回は待機に数えない）`, async () => {
+    const { result, calls } = await run({ 'ci-verify#1.1': verifyPending(false), 'ci-verify#1.2': response, 'ci-verify#1.3': verifyPassed(true) });
+    assert.equal(result.status, 'lgtm');
+    assert.equal(result.ci_verify.status, 'passed');
+    assert.equal(result.ci_verify.waited_seconds, CI_VERIFY_POLL_SECONDS);
+    assert.equal(result.ci_verify.poll_attempts, 2);
+    assert.deepEqual(verifyCalls(calls).map((c) => c.label), ['ci-verify#1.1', 'ci-verify#1.2', 'ci-verify#1.3']);
   });
 }
 

@@ -63,7 +63,8 @@ report と比べて読む。
   初回 poll は `ci-check`、2 回目以降は `ci-wait-check`（`check-ci --wait` が待ってから 1 回判定する 1 単文）。polling ループを subagent 内に
   置かない。総待機上限は `args.ci_wait_ceiling_seconds`（未指定は `_lib/ci-check.mjs` の `CI_WAIT_CEILING_SECONDS`）。
   1 spawn の必要 turn（`CI_TURN_MARGIN` を含む）は中継の agent（`agents/stdout-relay.md`）の `maxTurns` を超えない（`_lib/ci-check.test.mjs` が
-  agent md を実読して検査）。応答が `slept:true` でなければ積算せず、同じ応答の status も採らずに `ci_pending` で終端する
+  agent md を実読して検査）。応答が `slept:true` でなければ積算せず、同じ応答の status も採らずに見送って次の poll へ進み、
+  見送りが gate ごとに `CI_WAIT_MISS_TOLERANCE` 回を超えたら `ci_pending` で終端する
 - **なぜ**: subagent の turn 会計は CI の所要時間に連動し、ループを subagent に置くと StructuredOutput 未達で `ci_error` に
   化ける。待機を check-ci の中の `ci-wait.sh` にする理由は下の「長い bare `sleep` の拒否」。`CI_TURN_MARGIN` は model が 1 判定に使う tool call 数の
   ばらつきを吸収する

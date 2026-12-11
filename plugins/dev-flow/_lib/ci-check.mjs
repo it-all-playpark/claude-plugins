@@ -53,6 +53,11 @@ export function ciWaitCeiling(raw) {
 export function ciMaxPolls(ceilingSeconds) {
   return Math.floor(ceilingSeconds / CI_POLL_SECONDS) + 1;
 }
+// 待機つきの poll（ci-wait-check / 待つ ci-verify）が実待機を報告しなかった回を、1 つの待ちループが見送る回数。
+// 見送った回は待機にも判定にも数えず、次の poll へ進む。GitHub の一時的な失敗（API の 5xx・応答が返らず Bash の
+// timeout を超える）1 回で、CI が通る PR を ci_pending にしないための値。待てない状態が続くとき（hook の拒否など）は
+// この回数で打ち切るので、待機ゼロのまま poll を使い切らない。
+export const CI_WAIT_MISS_TOLERANCE = 2;
 // 実測マージン。文書化 worst case 8 tool call に対し実測 10 で StructuredOutput 未達だった差分に基づく。
 export const CI_TURN_MARGIN = 3;
 

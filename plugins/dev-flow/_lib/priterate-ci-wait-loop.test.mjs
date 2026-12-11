@@ -11,8 +11,9 @@
 // - 中継の返り値は check-ci の stdout の 1 行目を写した文字列 1 フィールド（{stdout}）。workflow が parse するので、
 //   ci-wait-check が slept:true・status:passed の stdout を返せば ci_pending で終わらず CI gate を passed で抜ける
 //   （object を組み立て直させる形では、転写の揺れで hook に拒否されて待機 0 秒の ci_pending になった。issue #1392）。
-// - ci-wait-check の実待機不成立（{stdout: ""} / null / throw / slept:false の stdout）は積算せず、同じ応答の status も
-//   採らずに ci_pending で終端する。
+// - ci-wait-check の実待機不成立（{stdout: ""} / null / throw / slept:false の stdout）は待機にも poll にも数えず、同じ応答の
+//   status も採らずに見送って次の ci-wait-check へ進む。見送りが gate ごとに CI_WAIT_MISS_TOLERANCE 回を超えたら
+//   ci_pending で終端する（GitHub の一時的な失敗 1 回で、通る CI を ci_pending にしない）。
 // - review が request-changes の round・security review が critical/major を返した round は ci-wait-check を起動せず fix へ進む
 //   （issue #1100）。
 
@@ -22,7 +23,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { makePrIterateSandbox, runWorkflowCapture, assertNoCrash, securityReviewHeadOf } from './test-helpers/vm-sandbox.mjs';
-import { CI_RELAY_STDOUT, checkCiCommand, ciWaitCheckPrompt } from './ci-check.mjs';
+import { CI_RELAY_STDOUT, CI_WAIT_MISS_TOLERANCE, checkCiCommand, ciWaitCheckPrompt } from './ci-check.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const prIteratePath = join(here, '..', '.claude', 'workflows', 'pr-iterate.js');
@@ -35,7 +36,10 @@ async function run(overrides, args) {
   return { result, error, calls };
 }
 
-const waitedPending = { slept: true, status: 'pending', passed: 0, failed: 0, pending: 1, skipped: 0, failed_checks: [] };
+const ciPending = { status: 'pending', passed: 0, failed: 0, pending: 1, skipped: 0, failed_checks: [] };
+const waitedPending = { slept: true, ...ciPending };
+const waitedPassed = { slept: true, status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [] };
+const waitLabels = (calls) => calls.filter((c) => c.label.startsWith('ci-wait-check#')).map((c) => c.label);
 
 test('[ci-wait-loop] pending → passed: ci-check#1 が pending、ci-wait-check#1.2（待機 + 判定の 1 spawn）が passed → lgtm、ci_wait_seconds=45 / ci_poll_attempts=2', async () => {
   const { result, error, calls } = await run({
@@ -160,21 +164,83 @@ for (const [name, response] of [
   ['JSON として読めない stdout', { stdout: `${WAIT_PASSED_STDOUT.slice(0, 40)}` }],
   ['件数の無い slept:true, status:passed の stdout', { stdout: '{"slept":true,"status":"passed"}' }],
 ]) {
-  test(`[ci-wait-loop] ci-wait-check が ${name} なら nominal 加算せず、その判定も採らずに即 ci_pending 終端する`, async () => {
+  test(`[ci-wait-loop] ci-wait-check が ${name} を返し続けるなら、nominal 加算せず判定も採らず、見送りの上限を超えた回で ci_pending 終端する`, async () => {
+    const overrides = { 'ci-check#1': ciPending };
+    for (let k = 2; k <= CI_WAIT_MISS_TOLERANCE + 2; k++) overrides[`ci-wait-check#1.${k}`] = response;
+    const { result, error, calls } = await run(overrides);
+
+    assert.equal(error, null, `run が throw した: ${error?.message}`);
+    assert.equal(result?.status, 'ci_pending', `実待機不成立が続けば ci_pending 終端すべきだが '${result?.status}' だった`);
+    assert.equal(result?.ci_wait_seconds, 0, `ci_wait_seconds は 0（実待機不成立を nominal 加算で隠さない）であるべきだが ${result?.ci_wait_seconds} だった`);
+    assert.equal(result?.ci_poll_attempts, 1, `ci_poll_attempts は 1（判定を返したのは ci-check#1 だけ）であるべきだが ${result?.ci_poll_attempts} だった`);
+    assert.deepEqual(waitLabels(calls), ['ci-wait-check#1.2', 'ci-wait-check#1.3', 'ci-wait-check#1.4'],
+      `見送り ${CI_WAIT_MISS_TOLERANCE} 回 + 上限を超えた 1 回で打ち切るべき`);
+  });
+
+  test(`[ci-wait-loop] ci-wait-check が 1 回だけ ${name} を返しても、次の ci-wait-check の passed で lgtm（見送った回は待機に数えない）`, async () => {
     const { result, error, calls } = await run({
-      'ci-check#1': { status: 'pending', passed: 0, failed: 0, pending: 1, skipped: 0, failed_checks: [] },
+      'ci-check#1': ciPending,
       'ci-wait-check#1.2': response,
+      'ci-wait-check#1.3': waitedPassed,
     });
 
     assert.equal(error, null, `run が throw した: ${error?.message}`);
-    assert.equal(result?.status, 'ci_pending', `実待機不成立で ci_pending 終端すべきだが '${result?.status}' だった`);
-    assert.equal(result?.ci_wait_seconds, 0, `ci_wait_seconds は 0（実待機不成立を nominal 加算で隠さない）であるべきだが ${result?.ci_wait_seconds} だった`);
-    assert.equal(result?.ci_poll_attempts, 1, `ci_poll_attempts は 1（ci-check#1 のみで打ち切り）であるべきだが ${result?.ci_poll_attempts} だった`);
-
-    const waitCheckCalls = calls.filter((c) => c.label.startsWith('ci-wait-check#'));
-    assert.equal(waitCheckCalls.length, 1, `実待機不成立の直後に打ち切り ci-wait-check は 1 回であるべきだが ${waitCheckCalls.length} 回だった`);
+    assert.equal(result?.status, 'lgtm', `1 回の実待機不成立で ci_pending にせず、次の判定で lgtm へ進むべきだが '${result?.status}' だった`);
+    assert.equal(result?.ci_wait_seconds, 45, `待機に数えるのは実待機を報告した 1 回だけであるべきだが ${result?.ci_wait_seconds} だった`);
+    assert.equal(result?.ci_poll_attempts, 2, `ci_poll_attempts は判定を返した 2 回であるべきだが ${result?.ci_poll_attempts} だった`);
+    assert.deepEqual(waitLabels(calls), ['ci-wait-check#1.2', 'ci-wait-check#1.3']);
   });
 }
+
+test('[ci-wait-loop] 見送りは gate の合計で数える: 間に判定を挟んだ 2 回は見送り、3 回目で ci_pending 終端する', async () => {
+  const twoMisses = {
+    'ci-check#1': ciPending,
+    'ci-wait-check#1.2': { stdout: '' },
+    'ci-wait-check#1.3': waitedPending,
+    'ci-wait-check#1.4': { stdout: '' },
+  };
+  const passed = await run({ ...twoMisses, 'ci-wait-check#1.5': waitedPassed });
+  assert.equal(passed.result?.status, 'lgtm', `見送り 2 回までは次の判定を採るべきだが '${passed.result?.status}' だった`);
+  assert.equal(passed.result?.ci_wait_seconds, 90);
+  assert.equal(passed.result?.ci_poll_attempts, 3);
+
+  const third = await run({ ...twoMisses, 'ci-wait-check#1.5': waitedPending, 'ci-wait-check#1.6': { stdout: '' }, 'ci-wait-check#1.7': waitedPassed });
+  assert.equal(third.result?.status, 'ci_pending', `3 回目の見送りで ci_pending 終端すべきだが '${third.result?.status}' だった`);
+  assert.equal(third.result?.ci_wait_seconds, 90);
+  assert.equal(third.result?.ci_poll_attempts, 3);
+  assert.deepEqual(waitLabels(third.calls), ['ci-wait-check#1.2', 'ci-wait-check#1.3', 'ci-wait-check#1.4', 'ci-wait-check#1.5', 'ci-wait-check#1.6'],
+    '上限を超えた回の後に ci-wait-check を起動しないべき');
+});
+
+test('[ci-wait-loop] 見送りは待機上限を延ばさない: 常に pending なら判定 7 回（270 秒）で ci_pending 終端し、spawn は見送りの分だけ増える', async () => {
+  const overrides = { 'ci-check#1': ciPending, 'ci-wait-check#1.2': { stdout: '' }, 'ci-wait-check#1.5': null };
+  for (const k of [3, 4, 6, 7, 8, 9, 10]) overrides[`ci-wait-check#1.${k}`] = waitedPending;
+  const { result, calls } = await run(overrides);
+
+  assert.equal(result?.status, 'ci_pending');
+  assert.equal(result?.ci_wait_seconds, 270, `待機の積算は上限 300 秒に収まる 270 秒であるべきだが ${result?.ci_wait_seconds} だった`);
+  assert.equal(result?.ci_poll_attempts, 7, `判定の回数は ciMaxPolls(300)=7 であるべきだが ${result?.ci_poll_attempts} だった`);
+  assert.equal(waitLabels(calls).length, 6 + CI_WAIT_MISS_TOLERANCE, 'ci-wait-check の spawn は判定 6 回 + 見送り 2 回');
+});
+
+test('[ci-wait-loop] 見送りの回数は gate ごとに数え直す: round 1 で 2 回見送った後でも round 2 の gate は 2 回まで見送る', async () => {
+  const { result, error, calls } = await run({
+    'ci-check#1': ciPending,
+    'ci-wait-check#1.2': { stdout: '' },
+    'ci-wait-check#1.3': { stdout: '' },
+    'ci-wait-check#1.4': { slept: true, status: 'failed', passed: 0, failed: 1, pending: 0, skipped: 0, failed_checks: [{ name: 'bats', bucket: 'fail', state: 'FAILURE' }] },
+    'ci-check#2': ciPending,
+    'ci-wait-check#2.2': { stdout: '' },
+    'ci-wait-check#2.3': { stdout: '' },
+    'ci-wait-check#2.4': waitedPassed,
+  });
+
+  assert.equal(error, null, `run が throw した: ${error?.message}`);
+  assert.equal(result?.status, 'lgtm', `round 2 の gate も 2 回まで見送って lgtm へ進むべきだが '${result?.status}' だった`);
+  assert.equal(result?.iterations, 2);
+  assert.equal(result?.ci_wait_seconds, 90);
+  assert.deepEqual(waitLabels(calls), ['ci-wait-check#1.2', 'ci-wait-check#1.3', 'ci-wait-check#1.4', 'ci-wait-check#2.2', 'ci-wait-check#2.3', 'ci-wait-check#2.4']);
+});
 
 test('[ci-wait-loop] ci-wait-check が slept:true かつ error なら従来どおり ci_error で終端し、待機は積算する', async () => {
   const { result, error } = await run({

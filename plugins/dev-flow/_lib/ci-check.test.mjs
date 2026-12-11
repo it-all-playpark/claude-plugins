@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { CI_POLL_SECONDS, CI_WAIT_CEILING_SECONDS, ciWaitCeiling, ciMaxPolls, CI_TURN_MARGIN, CI_RELAY_STDOUT, CI_STATUS_VALUES, ciRelayResult, ciCheckPrompt, ciWaitCheckPrompt, checkCiCommand, ciHeadRejectReason, isFullCommitSha, CI_VERIFY_POLL_SECONDS, ciVerifyPrompt, ciVerifyVerdict, CI_RELAY_FAILED, CI_WAIT_RELAY_FAILED } from './ci-check.mjs';
+import { CI_POLL_SECONDS, CI_WAIT_CEILING_SECONDS, CI_WAIT_MISS_TOLERANCE, ciWaitCeiling, ciMaxPolls, CI_TURN_MARGIN, CI_RELAY_STDOUT, CI_STATUS_VALUES, ciRelayResult, ciCheckPrompt, ciWaitCheckPrompt, checkCiCommand, ciHeadRejectReason, isFullCommitSha, CI_VERIFY_POLL_SECONDS, ciVerifyPrompt, ciVerifyVerdict, CI_RELAY_FAILED, CI_WAIT_RELAY_FAILED } from './ci-check.mjs';
 
 // ============================================================
 // 定数
@@ -108,6 +108,7 @@ test('[ci-check] script 側ループの定数: 既定の上限 CI_WAIT_CEILING_S
   assert.equal(CI_WAIT_CEILING_SECONDS, 300);
   assert.equal(CI_POLL_SECONDS, 45);
   assert.equal(ciMaxPolls(CI_WAIT_CEILING_SECONDS), 7);
+  assert.equal(CI_WAIT_MISS_TOLERANCE, 2);
 });
 
 test('[ci-check] ciMaxPolls: poll 回数の上限は待機上限から導き、待機の合計は上限を超えない', () => {
