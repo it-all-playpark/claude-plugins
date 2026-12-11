@@ -11,6 +11,8 @@
 //       implementer は commit しない）。作業ツリーは自分で読まない — テスト・ほかの判定と同じ tree を見る
 //   --save-diff: diff 全文を worktree の外の新しい一時ディレクトリ（os.tmpdir() 配下の dev-flow-security-review-XXXXXX）の
 //     pr.diff に書き、review_dir / diff_path を返す（pr-iterate の security-reviewer・Codex 経路の prep が読む）
+//     中身を外せる画像（_lib の elidedImages）があれば、同じディレクトリに pr.codex.diff（その画像を除いた diff）と
+//     pr.elided.json（外した画像の一覧）も書く。Codex 経路の prep だけが読む。用意に失敗したら書かない（prep は pr.diff を使う）
 //
 // stdout: JSON 1 行 {ok, target, reasons, file_count, head_sha, reviewer_context_changed, review_dir, diff_path, error?}
 //   reasons は固定の code と件数（`not_allowlisted:3` 等。_lib の reasonCodeCounts）だけで、ファイルパス・diff 由来の
@@ -25,6 +27,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   isReviewerContextPath, reviewerImportClosure, securityReviewScope, SECURITY_SCOPE_DIFF_ARGS, SECURITY_SCOPE_GIT_CONFIG,
+  parseRawDiff, elidedImageCandidates, elidedImages,
 } from '../security-review-scope.mjs'
 
 const emit = (obj, code = 0) => {
@@ -46,6 +49,50 @@ const git = (args, env = {}) => execFileSync('git', ['-C', worktree, ...SECURITY
   env: { ...process.env, ...env }, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
 })
 const gitText = (args, env) => git(args, env).toString('utf8').trim()
+
+// `git cat-file --batch` の出力（`<oid> <type> <size>\n<中身>\n` の並び。無い oid は `<oid> missing\n`）から oid → {type, size, head} を作る
+const readBlobHeads = (oids) => {
+  const out = new Map()
+  if (oids.length === 0) return out
+  const buf = execFileSync('git', ['-C', worktree, 'cat-file', '--batch'], {
+    input: `${oids.join('\n')}\n`, maxBuffer: 512 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  let pos = 0
+  for (const oid of oids) {
+    const nl = buf.indexOf(0x0a, pos)
+    if (nl < 0) throw new Error('cat-file: truncated')
+    const m = buf.subarray(pos, nl).toString('latin1').match(/^([0-9a-f]+) (\w+) (\d+)$/)
+    if (!m || m[1] !== oid) throw new Error('cat-file: unexpected header')
+    const size = Number(m[3])
+    if (buf.length < nl + 1 + size + 1) throw new Error('cat-file: truncated')
+    out.set(oid, { type: m[2], size, head: buf.subarray(nl + 1, nl + 1 + Math.min(size, 16)) })
+    pos = nl + 1 + size + 1
+  }
+  return out
+}
+
+// Codex 経路の入力（pr.codex.diff・pr.elided.json）を reviewDir に書く。中身を外すファイルは git の pathspec で除き、
+// 除いた後のファイル一覧が「全体 − 外した画像」と一致するときだけ書く（`a.png` を外す pathspec は `a.png/x.sh` にも当たる —
+// 画像をディレクトリに置き換える PR でコードを巻き込んで隠さない）。
+const ELIDE_PATHSPEC_BYTES_MAX = 100 * 1024
+const saveCodexInput = (reviewDir, from, to, names) => {
+  const records = parseRawDiff(git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', from, to]).toString('utf8'))
+  if (records == null) return
+  const candidates = elidedImageCandidates(records)
+  if (candidates.length === 0) return
+  const heads = readBlobHeads([...new Set(candidates.flatMap((c) => [c.oldOid, c.newOid]).filter((x) => x != null))])
+  const elided = elidedImages(candidates, (oid) => heads.get(oid) ?? null)
+  if (elided.length === 0) return
+  const pathspec = ['--', ':(top)', ...elided.map((e) => `:(top,exclude,literal)${e.path}`)]
+  if (pathspec.reduce((n, x) => n + Buffer.byteLength(x) + 1, 0) > ELIDE_PATHSPEC_BYTES_MAX) return
+  const rest = git(['diff', ...SECURITY_SCOPE_DIFF_ARGS, '--name-only', '-z', from, to, ...pathspec]).toString('utf8').split('\u0000').filter((x) => x !== '')
+  const dropped = new Set(elided.map((e) => e.path))
+  const expected = names.filter((n) => !dropped.has(n))
+  if (dropped.size !== elided.length || rest.length !== expected.length || rest.some((n, i) => n !== expected[i])) return
+  const patch = git(['diff', ...SECURITY_SCOPE_DIFF_ARGS, from, to, ...pathspec])
+  writeFileSync(join(reviewDir, 'pr.codex.diff'), patch, { flag: 'wx' })
+  writeFileSync(join(reviewDir, 'pr.elided.json'), `${JSON.stringify(elided)}\n`, { flag: 'wx' })
+}
 
 let result
 try {
@@ -107,6 +154,8 @@ try {
     reviewDir = mkdtempSync(join(tmpdir(), 'dev-flow-security-review-'))
     diffPath = join(reviewDir, 'pr.diff')
     writeFileSync(diffPath, patchBuf, { flag: 'wx' })
+    // 失敗しても review は pr.diff 全文で回せるので、判定の結果（ok / target）は変えない
+    try { saveCodexInput(reviewDir, from, to, names) } catch { /* pr.codex.diff / pr.elided.json を書かない */ }
   }
   result = { ok: true, target: scope.target, reasons: scope.codes, file_count: names.length, head_sha: headSha, reviewer_context_changed: scope.reviewer_context_changed, review_dir: reviewDir, diff_path: diffPath }
 } catch {

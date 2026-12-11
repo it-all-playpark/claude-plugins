@@ -108,6 +108,50 @@ write_prev_result() {
     [ ! -e "$TMP_P/dev-flow-security-review-NoDf01/prompt.md" ]
 }
 
+# security-review-scope --save-diff が中身を外した画像の一覧（第 1 引数の JSON）と、その画像を除いた diff を保存先に置く
+write_elided() {
+    printf '%s\n' "$1" >"$D/pr.elided.json"
+    printf 'diff --git a/src/x.sh b/src/x.sh\n+echo CODE-ONLY\n' >"$D/pr.codex.diff"
+}
+ELIDED_OK='[{"path":"shots/a b.png","status":"M","kind":"png","old_oid":"1111111111111111111111111111111111111111","old_size":10,"new_oid":"2222222222222222222222222222222222222222","new_size":12}]'
+
+@test "pr.elided.json があれば pr.codex.diff を diff にし、外した画像の一覧を DATA 区間に入れる（pr.diff は使わない）" {
+    write_elided "$ELIDED_OK"
+    run bash "$BIN" "$D" "$HEAD_SHA" 5
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '. == {ok: true}'
+    [ "$(tail -n 2 "$D/prompt.md")" = "$(cat "$D/pr.codex.diff")" ]
+    ! grep -qF 'echo "$1" | sh' "$D/prompt.md"
+    sed -n 's/^elided_images: //p' "$D/prompt.md" | jq -e --argjson want "$ELIDED_OK" '. == $want'
+    grep -qF -- '- elided_images: diff から中身を省いた画像ファイル' "$D/prompt.md"
+}
+
+@test "pr.elided.json が無ければ prompt に elided_images を入れず pr.diff 全文を使う（pr.codex.diff だけあっても使わない）" {
+    printf 'diff --git a/src/x.sh b/src/x.sh\n+echo CODE-ONLY\n' >"$D/pr.codex.diff"
+    run bash "$BIN" "$D" "$HEAD_SHA" 5
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '. == {ok: true}'
+    [ "$(tail -n 2 "$D/prompt.md")" = "$(cat "$D/pr.diff")" ]
+    ! grep -qF 'elided_images' "$D/prompt.md"
+}
+
+@test "pr.elided.json を読めない・形が合わない・pr.codex.diff が無いなら diff_unavailable で何も書かない（全文に戻さない）" {
+    for bad in 'not json' '[]' '{"path":"a.png"}' '[{"path":"a.svg","status":"M","kind":"svg","old_oid":"1111111111111111111111111111111111111111","old_size":1,"new_oid":"2222222222222222222222222222222222222222","new_size":1}]'; do
+        rm -rf "$D/pr.elided.json" "$D/pr.codex.diff"
+        write_elided "$bad"
+        run bash "$BIN" "$D" "$HEAD_SHA" 5
+        [ "$status" -eq 0 ]
+        echo "$output" | jq -e '. == {ok: false, error: "diff_unavailable"}'
+        [ ! -e "$D/prompt.md" ] && [ ! -e "$D/schema.json" ] && [ ! -e "$D/cwd" ]
+    done
+    rm -f "$D/pr.codex.diff"
+    printf '%s\n' "$ELIDED_OK" >"$D/pr.elided.json"
+    run bash "$BIN" "$D" "$HEAD_SHA" 5
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '. == {ok: false, error: "diff_unavailable"}'
+    [ ! -e "$D/prompt.md" ]
+}
+
 @test "引数不正は exit 2" {
     run bash "$BIN" "$D" "$HEAD_SHA"
     [ "$status" -eq 2 ]

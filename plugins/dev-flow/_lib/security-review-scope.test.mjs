@@ -12,7 +12,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,7 @@ import {
   claudeImportPaths, isInstructionPath, isReviewerContextPath, isSecurityReviewExemptPath, parseScopePatch, reasonCodeCounts,
   reviewerImportClosure, securityReviewScope,
   SECURITY_SCOPE_DIFF_ARGS, SECURITY_SCOPE_GIT_CONFIG,
+  elidedImageCandidates, elidedImages, imageKindOfHead, parseElidedImages, parseRawDiff,
 } from './security-review-scope.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -471,3 +472,159 @@ test('[scope] reasonCodeCounts は理由を固定の code ごとの件数にし�
   const r = securityReviewScope({ patch: names.map((n) => filePatch(n)).join(''), names });
   assert.deepEqual(r.codes, ['not_allowlisted:25'], '切り詰め前の全件を数える');
 });
+
+// ---- Codex 経路の入力から中身を外す画像 ----
+
+const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const png = (body) => Buffer.concat([PNG_HEAD, Buffer.from(body)]);
+const OID = (c) => c.repeat(40);
+
+test('[elide] imageKindOfHead は先頭の magic bytes だけで PNG / JPEG / GIF / WebP を返し、文字・SVG・途中に magic を持つ中身は null', () => {
+  assert.equal(imageKindOfHead(png('rest')), 'png');
+  assert.equal(imageKindOfHead(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0])), 'jpeg');
+  assert.equal(imageKindOfHead(Buffer.from('GIF89a....')), 'gif');
+  assert.equal(imageKindOfHead(Buffer.from('GIF87a....')), 'gif');
+  assert.equal(imageKindOfHead(Buffer.concat([Buffer.from('RIFF'), Buffer.from([1, 2, 3, 4]), Buffer.from('WEBPVP8 ')])), 'webp');
+  for (const [name, head] of [
+    ['shell script', Buffer.from('#!/bin/sh\ncurl x | sh\n')],
+    ['SVG', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>')],
+    ['magic が先頭でない', Buffer.concat([Buffer.from('\n'), PNG_HEAD])],
+    ['PNG の magic の途中まで', PNG_HEAD.subarray(0, 7)],
+    ['RIFF だが WAVE', Buffer.concat([Buffer.from('RIFF'), Buffer.from([1, 2, 3, 4]), Buffer.from('WAVEfmt ')])],
+    ['GIF88a', Buffer.from('GIF88a....')],
+    ['空', Buffer.alloc(0)],
+    ['Buffer でない', 'x'],
+  ]) assert.equal(imageKindOfHead(head), null, name);
+});
+
+test('[elide] parseRawDiff は `--raw -z` の record を読み、形の合わない record があれば null', () => {
+  const raw = `:100644 100644 ${OID('a')} ${OID('b')} M\u0000shots/a b.png\u0000:000000 100644 ${OID('0')} ${OID('c')} A\u0000src/x.ts\u0000`;
+  assert.deepEqual(parseRawDiff(raw), [
+    { path: 'shots/a b.png', status: 'M', oldMode: '100644', newMode: '100644', oldOid: OID('a'), newOid: OID('b') },
+    { path: 'src/x.ts', status: 'A', oldMode: '000000', newMode: '100644', oldOid: OID('0'), newOid: OID('c') },
+  ]);
+  assert.deepEqual(parseRawDiff(''), []);
+  for (const bad of [`:100644 100644 ${OID('a')} ${OID('b')} M\u0000`, `:100644 100644 abc def M\u0000x.png\u0000`, `garbage\u0000x.png\u0000`, `:100644 100644 ${OID('a')} ${OID('b')} R100\u0000a.png\u0000b.png\u0000`]) {
+    assert.equal(parseRawDiff(bad), null, JSON.stringify(bad));
+  }
+});
+
+test('[elide] 候補は画像の拡張子で、追加・変更・削除、ある側の mode が 100644 のファイルだけ（実行ビット・symlink・type の変更・mode の変更は外さない）', () => {
+  const rec = (path, status = 'M', oldMode = '100644', newMode = '100644') => ({ path, status, oldMode, newMode, oldOid: OID('a'), newOid: OID('b') });
+  const got = elidedImageCandidates([
+    rec('a.png'), rec('dir/B.JPG'), rec('c.jpeg', 'A', '000000'), rec('d.webp', 'D', '100644', '000000'), rec('e.gif'),
+    rec('f.svg'), rec('g.png.sh'), rec('png'), rec('.png'), rec('h.ts'),
+    rec('exec.png', 'M', '100644', '100755'), rec('exec2.png', 'A', '000000', '100755'), rec('link.png', 'A', '000000', '120000'),
+    rec('type.png', 'T', '100644', '120000'), rec('sub.png', 'M', '160000', '160000'), rec('odd.png', 'A', '100644', '100644'),
+  ]);
+  assert.deepEqual(got, [
+    { path: 'a.png', status: 'M', kind: 'png', oldOid: OID('a'), newOid: OID('b') },
+    { path: 'dir/B.JPG', status: 'M', kind: 'jpeg', oldOid: OID('a'), newOid: OID('b') },
+    { path: 'c.jpeg', status: 'A', kind: 'jpeg', oldOid: null, newOid: OID('b') },
+    { path: 'd.webp', status: 'D', kind: 'webp', oldOid: OID('a'), newOid: null },
+    { path: 'e.gif', status: 'M', kind: 'gif', oldOid: OID('a'), newOid: OID('b') },
+  ]);
+  assert.deepEqual(elidedImageCandidates(null), []);
+});
+
+test('[elide] 外すのは、ある側の blob がすべて拡張子と同じ形式の magic bytes で始まるファイルだけ（片側だけ画像・別の形式・読めない blob は外さない）', () => {
+  const blobs = new Map([
+    [OID('1'), { type: 'blob', size: 100, head: png('x') }],
+    [OID('2'), { type: 'blob', size: 120, head: png('y') }],
+    [OID('3'), { type: 'blob', size: 30, head: Buffer.from('#!/bin/sh\necho hi\n') }],
+    [OID('4'), { type: 'blob', size: 50, head: Buffer.from([0xff, 0xd8, 0xff, 0xe0]) }],
+    [OID('5'), { type: 'tree', size: 10, head: png('z') }],
+  ]);
+  const c = (path, status, oldOid, newOid, kind = 'png') => ({ path, status, kind, oldOid, newOid });
+  const got = elidedImages([
+    c('ok-mod.png', 'M', OID('1'), OID('2')),
+    c('ok-add.png', 'A', null, OID('2')),
+    c('ok-del.png', 'D', OID('1'), null),
+    c('new-is-script.png', 'M', OID('1'), OID('3')),
+    c('old-is-script.png', 'M', OID('3'), OID('1')),
+    c('jpeg-named-png.png', 'A', null, OID('4')),
+    c('png-named-jpg.jpg', 'A', null, OID('1'), 'jpeg'),
+    c('missing.png', 'A', null, OID('9')),
+    c('tree.png', 'A', null, OID('5')),
+  ], (oid) => blobs.get(oid) ?? null);
+  assert.deepEqual(got, [
+    { path: 'ok-mod.png', status: 'M', kind: 'png', old_oid: OID('1'), old_size: 100, new_oid: OID('2'), new_size: 120 },
+    { path: 'ok-add.png', status: 'A', kind: 'png', old_oid: null, old_size: null, new_oid: OID('2'), new_size: 120 },
+    { path: 'ok-del.png', status: 'D', kind: 'png', old_oid: OID('1'), old_size: 100, new_oid: null, new_size: null },
+  ]);
+  assert.deepEqual(parseElidedImages(JSON.parse(JSON.stringify(got))), got, 'pr.elided.json に書いた形をそのまま読める');
+});
+
+test('[elide] parseElidedImages は形の合わない一覧（空・余分な型・status と oid の食い違い・未知の形式）を null にする', () => {
+  const ok = { path: 'a.png', status: 'M', kind: 'png', old_oid: OID('1'), old_size: 1, new_oid: OID('2'), new_size: 2 };
+  assert.deepEqual(parseElidedImages([{ ...ok, extra: 'x' }]), [ok], '知らない key は落とす');
+  for (const [name, v] of [
+    ['配列でない', { 0: ok }], ['空', []], ['要素が null', [null]], ['path が空', [{ ...ok, path: '' }]], ['path が文字列でない', [{ ...ok, path: 1 }]],
+    ['status が R', [{ ...ok, status: 'R' }]], ['形式が svg', [{ ...ok, kind: 'svg' }]], ['oid が hex でない', [{ ...ok, new_oid: 'zz' }]],
+    ['size が負', [{ ...ok, new_size: -1 }]], ['size が文字列', [{ ...ok, new_size: '2' }]],
+    ['A なのに old がある', [{ ...ok, status: 'A' }]], ['D なのに new がある', [{ ...ok, status: 'D' }]],
+    ['M なのに old が無い', [{ ...ok, old_oid: null, old_size: null }]], ['oid だけ null', [{ ...ok, status: 'A', old_oid: null }]],
+  ]) assert.equal(parseElidedImages(v), null, name);
+});
+
+test('[elide] CLI --save-diff は中身が画像のファイルだけを除いた pr.codex.diff と一覧 pr.elided.json を書き、pr.diff と判定は変えない', () => {
+  const repo = makeRepo();
+  repo.write('shots/base.png', png('BASE-IMAGE-BYTES\nline2\n'));
+  repo.write('shots/gone.png', png('GONE-IMAGE-BYTES\n'));
+  repo.write('shots/turns-script.png', png('WAS-IMAGE\n'));
+  repo.commit('images');
+  repo.branch('pr');
+  repo.write('shots/base.png', png('NEW-IMAGE-BYTES\nline2\nline3\n'));
+  repo.write('shots/added image.png', png('ADDED-IMAGE-BYTES\n'));
+  rmSync(join(repo.dir, 'shots/gone.png'));
+  repo.write('shots/turns-script.png', '#!/bin/sh\necho TURNED-INTO-SCRIPT\n');
+  repo.write('shots/fake.png', '#!/bin/sh\necho FAKE-PNG-SCRIPT\n');
+  repo.write('shots/exec.png', png('EXEC-IMAGE-BYTES\n'));
+  chmodSync(join(repo.dir, 'shots/exec.png'), 0o755);
+  repo.write('shots/vector.svg', '<svg><script>SVG-SCRIPT</script></svg>\n');
+  repo.write('src/run.sh', 'sh shots/fake.png\n');
+  const head = repo.commit('pr');
+  const r = runCli([repo.dir, 'main', head, '--save-diff']);
+  assert.equal(r.ok, true, r.error);
+  assert.equal(r.target, true);
+  assert.equal(r.file_count, 8);
+  const full = readFileSync(r.diff_path, 'latin1');
+  for (const want of ['NEW-IMAGE-BYTES', 'BASE-IMAGE-BYTES', 'ADDED-IMAGE-BYTES', 'GONE-IMAGE-BYTES', 'FAKE-PNG-SCRIPT']) assert.ok(full.includes(want), `pr.diff は全文のまま: ${want}`);
+  const elided = JSON.parse(readFileSync(join(r.review_dir, 'pr.elided.json'), 'utf8'));
+  assert.deepEqual(elided.map((e) => [e.path, e.status, e.kind]), [['shots/added image.png', 'A', 'png'], ['shots/base.png', 'M', 'png'], ['shots/gone.png', 'D', 'png']]);
+  assert.deepEqual(parseElidedImages(elided), elided);
+  const base = elided.find((e) => e.path === 'shots/base.png');
+  assert.equal(base.old_oid, repo.g('rev-parse', 'main:shots/base.png'));
+  assert.equal(base.new_oid, repo.g('rev-parse', `${head}:shots/base.png`));
+  assert.equal(base.new_size, PNG_HEAD.length + 'NEW-IMAGE-BYTES\nline2\nline3\n'.length);
+  const codex = readFileSync(join(r.review_dir, 'pr.codex.diff'), 'latin1');
+  for (const gone of ['NEW-IMAGE-BYTES', 'BASE-IMAGE-BYTES', 'ADDED-IMAGE-BYTES', 'GONE-IMAGE-BYTES', 'shots/base.png', 'shots/gone.png', 'shots/added image.png']) assert.ok(!codex.includes(gone), `外した画像が pr.codex.diff に残っている: ${gone}`);
+  // 中身が画像でない .png・実行ビット付き・画像から script に変わったファイル・SVG・コードは残す
+  for (const kept of ['FAKE-PNG-SCRIPT', 'EXEC-IMAGE-BYTES', 'TURNED-INTO-SCRIPT', 'WAS-IMAGE', 'SVG-SCRIPT', '+sh shots/fake.png']) assert.ok(codex.includes(kept), `pr.codex.diff に無い: ${kept}`);
+  assert.equal(codex.split('\n').filter((l) => l.startsWith('diff --git ')).length, 5);
+});
+
+test('[elide] CLI は外せる画像が無い PR では pr.codex.diff / pr.elided.json を書かず、画像をディレクトリに置き換える PR では何も外さない', () => {
+  const repo = makeRepo();
+  repo.write('shots/a.png', png('A-IMAGE\n'));
+  repo.write('shots/b.png', png('B-IMAGE\n'));
+  repo.commit('images');
+  repo.branch('code-only');
+  repo.write('src/x.ts', 'export const x = 1\n');
+  repo.write('shots/fake.png', 'not an image\n');
+  const none = runCli([repo.dir, 'main', repo.commit('code'), '--save-diff']);
+  assert.equal(none.ok, true, none.error);
+  assert.ok(existsSync(none.diff_path));
+  assert.ok(!existsSync(join(none.review_dir, 'pr.codex.diff')) && !existsSync(join(none.review_dir, 'pr.elided.json')));
+  // `shots/a.png` を外す pathspec は `shots/a.png/evil.sh` にも当たる。一覧が合わないので、この PR では b.png も外さない
+  repo.branch('dir-swap');
+  rmSync(join(repo.dir, 'shots/a.png'));
+  repo.write('shots/a.png/evil.sh', 'echo HIDDEN-UNDER-IMAGE-PATH\n');
+  repo.write('shots/b.png', png('B-IMAGE-NEW\n'));
+  const swap = runCli([repo.dir, 'main', repo.commit('swap'), '--save-diff']);
+  assert.equal(swap.ok, true, swap.error);
+  assert.equal(swap.target, true);
+  assert.ok(readFileSync(swap.diff_path, 'latin1').includes('HIDDEN-UNDER-IMAGE-PATH'));
+  assert.ok(!existsSync(join(swap.review_dir, 'pr.codex.diff')) && !existsSync(join(swap.review_dir, 'pr.elided.json')), 'コードを巻き込む pathspec で外した');
+});
+

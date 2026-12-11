@@ -5,6 +5,8 @@
 // Usage:
 //   node security-review-codex-prep.mjs <review_dir> <head_sha> <pr> [--verify-from <prev_review_dir>]
 //     review_dir: security-review-scope --save-diff が作った保存先（dev-flow-security-review-XXXXXX。pr.diff を持つ）
+//       pr.elided.json（scope が中身を外した画像の一覧）があれば、diff は pr.diff ではなく pr.codex.diff（その画像を除いた diff）を
+//       使い、一覧を prompt に入れる。一覧か pr.codex.diff を読めなければ diff_unavailable（全文に戻さず、その round は Claude 経路）
 //     --verify-from: 前回の Codex の review の保存先。その result.json の critical/major を verify_items にする
 //
 // 書くもの: <review_dir>/prompt.md（codexSecurityReviewPrompt + diff）・<review_dir>/schema.json（strict 形。reviewed_sha は head_sha の 1 値）・空の <review_dir>/cwd/
@@ -14,6 +16,7 @@
 import { readFileSync, writeFileSync, mkdirSync, lstatSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { codexSecurityReviewPrompt, codexResultVerdict, isCodexArgPath, headBoundSecurityReviewSchemas } from '../security-review.mjs'
+import { parseElidedImages } from '../security-review-scope.mjs'
 
 const emit = (obj, code = 0) => {
   process.stdout.write(`${JSON.stringify(obj)}\n`)
@@ -52,15 +55,22 @@ if (verifyFrom != null) {
 }
 
 let diff
+let elidedImages = []
 try {
-  diff = readFileSync(join(reviewDir, 'pr.diff'), 'utf8')
+  if (existsSync(join(reviewDir, 'pr.elided.json'))) {
+    elidedImages = parseElidedImages(JSON.parse(readFileSync(join(reviewDir, 'pr.elided.json'), 'utf8')))
+    diff = readFileSync(join(reviewDir, 'pr.codex.diff'), 'utf8')
+  } else {
+    diff = readFileSync(join(reviewDir, 'pr.diff'), 'utf8')
+  }
 } catch {
   fail('diff_unavailable')
 }
+if (elidedImages == null) fail('diff_unavailable')
 
 try {
   writeFileSync(join(reviewDir, 'schema.json'), `${JSON.stringify(headBoundSecurityReviewSchemas(headSha).codex)}\n`, { flag: 'wx' })
-  writeFileSync(join(reviewDir, 'prompt.md'), codexSecurityReviewPrompt({ pr, headSha, verifyItems, diff }), { flag: 'wx' })
+  writeFileSync(join(reviewDir, 'prompt.md'), codexSecurityReviewPrompt({ pr, headSha, verifyItems, diff, elidedImages }), { flag: 'wx' })
   mkdirSync(join(reviewDir, 'cwd'))
 } catch {
   fail('write_failed')
