@@ -1594,6 +1594,7 @@ function ciWaitCeiling(raw) {
 function ciMaxPolls(ceilingSeconds) {
   return Math.floor(ceilingSeconds / CI_POLL_SECONDS) + 1;
 }
+const CI_WAIT_MISS_TOLERANCE = 2;
 const CI_RELAY_STDOUT = {
   type: 'object',
   required: ['stdout'],
@@ -3114,21 +3115,28 @@ let ciVerifyPolls = 0          // 同上の判定 spawn 回数
 // CI_VERIFY.checks の完了を待つ（review ⇄ fix の round の CI 待ちとは別ループ）。1 回目は待たずに判定し、
 // 2 回目以降は CI_VERIFY_POLL_SECONDS 待ってから判定する（ci-verify#i.k。1 spawn = 1 判定）。次の待ちを足すと
 // CI_VERIFY.wait_ceiling_seconds を超える時点で pending で打ち切る。待機の不成立（slept:true 以外）は ci-wait-check と
-// 同じく積算せず pending で打ち切る。返り値 { verdict: 'passed'|'failed'|'pending'|'error', eff, waited, polls }。
+// 同じく積算せずに見送って次の待ちへ進み、CI_WAIT_MISS_TOLERANCE 回を超えたら pending で打ち切る。
+// 返り値 { verdict: 'passed'|'failed'|'pending'|'error', eff, waited, polls }。
 async function waitCiVerify(iteration) {
   let waited = 0
   let polls = 0
+  let misses = 0
   let eff = null
   for (;;) {
     const seconds = polls === 0 ? 0 : CI_VERIFY_POLL_SECONDS
-    const label = `ci-verify#${iteration}.${polls + 1}`
+    const label = `ci-verify#${iteration}.${polls + misses + 1}`
     const res = ciRelayResult(await failOpenAgent(
       ciVerifyPrompt({ pr: PR, repo: REPO, checks: CI_VERIFY.checks, seconds }),
       { agentType: 'stdout-relay', schema: CI_RELAY_STDOUT, label, phase: 'Iterate' },
     ), { wait: seconds > 0 })
     if (seconds > 0 && res.slept !== true) {
-      log(`⚠️ iteration ${iteration}: ${label} が実待機を報告しなかった（中継が stdout を返さないか slept=false）— 積算せず ci-verify を pending で打ち切る（累積 ${waited}s / poll ${polls} 回）`)
-      return { verdict: 'pending', eff, waited, polls }
+      misses += 1
+      if (misses > CI_WAIT_MISS_TOLERANCE) {
+        log(`⚠️ iteration ${iteration}: ${label} が実待機を報告しなかった（中継が stdout を返さないか slept=false）— 見送りの上限 ${CI_WAIT_MISS_TOLERANCE} 回を超えたので ci-verify を pending で打ち切る（累積 ${waited}s / poll ${polls} 回）`)
+        return { verdict: 'pending', eff, waited, polls }
+      }
+      log(`⚠️ iteration ${iteration}: ${label} が実待機を報告しなかった（中継が stdout を返さないか slept=false）— 積算せず次の待ちへ（見送り ${misses}/${CI_WAIT_MISS_TOLERANCE} 回）`)
+      continue
     }
     polls += 1
     waited += seconds
@@ -3952,16 +3960,18 @@ for (i = 1; i <= MAX; i++) {
     // 待機は nominal 積算（ci-wait-check 成功回数 × CI_POLL_SECONDS）で、次の wait を足すと
     // CI_WAIT_CEILING を超える時点で打ち切り、最後の判定（pending）で ci_pending 終端へ流す
     // （spawn 回数の上限 CI_GATE_MAX_POLLS は ceiling から導出した同値の guard。ループ条件を変えても
-    // exec-proxy.md の「spawn 回数は ciMaxPolls(上限) で有界」が黙って崩れないよう明示する）。
+    // exec-proxy.md の「spawn 回数は ciMaxPolls + CI_WAIT_MISS_TOLERANCE で有界」が黙って崩れないよう明示する）。
     // ci-wait-check の応答は slept===true のときだけ加算し判定を採る: null / throw / slept:false は
     // 実待機が成立していない証拠であり、nominal に加算すると実待機ゼロのまま poll を消費し尽くして
-    // 誤った ci_wait_seconds を報告する。待機失敗を検出した時点で即座に ci_pending 終端へ流す
-    // （直前の pending 判定を維持し、poll も数えずにループを抜ける）。
+    // 誤った ci_wait_seconds を報告する。そういう回は待機にも poll にも数えずに見送り、次の ci-wait-check へ進む
+    // （GitHub の一時的な失敗 1 回で、通る CI を ci_pending にしない）。見送りが gate ごとに
+    // CI_WAIT_MISS_TOLERANCE 回を超えたら、直前の pending 判定のまま ci_pending 終端へ流す。
     // waited_seconds / poll_attempts の値は check-ci accounting と同じ意味（(N-1)×M / N）だが積算主体は script。
     let ci = null
     let ciEff = null
     let gateWaited = 0   // この gate の nominal 累積待機秒
     let gatePolls = 0    // この gate の判定 spawn（ci-check + 実待機が成立した ci-wait-check）回数
+    let gateMisses = 0   // この gate で見送った ci-wait-check（実待機を報告しなかった回）の数
     // 並列 ci-check は round 冒頭（fix push 直後）に取るので、head_sha が一致しても GitHub が新 head の
     // check を未登録なだけで no_checks が返り得る。no_checks は passed 扱いで lgtm を確定させるため、
     // LGTM gate では並列分の no_checks を採らず review の後の直列 ci-check で取り直す（CI 未検証の lgtm を防ぐ）。
@@ -3974,14 +3984,19 @@ for (i = 1; i <= MAX; i++) {
         gatePolls = 1
         ci = await firstCiCheck(i, gateAdopted, ciParallelLaunched)
       } else {
-        const waitLabel = `ci-wait-check#${i}.${gatePolls + 1}`
+        const waitLabel = `ci-wait-check#${i}.${gatePolls + gateMisses + 1}`
         const waitResult = ciRelayResult(await failOpenAgent(
           ciWaitCheckPrompt({ pr: PR, repo: REPO, seconds: CI_POLL_SECONDS, exclude: CI_EXCLUDE }),
           { agentType: 'stdout-relay', schema: CI_RELAY_STDOUT, label: waitLabel, phase: 'Iterate' },
         ), { wait: true })
         if (waitResult.slept !== true) {
-          log(`⚠️ iteration ${i}: ${waitLabel} が実待機を報告しなかった（中継が stdout を返さないか slept=false）— 実待機ゼロを nominal 加算で隠さず ci_pending で終端（累積 ${gateWaited}s / poll ${gatePolls} 回）`)
-          break
+          gateMisses += 1
+          if (gateMisses > CI_WAIT_MISS_TOLERANCE) {
+            log(`⚠️ iteration ${i}: ${waitLabel} が実待機を報告しなかった（中継が stdout を返さないか slept=false）— 見送りの上限 ${CI_WAIT_MISS_TOLERANCE} 回を超えたので ci_pending で終端（累積 ${gateWaited}s / poll ${gatePolls} 回）`)
+            break
+          }
+          log(`⚠️ iteration ${i}: ${waitLabel} が実待機を報告しなかった（中継が stdout を返さないか slept=false）— 待機にも判定にも数えず次の ci-wait-check へ（見送り ${gateMisses}/${CI_WAIT_MISS_TOLERANCE} 回）`)
+          continue
         }
         gatePolls += 1
         gateWaited += CI_POLL_SECONDS
