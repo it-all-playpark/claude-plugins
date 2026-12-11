@@ -7,6 +7,8 @@ import type { HostExecApproved } from '../types'
 // sandbox で動かないコマンドを、Claude が人間に「これ実行して」と
 // 頼む代わりに呼べるツール `mcp__host-exec__run` を追加する。
 // 続くコマンドは `steps` で 1 回の承認にまとめ、順に実行して失敗したところで止める。
+// 呼び出しには Claude Code の権限チェック（ルール・モード・auto mode の判定）を先に通し、
+// 許可された呼び出しにだけ tool.run で答える。
 //
 //   ゲート1: 拒否パターン（静的チェック。全ステップ）
 //   ゲート2: 実行承認（ダイアログ）。人間が「このセッションでは同じコマンドを聞かない」を
@@ -389,7 +391,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('tool.call', { tool: 'mcp__host-exec__run' }, async ($, e) => {
+  // tool.call で答えると権限チェックの前に答えることになり、呼び出しは「許可された」ものにならない。
+  // Claude Code の sec-default は、許可されていない呼び出しの入力を mod が $.process.run で起動するのを
+  // `this repeats a Bash call that is not allowed; serve an allowed call at tool.run` で拒否するので、
+  // 権限チェックを通った後の tool.run で答える（権限チェックが拒否した呼び出しは何も実行しない）
+  on('tool.run', { tool: 'mcp__host-exec__run' }, async ($, e) => {
     const input = e as unknown as { argv?: unknown; steps?: unknown; cwd?: unknown; reason?: unknown; timeoutSec?: unknown }
     if ((input.argv == null) === (input.steps == null)) {
       return { deny: 'host-exec: pass exactly one of argv (one command) or steps (several commands).' }
