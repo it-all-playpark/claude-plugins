@@ -12,6 +12,9 @@
 # --lockfile-only / --skip-custom are forwarded verbatim to detect-and-install.sh
 # (see that script for semantics).
 #
+# --path: pr-iterate wrapper (pr-iterate/SKILL.md) の deps 段が `--path <WT> --lockfile-only --skip-custom` で呼ぶ
+# （--setup と同じ flag。pr-iterate の workflow は deps を受け取らないので、detect-and-install の JSON をそのまま出す）。
+#
 # --setup (issue #868): dev-flow wrapper (dev-flow/SKILL.md) の deps 段。dev-flow-prerun が書いた
 # <WT>/.devflow-tmp/prerun-setup.json を読み、その worktree に `--lockfile-only --skip-custom` で install して、
 # setup に deps（{ok, note}）と epoch_end（install 完了後の時刻）を足し、hooks_not_running を install 後の状態で

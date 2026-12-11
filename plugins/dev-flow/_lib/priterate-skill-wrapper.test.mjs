@@ -1,5 +1,5 @@
 // pr-iterate/SKILL.md（/pr-iterate 単体起動の wrapper skill。issue #828）が isolation preflight を
-// prerun → EnterWorktree → Workflow 起動の順で呼び出し元セッションへ届けることを source-string で pin する。
+// prerun → EnterWorktree → deps install → Workflow 起動の順で呼び出し元セッションへ届けることを source-string で pin する。
 //
 // 背景: 単体起動で Workflow を直接起動すると、pr-iterate.js が haiku に gh pr view を転写させる pr-meta と
 // isolation-cleanup を毎回 spawn し、isolation probe が written:false なら人間に worktree 作成と EnterWorktree を
@@ -26,14 +26,41 @@ test('[priterate-skill-wrapper] pr-iterate/SKILL.md が存在し、skill 名は 
 const src = existsSync(skillPath) ? readFileSync(skillPath, 'utf8') : '';
 const steps = src.slice(src.indexOf('## Preflight 手順'));
 
-test('[priterate-skill-wrapper] prerun → EnterWorktree → Workflow 起動の順に実行する', () => {
+const DEPS_CMD = 'ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom';
+
+test('[priterate-skill-wrapper] prerun → EnterWorktree → deps install → Workflow 起動の順に実行する', () => {
   const prerun = steps.indexOf('`pr-iterate-prerun <PR>`');
   const enter = steps.indexOf("EnterWorktree({ path: '<prerun 出力の worktree>' })");
+  const deps = steps.indexOf(DEPS_CMD);
   const launch = steps.indexOf("Workflow({ name: 'dev-flow:pr-iterate-run'");
   assert.ok(prerun >= 0, 'prerun（bare 名 pr-iterate-prerun <PR>）の手順が無い');
   assert.ok(enter >= 0, 'EnterWorktree の手順が無い');
+  assert.ok(deps >= 0, `deps install（\`${DEPS_CMD}\`）の手順が無い`);
   assert.ok(launch >= 0, "namespaced 名 dev-flow:pr-iterate-run での Workflow 起動が無い");
-  assert.ok(prerun < enter && enter < launch, `順序が prerun → EnterWorktree → Workflow でない: ${prerun}, ${enter}, ${launch}`);
+  assert.ok(prerun < enter && enter < deps && deps < launch,
+    `順序が prerun → EnterWorktree → deps install → Workflow でない: ${prerun}, ${enter}, ${deps}, ${launch}`);
+});
+
+// 単体起動で新しく作られる worktree の node_modules は、無いか main checkout への symlink（Claude Code の
+// worktree.symlinkDirectories）。入れずに進むと、対象 repo の pre-push hook・基準画像の撮影・review のテスト実行が落ちる。
+// install は PR head の postinstall を走らせるので、repo の任意コードを実行しない prerun の子にしない（dev-flow の deps 段と同じ）。
+// 入れられなくても review ⇄ fix は回せるので、結果では止めない。
+test('[priterate-skill-wrapper] deps install は prerun とは別の Bash 呼び出しで dev-flow の deps 段と同じ flag で回し、結果では停止しない', () => {
+  const step = steps.slice(steps.indexOf('3. **deps install**'), steps.indexOf('4. **Workflow 起動**'));
+  assert.ok(step.includes(`\`${DEPS_CMD}\` を 1 回実行する`), `手順3 に \`${DEPS_CMD}\` が無い: ${step}`);
+  assert.ok(step.includes('prerun とは**別の** Bash 呼び出し') && step.includes('`&&` / `;` / パイプで繋がない'),
+    `手順3 に「prerun とは別の Bash 呼び出し」の指示が無い: ${step}`);
+  assert.ok(step.includes('`pr-iterate-prerun`（repo の任意コードを\n   実行しない）の子にせず'), `手順3 に prerun の子にしない理由が無い: ${step}`);
+  assert.ok(step.includes('結果は advisory') && step.includes('停止せず手順4 へ進む'), `手順3 が install の失敗で停止しないと書いていない: ${step}`);
+  assert.ok(steps.includes('(a) `ok:true` → 手順3 へ進む。'), 'prerun の ok:true の次が手順3（deps install）でない');
+  // flag は dev-flow の deps 段（ensure-worktree-deps --setup）が detect-and-install に渡すものと同じにする
+  // （--lockfile-only: tree の外を指す node_modules の symlink を外し、共有キャッシュを使う / --skip-custom: repo の custom install を走らせない）
+  const depsSrc = readFileSync(join(pluginRoot, '_shared/scripts/ensure-worktree-deps.sh'), 'utf8');
+  assert.ok(depsSrc.includes('delegate_install "$WT" --lockfile-only --skip-custom'),
+    'ensure-worktree-deps.sh の --setup が渡す flag が変わった — pr-iterate/SKILL.md 手順3 の flag もそろえる');
+  // Workflow の args には渡さない（pr-iterate.js は deps を受け取らない）
+  const launch = steps.slice(steps.indexOf('4. **Workflow 起動**'), steps.indexOf('5. **完了後**'));
+  assert.ok(!/\bdeps\b/.test(launch.slice(0, launch.indexOf('```', launch.indexOf('```') + 3))), `Workflow の args に deps を渡している: ${launch}`);
 });
 
 // issue #1423: sandbox 内の prerun は worktree を作れない。preflight は prerun → enter_required なら
@@ -54,7 +81,8 @@ test('[priterate-skill-wrapper] enter_required なら EnterWorktree（path / nam
     at("`worktree_registered` が true なら `EnterWorktree({ path: '<prerun 出力の worktree>' })`"),
     at("false なら\n   `EnterWorktree({ name: 'pr-<PR>' })`"),
     at('`pr-iterate-prerun` を**同じ引数で**もう一度実行し'),
-    at('3. **Workflow 起動**'),
+    at('3. **deps install**'),
+    at('4. **Workflow 起動**'),
   ];
   for (let i = 1; i < order.length; i++) {
     assert.ok(order[i - 1] < order[i], `Preflight 手順の順序が違う（${i} 番目）: ${JSON.stringify(order)}`);

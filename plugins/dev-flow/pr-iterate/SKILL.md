@@ -4,7 +4,8 @@ description: |
   Iterates review ⇄ fix on an existing GitHub PR until LGTM (max 10 rounds): performs a
   deterministic isolation preflight (pr-iterate-prerun: gh pr view → PR head worktree
   selection; EnterWorktree when prerun returns enter_required, then prerun again to switch to
-  the PR head branch → write probe) and launches the pr-iterate-run dynamic
+  the PR head branch → write probe), installs the worktree's lockfile dependencies
+  (ensure-worktree-deps) and launches the pr-iterate-run dynamic
   workflow, which posts the terminal summary on the PR. Merge is always human.
   Use when: (1) /pr-iterate <pr> [--direction <file>], (2) user asks to re-review / fix review findings on a PR,
   (3) recovering a dev-flow run that stopped at pr-iterate (fix_failed / ci_pending / abort),
@@ -15,7 +16,7 @@ description: |
 
 既存 PR を review ⇄ fix で LGTM まで反復する wrapper skill。orchestration の実体は dynamic workflow
 `pr-iterate-run`（`plugins/dev-flow/.claude/workflows/pr-iterate.js`）が持つ。本 skill は
-**isolation preflight**（PR head の worktree を決定論で用意してから Workflow を起動する）を行う。
+**isolation preflight**（PR head の worktree を決定論で用意し、依存を入れてから Workflow を起動する）を行う。
 dev-flow からの nested 起動はこの skill を通らない（dev-flow が自分の worktree を `nested` で渡す）。
 
 ## なぜ preflight が必要か
@@ -30,7 +31,7 @@ worktree を作るのは `pr-iterate-prerun` ではなく Claude Code（`EnterWo
 `.git/worktrees` に書けず、書けるのはこのセッションが作った worktree と `EnterWorktree` で入った worktree だけ。
 prerun は入るべき worktree を返し、wrapper が入ってから prerun を再実行する。
 
-## Preflight 手順（1-4 を順に実行）
+## Preflight 手順（1-5 を順に実行）
 
 1. **prerun 実行**: launch dir（リポジトリルートか、その worktree）で Bash 1 コマンドとして
    `pr-iterate-prerun <PR>` を実行する（PR が cwd の repo と別なら `--repo owner/name` を付ける）。前置形
@@ -105,7 +106,19 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    手順1 で直した絶対パスのまま）、その出力で手順1 の分岐をやり直す（2 回目は cwd が worktree の中なので
    `enter_required` は返らない。返ったら出力を人間に報告して停止する）。以降の手順は 2 回目の出力を使う。
 
-3. **Workflow 起動**: 次の形で起動する。`nested`・`prior_devflow`・`prior_summary`・`ci_wait_ceiling_seconds`・`security_reviewer`・`visual_snapshots`・`plugin_commit`・`pr_intent`・`fix_direction` の値は prerun 出力をそのまま転記し、加工・要約しない:
+3. **deps install**: prerun とは**別の** Bash 呼び出しで、bare 名を先頭トークンにして
+   `ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom` を 1 回実行する
+   （前置形は使わない。prerun のコマンドに `&&` / `;` / パイプで繋がない）。新しく作られた worktree の node_modules は
+   無いか、Claude Code の `worktree.symlinkDirectories` に node_modules がある環境では main checkout への symlink で、
+   pnpm は symlink の node_modules の上で task を実行しない。そのまま進むと、fix の push で回る対象 repo の pre-push hook・
+   基準画像の撮影・review のテスト実行がそこで落ちる（dev-flow からの nested 起動は dev-flow の deps 段が済ませている）。
+   tree の外を指す symlink を外して lockfile から入れ直し、再利用した worktree で依存がそろっていれば install は走らない
+   （`cache_hit`）。
+   install は依存の postinstall（PR head の任意コード）を走らせるので、`pr-iterate-prerun`（repo の任意コードを
+   実行しない）の子にせず、この呼び出しで回す。結果は advisory: stdout の JSON の `status` が `failed` / `partial` でも
+   停止せず手順4 へ進む（Workflow の args には渡さない）。
+
+4. **Workflow 起動**: 次の形で起動する。`nested`・`prior_devflow`・`prior_summary`・`ci_wait_ceiling_seconds`・`security_reviewer`・`visual_snapshots`・`plugin_commit`・`pr_intent`・`fix_direction` の値は prerun 出力をそのまま転記し、加工・要約しない:
 
    ```
    Workflow({ name: 'dev-flow:pr-iterate-run', args: {
@@ -184,7 +197,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    - `repo` が null ならキーごと省く。反復上限を変えるときだけ `max_iterations: <n>` を足す
    - Workflow 名は namespaced の `dev-flow:pr-iterate-run` のみ（bare 名・旧名 `pr-iterate` は解決しない）
 
-4. **完了後**: 返り値の `status`（`lgtm` / `stuck` / `fix_failed` / `max_reached` / `ci_error` / `ci_pending` /
+5. **完了後**: 返り値の `status`（`lgtm` / `stuck` / `fix_failed` / `max_reached` / `ci_error` / `ci_pending` /
    `review_contract_error` / `security_unresolved`）と終端サマリーの URL を人間に報告する。security review の指摘の
    本文は報告に書き写さない（返り値 `security_review` の件数だけを伝える）。merge は人間が行う。worktree は削除しない
    （回収後も人間が中身を確認できるように残す。後片付けは人間が `worktree-teardown` で行う）。
