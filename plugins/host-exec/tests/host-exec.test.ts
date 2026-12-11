@@ -2,6 +2,12 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 
 const TOOL = 'mcp__host-exec__run'
 
+/**
+ * host-exec が実行せずに返した理由。tool.run で返した `{ deny }` は呼び出しのエラーとして
+ * `text` に入って返り、権限チェックより前の拒否は `deny` のまま返る
+ */
+const refusal = (r: any) => String(r.deny ?? r.text)
+
 /** 各質問で先頭（カーソルが乗る既定）に置かれた選択肢 */
 let firstOptions: string[] = []
 
@@ -184,7 +190,7 @@ describe('host-exec', () => {
     answer(on, [], asked)
     for (const argv of [['gcloud', 'auth', 'print-access-token'], ['rm', '-rf', '/w/repo'], ['gh', 'auth', 'status', '--show-token']]) {
       const r: any = await $.tool.call({ tool: TOOL, argv, reason: 'x' } as any)
-      expect(String(r.deny ?? r.text)).toContain('refused')
+      expect(refusal(r)).toContain('refused')
     }
     expect(asked.length).toBe(0)
   })
@@ -194,8 +200,8 @@ describe('host-exec', () => {
     host(on)
     answer(on, [], asked)
     const r: any = await $.tool.call({ tool: TOOL, argv: ['kubectl', 'get', 'pods'], reason: 'x' } as any)
-    expect(String(r.deny ?? r.text)).toContain('not found on PATH')
-    expect(String(r.deny ?? r.text)).toContain('Commands that a plugin provides by bare name in its bin/ are on the Bash tool\'s PATH only, so run them with the Bash tool')
+    expect(refusal(r)).toContain('not found on PATH')
+    expect(refusal(r)).toContain('Commands that a plugin provides by bare name in its bin/ are on the Bash tool\'s PATH only, so run them with the Bash tool')
     expect(asked.length).toBe(0)
   })
 
@@ -205,7 +211,7 @@ describe('host-exec', () => {
     on('tool.call', { tool: 'AskUserQuestion' }, async () => ({ deny: 'dismissed' }))
     stubProcess(on, { stdout: 'ok' }, ran)
     const r: any = await $.tool.call({ tool: TOOL, argv: ['gh', 'repo', 'view'], reason: 'x' } as any)
-    const s = String(r.deny)
+    const s = refusal(r)
     expect(s).toContain('dialog dismissed or unavailable')
     expect(s).toContain(`Do not call ${TOOL} again, for this command or any other, until the user replies in the conversation`)
     expect(s).toContain('Tell the user what you wanted to run and why')
@@ -270,7 +276,20 @@ describe('host-exec', () => {
     answer(on, ['拒否'], asked)
     stubProcess(on, { stdout: 'ok' }, ran)
     const r: any = await $.tool.call({ tool: TOOL, argv: ['gcloud', 'run', 'services', 'list'], reason: 'x' } as any)
-    expect(String(r.deny ?? r.text)).toContain('declined')
+    expect(refusal(r)).toContain('declined')
+    expect(ran.length).toBe(0)
+  })
+
+  test('Claude Code の権限チェックが拒否した呼び出しは、承認も聞かず何も実行しない（権限チェックの後の tool.run で答える）', async ($, on) => {
+    const asked: string[] = []
+    const ran: string[][] = []
+    host(on)
+    answer(on, ['実行する'], asked)
+    stubProcess(on, { stdout: 'ok' }, ran)
+    on('tool.check', { tool: TOOL }, async () => ({ decision: 'deny', reason: 'denied by the permission check' }) as any)
+    const r: any = await $.tool.call({ tool: TOOL, argv: ['gcloud', 'run', 'services', 'list'], reason: 'x' } as any)
+    expect(refusal(r)).toContain('denied by the permission check')
+    expect(asked.length).toBe(0)
     expect(ran.length).toBe(0)
   })
 
@@ -362,11 +381,11 @@ describe('host-exec', () => {
     stubProcess(on, { stdout: '' }, ran)
     for (const argv of [['bash', '-c', 'ls | head'], ['/opt/homebrew/bin/bash', '-c', 'echo 1'], ['bash', '-lc', 'x'], ['bash', '-e', '-c', 'x'], ['bash', '-o', 'pipefail', '-c', 'x'], ['bash', '-euo', 'pipefail', '-c', 'x'], ['bash', '+O', 'extglob', '-c', 'x'], ['bash', '--rcfile', 'f', '-c', 'x']]) {
       const r: any = await $.tool.call({ tool: TOOL, argv, reason: 'x' } as any)
-      expect(String(r.deny)).toContain('refused (shell')
-      expect(String(r.deny)).toContain('Read / Grep')
+      expect(refusal(r)).toContain('refused (shell')
+      expect(refusal(r)).toContain('Read / Grep')
     }
     const multi: any = await $.tool.call({ tool: TOOL, steps: [['gh', 'repo', 'view'], ['bash', '-c', 'x']], reason: 'x' } as any)
-    expect(String(multi.deny)).toContain('at step 2')
+    expect(refusal(multi)).toContain('at step 2')
     expect(asked.length).toBe(0)
     expect(ran.length).toBe(0)
   })
@@ -377,12 +396,12 @@ describe('host-exec', () => {
     answer(on, ['拒否'], asked)
     const r: any = await $.tool.call({ tool: TOOL, argv: ['bash', './deploy.sh', '-c', 'prod'], reason: 'x' } as any)
     expect(asked.length).toBe(1)
-    expect(String(r.deny)).toContain('declined')
+    expect(refusal(r)).toContain('declined')
   })
 
   /** sudo の拒否理由が、見つからない扱いではなく固定のコマンドに閉じ込める案内になっていることを確かめる */
   function expectSudoRefusal(r: any, step = '') {
-    const s = String(r.deny)
+    const s = refusal(r)
     expect(s).toContain(`host-exec: refused (sudo)${step}. Nothing was run.`)
     expect(s).toContain('confined to a fixed command that takes no arguments')
     expect(s).toContain(`run it with ${TOOL}`)
@@ -429,7 +448,7 @@ describe('host-exec', () => {
     answer(on, ['拒否', '拒否', '拒否', '拒否'], asked)
     for (const argv of [['git', 'commit', '-m', 'sudo を拒否'], ['rg', 'sudo'], ['env', 'FOO=sudo', 'rg', 'sudo'], ['env', '-u', 'sudo', 'git', 'status']]) {
       const r: any = await $.tool.call({ tool: TOOL, argv, reason: 'x' } as any)
-      expect(String(r.deny)).toContain('declined')
+      expect(refusal(r)).toContain('declined')
     }
     expect(asked.length).toBe(4)
   })
@@ -533,9 +552,9 @@ describe('host-exec', () => {
     answer(on, [], asked)
     stubExits(on, [], ran)
     const denied: any = await $.tool.call({ tool: TOOL, steps: [['gh', 'repo', 'view'], ['git', 'push', '--force'], ['gh', 'repo', 'view']], reason: 'x' } as any)
-    expect(String(denied.deny)).toContain('refused (force push) at step 2')
+    expect(refusal(denied)).toContain('refused (force push) at step 2')
     const missing: any = await $.tool.call({ tool: TOOL, steps: [['gh', 'repo', 'view'], ['kubectl', 'get', 'pods']], reason: 'x' } as any)
-    expect(String(missing.deny)).toContain('"kubectl" at step 2 was not found on PATH')
+    expect(refusal(missing)).toContain('"kubectl" at step 2 was not found on PATH')
     expect(asked.length).toBe(0)
     expect(ran.length).toBe(0)
   })
@@ -548,7 +567,7 @@ describe('host-exec', () => {
     stubExits(on, [], ran)
     for (const input of [{ argv: ['gh', 'repo', 'view'], steps: [['gh', 'repo', 'view']] }, {}]) {
       const r: any = await $.tool.call({ tool: TOOL, ...input, reason: 'x' } as any)
-      expect(String(r.deny)).toContain('exactly one of argv')
+      expect(refusal(r)).toContain('exactly one of argv')
     }
     expect(asked.length).toBe(0)
     expect(ran.length).toBe(0)
@@ -575,13 +594,13 @@ describe('host-exec', () => {
     stubExits(on, [], ran)
     for (const steps of [[['/usr/bin/pgrep', '-lf', 'x']], [['/usr/bin/pgrep', '-l', 'a'], ['/w/bin/tool']]]) {
       const r: any = await $.tool.call({ tool: TOOL, steps, reason: 'x' } as any)
-      expect(String(r.deny ?? r.result)).toContain('Bash ツールで実行してください')
+      expect(refusal(r)).toContain('Bash ツールで実行してください')
     }
     expect(asked.length).toBe(0)
     // 一致しないもの（PATH 解決前の名前・1 階層より深い・`:*`）は今まで通り
     for (const argv of [['/w/bin/sub/tool'], ['codex:x']]) {
       const r: any = await $.tool.call({ tool: TOOL, argv, reason: 'x' } as any)
-      expect(String(r.deny ?? r.result)).toContain('was not found')
+      expect(refusal(r)).toContain('was not found')
     }
     await $.tool.call({ tool: TOOL, argv: ['pgrep', '-lf', 'x'], reason: 'x' } as any)
     await $.tool.call({ tool: TOOL, steps: [['/usr/bin/pgrep', '-lf', 'x'], ['gh', 'repo', 'view']], reason: 'x' } as any)
@@ -729,7 +748,7 @@ describe('host-exec', () => {
       answer(on, ['実行する'], asked)
       stubExits(on, [], ran)
       const r: any = await $.tool.call({ tool: TOOL, argv: ['gh', 'repo', 'view'], reason: 'x' } as any)
-      expect(String(r.deny)).toContain(`HOST_EXEC_ENV is invalid (${why}), so nothing was run`)
+      expect(refusal(r)).toContain(`HOST_EXEC_ENV is invalid (${why}), so nothing was run`)
       expect(asked.length).toBe(0)
       expect(ran.length).toBe(0)
     })
@@ -738,7 +757,7 @@ describe('host-exec', () => {
   test('HOST_EXEC_ENV が不正でも、excludedCommands に一致するコマンドは今まで通り Bash を使うよう返す', async ($, on) => {
     host(on, { hostExecEnv: 'x', excludedCommands: ['/usr/bin/pgrep *'] })
     const r: any = await $.tool.call({ tool: TOOL, argv: ['/usr/bin/pgrep', '-lf', 'x'], reason: 'x' } as any)
-    expect(String(r.deny)).toContain('Bash ツールで実行してください')
+    expect(refusal(r)).toContain('Bash ツールで実行してください')
   })
 
   test('HOST_EXEC_ENV で外す名前があるとき、= を含む実行ファイルは承認を聞かずに拒否する', async ($, on) => {
@@ -749,7 +768,7 @@ describe('host-exec', () => {
     answer(on, ['実行する'], asked)
     stubExits(on, [], ran)
     const r: any = await $.tool.call({ tool: TOOL, argv: ['/opt/a=b/tool', 'gh'], reason: 'x' } as any)
-    expect(String(r.deny)).toContain('contains "="')
+    expect(refusal(r)).toContain('contains "="')
     expect(asked.length).toBe(0)
     expect(ran.length).toBe(0)
   })
