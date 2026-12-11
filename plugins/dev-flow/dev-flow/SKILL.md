@@ -76,7 +76,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
      "local_verify": {"command": "pnpm test:e2e:local", "db": {"engine": "postgres", "version": "17"}, "env": "E2E_EXTERNAL_DATABASE_URL", "timeout_seconds": 1500}}}}}
    ```
    `visual_snapshots` は画面を持つ repo の opt-in（`"dev-flow".visual_snapshots`。`local_verify` と同じ `command`・`db`・`env`・
-   `timeout_seconds` に、基準画像のディレクトリ `paths` を足した宣言）。宣言すると Evaluate の各評価の前と、pr-iterate で tree が変わった後の
+   `timeout_seconds` に、基準画像のディレクトリ `paths` を足した宣言）。宣言すると PR を作る前と、pr-iterate で tree が変わった後の
    review の前に基準画像を撮り直し、`paths` の下で変わった PNG を PR に入れる（PR の Files changed の画像差分で画面の変化を見比べる）。不正な宣言は
    `dev-flow-prerun` が `ok:false` で止める。宣言の例・判定・失敗の扱いは `references/visual-snapshots.md`。
    `security_reviewer` は nested pr-iterate の security review を回す CLI の opt-in（`"dev-flow".security_reviewer`。
@@ -173,6 +173,11 @@ workflow・スクリプトで動き、PR 自身が書き換えられるため、
 `final_test_red` / `validate_test_red` の HOLD を外さない（単体再実行の green は PR が書いたテストの出力で、HOLD を外す根拠に
 ならない）。呼び出し元は HOLD のまま、flake 候補であることと `files` / `logs` を添えて人間に報告する。
 
+`ac_judged_by` は受入条件の判定の出どころ（`'review' | 'final' | 'stale' | null`）。`'review'` は review の判定をそのまま使った run
+（判定の後に fix が入っていない）、`'final'` は最終 tree で判定し直した run（fix の入った run・lite 経路・review の判定が欠けた run）。
+`'stale'`（fix の前の判定しか無い）と `null`（判定が無い）は、受入条件を最終 tree で確かめられていない run で、merge tier は
+確かめられなかった理由（最終 tree のテストの red・取得不能、判定の取得不能）で HOLD にしている。
+
 ## PR phase 失敗の扱い（`error_category: "pr_phase_failed"`）
 
 PR phase（commit / push / `gh pr create`）が失敗した run は throw せず、`status` / `error_category` が
@@ -183,7 +188,7 @@ PR phase（commit / push / `gh pr create`）が失敗した run は throw せず
 返した末尾行の verbatim か固定文言）・
 `committed`・`head_sha`（取れた場合）・`push_log`（push 失敗時。pr-push が出力全文を残したファイル。proxy が
 pr-push を経ずに push した場合は載らず、`failure_reason` が `pr-push not invoked` で始まる固定文言になる）・`branch`・
-`worktree`・`shape`・`eval_verdict`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。
+`worktree`・`shape`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。
 
 push が pr-push の `failed` で終わった run だけ、workflow が `pre-push-hook start <worktree>` → `wait` で対象 repo の pre-push hook を
 push せずに単体実行する。結果が `failed`（hook が exit 非 0）なら exit code とログのパスを渡して dev-implementer に 1 回だけ差し戻し、
@@ -218,10 +223,12 @@ needs_clarification で終端する）。ゲートを通過したら、全 AC �
 （`ac-observational#N`）に 1 回で渡し、観測型の判定と AC が指定した検証コマンドを受け取る（判定できない AC・agent の
 失敗は観測型として扱う）。ゲート直後に issue から単一 task の plan を合成するだけ（Plan phase は
 持たず、planner 系 agent は起動しない）で、Implement で `dev-implementer`（plan+impl 統合、fable / medium）を
-1 spawn する。BLOCKED 再実装（`reimpl-blocked#b`）・Validate の green-fix・Evaluate の差し戻し（`reimpl#i`）も
-同じ agent への再 spawn。shape（micro / standard / complex）は analyze ゲートでは決めず、Diff triage で
+1 spawn する。BLOCKED 再実装（`reimpl-blocked#b`）・Validate の green-fix・パイプラインが実行して確かめた失敗の差し戻し
+（`reimpl-ac-verify#n`・`reimpl-local-verify#n`・`reimpl-push-hook`）も同じ agent への再 spawn。受入条件の判定は PR の後の
+review が返し、未達や指摘は pr-iterate の fix に回る（PR の前に判定して実装へ差し戻すループは持たない）。
+shape（micro / standard / complex）は analyze ゲートでは決めず、Diff triage で
 realized diff の file 数 + AC 数 / issue_type / 構造化 breaking_change から決定論に決める
-（Evaluate の深さ・LITE gate の入力）。詳細は `references/pipeline.md` の「Diff triage」節。
+（LITE gate・merge tier の入力）。詳細は `references/pipeline.md` の「Diff triage」節。
 
 ## 直列複数 issue 実行時の worktree 切替
 

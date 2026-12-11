@@ -26,11 +26,11 @@ const devFlowSrc = readFileSync(join(here, '..', '.claude', 'workflows', 'dev-fl
 // acme/webapp#103 の run で StructuredOutput に渡った実測形（6 サブ結果すべてで value が落ちている）。
 const DROPPED = {
   changed: { ok: true }, checks: { ok: true }, diffhash: { ok: true },
-  head_tree: { ok: true }, pr: { ok: true }, risk: { ok: true }, epoch: 1790000000,
+  pr: { ok: true }, risk: { ok: true }, epoch: 1790000000,
 };
 
-// merge-tier-facts.sh が出す最上位キー（7 サブ結果 + epoch）
-const MERGE_FACTS_KEYS = ['diffhash', 'risk', 'changed', 'pr', 'head_tree', 'checks', 'closes', 'epoch'];
+// merge-tier-facts.sh が出す最上位キー（6 サブ結果 + epoch）
+const MERGE_FACTS_KEYS = ['diffhash', 'risk', 'changed', 'pr', 'checks', 'closes', 'epoch'];
 
 // 最小 JSON-schema チェッカ: type / required / properties(再帰) / items のみ。required / properties は
 // JSON Schema と同じく object のときだけ効く（ok:false の value:null を通すため）。
@@ -94,7 +94,7 @@ test('[merge-facts-value][AC-1] value が落ちた実測応答は MERGE_FACTS sc
   assert.equal(checkSchema(schema, DROPPED).ok, false, 'value 欠落が schema を通ってしまう');
 
   // サブ結果 1 つだけ value が落ちても違反になる
-  for (const key of ['diffhash', 'risk', 'changed', 'pr', 'head_tree', 'checks']) {
+  for (const key of ['diffhash', 'risk', 'changed', 'pr', 'checks']) {
     const facts = mergeTierFacts();
     delete facts[key].value;
     const res = checkSchema(schema, facts);
@@ -120,7 +120,7 @@ test('[merge-facts-value][AC-1] スクリプトが出す正常形・ok:false 形
   // mergeTierFactsPrompt の手順 1 失敗時 fallback（全サブ結果を ok:false + value:null、epoch は null）
   assert.equal(checkSchema(schema, { ...degraded, epoch: null }).ok, true);
   const prompt = mergeTierFactsPrompt({ wt: '/tmp/wt', base: 'main', pr: 1, repo: 'acme/skills', issue: 1 });
-  assert.ok(prompt.includes('全サブ結果（diffhash / risk / changed / pr / head_tree / checks / closes）を `{"ok":false,"value":null,"error":"<stderr の要約>"}` にし `"epoch":null` を付けた JSON を返せ'), prompt);
+  assert.ok(prompt.includes('全サブ結果（diffhash / risk / changed / pr / checks / closes）を `{"ok":false,"value":null,"error":"<stderr の要約>"}` にし `"epoch":null` を付けた JSON を返せ'), prompt);
   // pr の値欠落は null で出る（スクリプトの `// null`）
   assert.equal(checkSchema(schema, mergeTierFacts({ pr: { mergeable: null, mergeStateStatus: null, headRefOid: null } })).ok, true);
 });

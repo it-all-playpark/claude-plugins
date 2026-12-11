@@ -3,18 +3,18 @@
 // EFFECTIVE_SHAPE は Diff triage で classifyShape(req, realizedCount, lineStats) が 1 回で決める。
 //
 // テストケース:
-//   (A) realized 6 件（全件宣言）→ shape=complex + evaluator >= 1 回 + shape_reason が realized ベース
-//   (B) realized 6 件 + eval#1 fail → reimpl → eval#2 pass（EVAL_PASSES=EVAL_MAX の full ループ）
-//   (C) realized 1 件（宣言済み）→ shape=micro + evaluator 1 回 + lite route
-//   (C3) 強制条件の無い micro は evaluator が fail でも 1 回（差し戻さない）、宣言外変更のある micro は差し戻しループ
+//   (A) realized 6 件（全件宣言）→ shape=complex + full route（受入条件は review の判定。evaluator 0 回）+ shape_reason が realized ベース
+//   (C) realized 1 件（宣言済み）→ shape=micro + lite route（review の判定が無いので final-ac-reconcile が 1 回）
+//   (C3) 宣言外変更のある micro は lite route に入らない
 //   (C2) 変更 3 件（ephemeral・宣言外なし）→ realized_file_count 3（件数を減らす補正は ephemeral・宣言外の除外だけ）
-//   (D) danger-grep の files が null（count 欠損）→ shape=complex + evaluator >= 1 回
-//   (E) breaking_change=true + realized 1 件 → shape=complex + evaluator >= 1 回
-//   (F) realized 4 docs/test-only → shape=standard（evaluator を回すので AC 未検証を開示しない）
+//   (D) danger-grep の files が null（count 欠損）→ shape=complex + full route
+//   (E) breaking_change=true + realized 1 件 → shape=complex + full route
+//   (F) realized 4 docs/test-only → shape=standard（受入条件を判定するので AC 未検証を開示しない）
 //   (H) req.shape='complex' + estimated 7 でも realized 1 件なら micro（LLM raise は無い）
 //   (I) return object / journal telemetry に事前見積もり由来のキー（effective_shape / shape_refloored /
 //       triviality / estimated_file_count）が無い
-//   (J) 3 shape の spawn 構造（dev-implementer 回数 / evaluator 回数 / route）が shape 別経路の期待と一致する
+//   (J) 3 shape の spawn 構造（dev-implementer 回数 / evaluator 回数 / route）: どの shape も実装 1 回。evaluator は lite route の
+//       final-ac-reconcile だけ（full route は review の判定を使う）
 //   (K) 静的 pin: dev-flow.js（inline 生成区間含む）に refloorShape / mergeShape / 事前見積もりキーが無い
 //   (L) acme/webapp#101 相当 + diff-triage の lines → 重み・削除主体の補正で micro、shape_reason に補正前の shape（issue #740）
 //   (M) 同じ files で lines 無し → file 数判定の complex（補正なし）
@@ -40,7 +40,6 @@ function filesOverrides(files, { declared = files, changed = files, lines = unde
   const impl = { status: 'DONE', task_id: 'issue-1', files: [...declared], summary: 's', concerns: [] };
   return {
     'impl:serial:issue-1': impl,
-    'reimpl#1:serial:issue-1': impl,
     'danger-grep': {
       risk: { ok: true, hits: [] }, files: files === null ? null : [...files], diffhash: { hash: 'AAA', empty: false },
       ...(lines !== undefined ? { lines } : {}),
@@ -69,67 +68,36 @@ function journalTelemetry(calls) {
 
 const evaluatorCalls = (calls) => calls.filter((c) => c.agentType === 'dev-flow:evaluator');
 
-test('[realized-shape] (A) realized 6 files（全件宣言）→ shape=complex、evaluator >= 1 回、shape_reason が realized ベース', async () => {
+test('[realized-shape] (A) realized 6 files（全件宣言）→ shape=complex、full route（受入条件は review の判定）、shape_reason が realized ベース', async () => {
   const six = COMPLEX_FILES.slice(0, 6);
   const { calls, returned } = await run({ ...filesOverrides(six) });
-  assert.ok(evaluatorCalls(calls).length >= 1, `evaluator は >= 1 回のはずだが ${evaluatorCalls(calls).length} 回`);
+  assert.equal(returned.route, 'full');
+  assert.equal(returned.ac_judged_by, 'review');
+  assert.equal(evaluatorCalls(calls).length, 0, `review の判定が新しい run で evaluator を ${evaluatorCalls(calls).length} 回起動した`);
   assert.equal(returned.shape, 'complex');
   assert.equal(returned.realized_file_count, 6);
   assert.match(returned.shape_reason, /realized 6 file\(s\), 2 AC, type=fix → shape=complex/);
 });
 
-test('[realized-shape] (B) realized 6 files + eval#1 fail → reimpl#1 → eval#2 pass（evaluator 2 回 = EVAL_PASSES が EVAL_MAX）', async () => {
-  const six = COMPLEX_FILES.slice(0, 6);
-  const ACR = [0, 1].map((i) => ({ ac_index: i, satisfied: true, verified_by: 'inspection', evidence: 'ok' }));
-  const { calls, returned } = await run({
-    ...filesOverrides(six),
-    'eval#1': {
-      verdict: 'fail', total: 50, threshold: 80,
-      feedback: [{ topic: 'test-issue', severity: 'critical', dimension: 'implementation', description: 'fix needed', suggestion: 'fix it' }],
-      feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-    },
-    'eval#2': {
-      verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-      critical_resolutions: [{ id: 'EVAL-1-test-issue', resolved: true, evidence: 'fixed' }],
-    },
-  });
-  assert.equal(evaluatorCalls(calls).length, 2, `evaluator は 2 回（fail → 差し戻し → pass）のはずだが ${evaluatorCalls(calls).length} 回`);
-  assert.equal(calls.filter((c) => c.label === 'reimpl#1:serial:issue-1').length, 1);
-  assert.equal(returned.shape, 'complex');
-});
+const reimplCalls = (calls) => calls.filter((c) => c.label.startsWith('reimpl'));
 
-test('[realized-shape] (C) realized 1 file（宣言済み）→ shape=micro、evaluator 1 回、lite route', async () => {
+test('[realized-shape] (C) realized 1 file（宣言済み）→ shape=micro、lite route、受入条件は final-ac-reconcile が 1 回で判定する', async () => {
   const { calls, returned } = await run({ ...filesOverrides(MICRO_FILES) });
-  assert.equal(evaluatorCalls(calls).length, 1, `micro clean は evaluator 1 回のはずだが ${evaluatorCalls(calls).length} 回`);
+  // lite route は full review を通らず review の判定が無いので、evaluator の final-ac-reconcile が最終 tree で判定する
+  assert.deepEqual(evaluatorCalls(calls).map((c) => c.label), ['final-ac-reconcile']);
+  assert.equal(returned.ac_judged_by, 'final');
   assert.equal(returned.shape, 'micro');
   assert.equal(returned.route, 'lite');
   assert.match(returned.shape_reason, /realized 1 file\(s\), 2 AC, type=fix → shape=micro/);
 });
 
-test('[realized-shape] (C3) micro の Evaluate の深さ: 強制条件なしは fail でも evaluator 1 回、宣言外変更ありは差し戻して 2 回', async () => {
-  const ACR = [0, 1].map((i) => ({ ac_index: i, satisfied: true, verified_by: 'inspection', evidence: 'ok' }));
-  const evals = {
-    'eval#1': {
-      verdict: 'fail', total: 50, threshold: 80,
-      feedback: [{ topic: 'test-issue', severity: 'critical', dimension: 'implementation', description: 'fix needed', suggestion: 'fix it' }],
-      feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-    },
-    'eval#2': {
-      verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-      critical_resolutions: [{ id: 'EVAL-1-test-issue', resolved: true, evidence: 'fixed' }],
-    },
-  };
-  const clean = await run({ ...filesOverrides(MICRO_FILES), ...evals });
-  assert.equal(clean.returned.shape, 'micro');
-  assert.equal(evaluatorCalls(clean.calls).length, 1, `強制条件の無い micro は 1 pass のはずだが ${evaluatorCalls(clean.calls).length} 回`);
-  assert.equal(clean.calls.filter((c) => c.label === 'reimpl#1:serial:issue-1').length, 0);
-
+test('[realized-shape] (C3) 宣言外変更のある micro は lite route に入らず、実装へ差し戻しもしない', async () => {
   const withUndeclared = [...MICRO_FILES, 'src/undeclared.ts'];
-  const forced = await run({ ...filesOverrides(withUndeclared, { declared: MICRO_FILES }), ...evals });
+  const forced = await run({ ...filesOverrides(withUndeclared, { declared: MICRO_FILES }) });
   assert.equal(forced.returned.shape, 'micro');
-  assert.equal(evaluatorCalls(forced.calls).length, 2, `宣言外変更のある micro は差し戻しループのはずだが ${evaluatorCalls(forced.calls).length} 回`);
-  assert.equal(forced.calls.filter((c) => c.label === 'reimpl#1:serial:issue-1').length, 1);
   assert.equal(forced.returned.route, 'full');
+  assert.equal(evaluatorCalls(forced.calls).length, 0, 'full route は review の判定を使い evaluator を起動しない');
+  assert.equal(reimplCalls(forced.calls).length, 0);
 });
 
 test('[realized-shape] (C2) 変更 3 files（全件宣言・ephemeral 0・宣言外 0）→ realized_file_count は 3（diff-triage 応答に余分なキーがあっても件数を減らさない）', async () => {
@@ -145,19 +113,19 @@ test('[realized-shape] (C2) 変更 3 files（全件宣言・ephemeral 0・宣言
   assert.match(returned.shape_reason, /realized 3 file\(s\), 2 AC, type=fix → shape=standard/);
 });
 
-test('[realized-shape] (D) danger-grep の files が null（count 欠損）→ shape=complex、evaluator >= 1 回', async () => {
-  const { calls, returned } = await run({ ...filesOverrides(null, { declared: [], changed: null }) });
-  assert.ok(evaluatorCalls(calls).length >= 1, `count 欠損は complex 安全弁で evaluator >= 1 回のはずだが ${evaluatorCalls(calls).length} 回`);
+test('[realized-shape] (D) danger-grep の files が null（count 欠損）→ shape=complex、full route', async () => {
+  const { returned } = await run({ ...filesOverrides(null, { declared: [], changed: null }) });
+  assert.equal(returned.route, 'full', 'count 欠損は complex 安全弁で lite route に入らない');
   assert.equal(returned.shape, 'complex');
   assert.match(returned.shape_reason, /safe floor=complex/);
 });
 
-test('[realized-shape] (E) breaking_change=true + realized 1 file → shape=complex、evaluator >= 1 回', async () => {
-  const { calls, returned } = await run(
+test('[realized-shape] (E) breaking_change=true + realized 1 file → shape=complex、full route', async () => {
+  const { returned } = await run(
     { ...filesOverrides(MICRO_FILES) },
     { breaking_change: true, breaking_keyword_scan: false, breaking_evidence: 'schema 変更' },
   );
-  assert.ok(evaluatorCalls(calls).length >= 1, `breaking は complex floor で evaluator >= 1 回のはずだが ${evaluatorCalls(calls).length} 回`);
+  assert.equal(returned.route, 'full', 'breaking は complex floor で lite route に入らない');
   assert.equal(returned.shape, 'complex');
   assert.match(returned.shape_reason, /breaking change detected/);
 });
@@ -176,7 +144,8 @@ test("[realized-shape] (H) req.shape='complex' + estimated_change_file_count=7 �
     { shape: 'complex', estimated_change_file_count: 7 },
   );
   assert.equal(returned.shape, 'micro');
-  assert.equal(evaluatorCalls(calls).length, 1);
+  assert.equal(returned.route, 'lite');
+  assert.deepEqual(evaluatorCalls(calls).map((c) => c.label), ['final-ac-reconcile']);
 });
 
 test('[realized-shape] (I) return object / journal telemetry に事前見積もり由来のキーが無い', async () => {
@@ -190,7 +159,7 @@ test('[realized-shape] (I) return object / journal telemetry に事前見積も�
   assert.equal(telemetry.shape, 'standard');
 });
 
-test('[realized-shape] (J) micro / standard / complex の spawn 構造: implement 1/1/2・evaluator 1/1/2・route lite/full/full', async () => {
+test('[realized-shape] (J) micro / standard / complex の spawn 構造: implement 1/1/1・evaluator 1/0/0・route lite/full/full', async () => {
   const implCount = (calls) => calls.filter((c) => c.agentType === 'dev-flow:dev-implementer').length;
   const micro = await run({ ...filesOverrides(MICRO_FILES) });
   assert.equal(micro.returned.shape, 'micro');
@@ -198,23 +167,12 @@ test('[realized-shape] (J) micro / standard / complex の spawn 構造: implemen
 
   const standard = await run({});
   assert.equal(standard.returned.shape, 'standard');
-  assert.deepEqual([implCount(standard.calls), evaluatorCalls(standard.calls).length, standard.returned.route], [1, 1, 'full']);
+  assert.deepEqual([implCount(standard.calls), evaluatorCalls(standard.calls).length, standard.returned.route], [1, 0, 'full']);
 
-  const ACR = [0, 1].map((i) => ({ ac_index: i, satisfied: true, verified_by: 'inspection', evidence: 'ok' }));
-  const complex = await run({
-    ...filesOverrides(COMPLEX_FILES),
-    'eval#1': {
-      verdict: 'fail', total: 50, threshold: 80,
-      feedback: [{ topic: 'X', severity: 'critical', dimension: 'implementation', description: 'fix needed', suggestion: 'fix it' }],
-      feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-    },
-    'eval#2': {
-      verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: ACR, security_clearance: [],
-      critical_resolutions: [{ id: 'EVAL-1-X', resolved: true, evidence: 'fixed' }],
-    },
-  });
+  const complex = await run({ ...filesOverrides(COMPLEX_FILES) });
   assert.equal(complex.returned.shape, 'complex');
-  assert.deepEqual([implCount(complex.calls), evaluatorCalls(complex.calls).length, complex.returned.route], [2, 2, 'full']);
+  assert.deepEqual([implCount(complex.calls), evaluatorCalls(complex.calls).length, complex.returned.route], [1, 0, 'full']);
+  for (const r of [micro, standard, complex]) assert.equal(reimplCalls(r.calls).length, 0, 'PR の前に実装へ差し戻さない');
 });
 
 test('[realized-shape] (K) 静的 pin: 実効 shape は classifyShape(req, realizedCount, lineStats) の 1 呼び出しで決まる', () => {

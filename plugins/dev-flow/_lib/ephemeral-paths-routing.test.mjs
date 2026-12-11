@@ -3,28 +3,17 @@
 // realized count（実効 shape の入力。issue #676）は filterEphemeralPaths 後の一覧のうち
 // plan file_changes に宣言済みの件数のみで数える（diffDeclaredPaths で宣言外を除外）。
 // 宣言外の non-ephemeral 変更は shape（size 信号）には混ぜず、
-// 「micro でも Evaluate 強制 + 宣言外 concern を evaluator prompt へ注入」という
-// 監査経路で扱う（宣言外は size 信号ではなく監査信号）。
+// 「micro でも lite route に入れずフル review + 宣言外 concern を review の判定の依頼へ注入」という
+// 監査経路で扱う（宣言外は size 信号ではなく監査信号）。review に渡る concern は nested pr-iterate の引数
+// judgement.concerns で観測する。
 //
 // Tests:
-//   (A) realized-diff が ephemeral 込みファイル一覧を返す → shape===micro かつ evaluator 1 回
-//       (ephemeral を除外した non-ephemeral 2 件を dev-implementer stub の files に申告させ、宣言外 0 件にする
-//        → classifyShape(req, 2) → micro → ephemeral による誤判定なし・undeclared=0 で Evaluate 強制もかからない)
-//   (B) realized-diff が ephemeral 込み 8 件（non-ephemeral 6 件）→ shape==='complex'
-//       (non-ephemeral 6 件を dev-implementer stub の files に申告させ、宣言外 0 件にする
-//        → declared count=6 → classifyShape(req, 6) → complex)
-//   (C) AC 5 件（standard）+ realized-diff stub が宣言外 ['u1.ts','u2.ts','u3.ts'] を返す
-//       → evaluator#1 の prompt に集約パス列が 2 回出現（focus_areas + CONCERN-1）かつ u1.ts/u2.ts/u3.ts が全部その item 内に含まれる
-//       (porcelain 統合後: realized-diff スナップショットが declared-path-check と同一参照。
-//        AC 5 件は realized count に関わらず standard 以上で常に Evaluate を実行する。
-//        issue #296 (F4) 以降: focus_areas の raw dump に加え、CONCERN-* item は未解消 concern 一覧
-//        （concern_resolutions による resolve-with-evidence 経路）にも eval#1 から載るため、
-//        同一 item のテキストが focus_areas / 未解消 concern 一覧の 2 箇所に出現し出現回数は 1→2 になる)
-//   (D) realized-diff stub が ephemeral のみ ['evaluator.staged.md'] を返す
-//       → filter 後 0 件 → 宣言外なし → '宣言外変更' が evaluator prompt に出現しない
-//   (E) porcelain 取得 1 回ピン: realized-diff が 1 回 / declared-path-check が 0 回
-//   (F) non-ephemeral 宣言外 1 件のみ → shape===micro（declared count=0）
-//       だが evaluator >= 1 回・evaluator prompt に宣言外 concern が含まれる
+//   (A) ephemeral 込みの一覧（non-ephemeral 2 件は宣言済み）→ shape===micro・lite route（ephemeral で shape も監査も動かない）
+//   (B) ephemeral 込み 8 件（non-ephemeral 6 件は宣言済み）→ shape==='complex'
+//   (C) AC 5 件（standard）+ 宣言外 ['u1.ts','u2.ts','u3.ts'] → review に渡る concern は 1 件に集約され、全パスを含む
+//   (D) ephemeral のみ ['evaluator.staged.md'] → filter 後 0 件 → 宣言外の concern を渡さない
+//   (E) porcelain 取得 1 回ピン: danger-grep が 1 回で、その files の宣言外が review に渡る concern に出る
+//   (F) non-ephemeral 宣言外 1 件のみ → shape===micro（declared count=0）だが lite route に入らず、宣言外 concern を渡す
 //       (宣言外は size 信号ではなく監査信号であることの pin)
 
 import { test } from 'vitest';
@@ -32,370 +21,96 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, prerunAnalyze, runWorkflowCapture, devFlowResponder, makeWorkflowContext } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, prerunAnalyze, runWorkflowCapture, devFlowResponder, makeWorkflowContext, prIterateStub, assertNoCrash } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, '..');
-const devFlowPath = join(repoRoot, '.claude/workflows/dev-flow.js');
-const src = readFileSync(devFlowPath, 'utf8');
+const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
 
-// ---- VM sandbox helpers ----
+const MICRO_REQ = { acceptance_criteria: ['a', 'b'], issue_type: 'fix' };
+const STANDARD_REQ = { acceptance_criteria: ['a', 'b', 'c', 'd', 'e'], issue_type: 'feat' };
 
 /**
- * ephemeral-paths-routing 専用の VM sandbox を組む。
- * realized-shape-routing.test.mjs と同じく realized files / 申告 files を分けて渡す。
- * 相違点: calls 配列に { label, agentType, prompt } を記録する（prompt も記録するよう拡張）。
+ * realized files（label 'danger-grep' の統合応答の files。issue #544）と dev-implementer の申告 files を分けて渡して
+ * dev-flow.js を走らせる。realized count は宣言済み変更のみで数えるので、shape を realized 件数で動かす (A)(B) は
+ * non-ephemeral 分を declaredFiles に渡す。省略時は全て宣言外になる（(C)〜(F) の宣言外監査）。
  *
- * porcelain 統合（F3, issue #219）後、さらに issue #544 (S1) で danger-grep(risk) /
- * realized-diff(files) / diff-hash-triage(hash) の呼び出しが
- * diff-triage.sh 経由の単一呼び出し（label 'danger-grep' 据え置き）へ統合された。
- * files（旧 realized-diff・declared-path-check スナップショット）はその応答の files フィールドで得る。
- *
- * dev-implementer stub の files を declaredFiles で差し替え可能にする。
- * realized count は宣言済み変更のみで数えるため、shape を realized 件数で動かしたいシナリオ（A/B）では
- * realizedFiles の non-ephemeral 分をそのまま declaredFiles に渡す必要がある。
- * 省略時（デフォルト []）は従来どおり全て宣言外になる（C/D/E の宣言外監査シナリオ用）。
- *
- * @param {object} analyzeReq - analyze フェーズの agent が返す req オブジェクト（SHAPE を決定する）
- * @param {string[]} realizedFiles - label 'danger-grep' stub が files フィールドとして返すファイル一覧
- * @param {string[]} [declaredFiles] - dev-implementer stub が files として申告するファイル一覧
- * @returns {{ ctx: import('node:vm').Context, calls: Array<{label: string, agentType: string, prompt: string}> }}
+ * @param {{acceptance_criteria: string[], issue_type: string}} req
+ * @param {string[]} realizedFiles
+ * @param {string[]} [declaredFiles]
  */
-function makeCountingSandbox(analyzeReq, realizedFiles, declaredFiles = []) {
+async function run(req, realizedFiles, declaredFiles = []) {
   const calls = [];
-
-  const agentStub = async (prompt, opts) => {
+  const agent = async (prompt, opts) => {
     const label = opts?.label ?? '';
     const agentType = opts?.agentType ?? '';
     calls.push({ label, agentType, prompt: String(prompt) });
-
-    // label 'danger-grep'（issue #544 統合呼び出し）は risk/files を 1 応答で返す
-    // （files は旧 realized-diff 相当のスナップショット）。
-    if (label === 'danger-grep') {
-      return { risk: { ok: true, hits: [] }, files: realizedFiles, diffhash: null };
-    }
-    if (label.startsWith('test')) {
-      return { tests: 'no_tests', green: true, summary: '' };
-    }
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass',
-        total: 100,
-        threshold: 80,
-        feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [],
-        security_clearance: [],
-      };
-    }
-    if (agentType === 'dev-flow:dev-implementer') {
-      return { status: 'DONE', task_id: 'issue-1', files: declaredFiles, summary: '', concerns: [] };
-    }
-    return devFlowResponder({ 'commit-hook#1': null, 'isolation-probe': null, 'journal-log': null, 'merge-tier-facts': null, 'post-summary': null, 'security-scope': null })({ label, agentType, prompt });
+    if (label === 'danger-grep') return { risk: { ok: true, hits: [] }, files: realizedFiles, diffhash: null };
+    if (label.startsWith('test')) return { tests: 'no_tests', green: true, summary: '' };
+    if (agentType === 'dev-flow:dev-implementer') return { status: 'DONE', task_id: 'issue-1', files: declaredFiles, summary: '', concerns: [] };
+    // lite route の CI 判定（stdout-relay の返り値の形）は green にする — error だとフル pr-iterate へ委譲され、route が監査の強制の観測にならない
+    return devFlowResponder({
+      'commit-hook#1': null, 'isolation-probe': null, 'journal-log': null, 'merge-tier-facts': null, 'post-summary': null,
+      'ci-check-lite': { stdout: JSON.stringify({ status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [], waited_seconds: 0, poll_attempts: 0 }) },
+    })({ label, agentType, prompt });
   };
-
+  let prArgs = null;
+  const stub = prIterateStub();
   const ctx = makeWorkflowContext({
-    agent: agentStub,
-    workflow: async () => ({ status: 'lgtm', iterations: 1, fixes_applied: 0 }),
-    args: devFlowArgs('1', { analyze: prerunAnalyze({ acceptance_criteria: analyzeReq.acceptance_criteria, issue_type: analyzeReq.issue_type }) }),
+    agent,
+    workflow: async (name, wargs) => { prArgs = wargs; return stub(name, wargs); },
+    args: devFlowArgs('1', { analyze: prerunAnalyze(req) }),
   });
-  return { ctx, calls };
+  const { error, result } = await runWorkflowCapture(src, ctx);
+  assertNoCrash(error, 'ephemeral-paths-routing');
+  assert.ok(result != null, `workflow は return object を返すべきだが null だった: ${error?.message}`);
+  return { calls, result, prArgs, concerns: prArgs?.judgement?.concerns ?? null };
 }
 
-// ============================================================
-// (A) realized-diff が ephemeral 込みファイル一覧を返す
-//     → shape===micro かつ evaluator 1 回（ephemeral による shape 誤判定が再現しない — AC 2）
-// ============================================================
-
-test('[ephemeral-paths-routing] (A) realized ephemeral 3 件 non-ephemeral 2 件 → shape===micro evaluator 1 回', async () => {
-  const microReq = {
-    summary: 's',
-    acceptance_criteria: ['a', 'b'],
-    issue_type: 'fix',
-    scope: 'src',
-    issue_number: 1,
-    issue_title: 'stub-issue-title',
-  };
-
-  const realizedFiles = [
-    'a.md',
-    'b.md',
-    'evaluator.staged.md',
-    'fm_3821.txt',
-    '.devflow-tmp/handoff.json',
-  ];
-
-  // non-ephemeral 2 件（a.md, b.md）を plan file_changes に宣言する。
-  // 宣言しないと宣言外（size 信号ではなく Evaluate の強制条件）で undeclared.length>0 になる。
-  const declaredFiles = ['a.md', 'b.md'];
-
-  const { ctx, calls } = makeCountingSandbox(microReq, realizedFiles, declaredFiles);
-  const { error, result: returned } = await runWorkflowCapture(src, ctx);
-
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
-    assert.fail('dev-flow.js が sandbox でクラッシュ: ' + error.name + ': ' + error.message);
-  }
-
-  const evaluatorCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
-  assert.equal(
-    evaluatorCalls.length,
-    1,
-    '(A) micro + ephemeral 3 件 + 宣言済み non-ephemeral 2 件: evaluator は 1 回のはずだが ' + evaluatorCalls.length + ' 回'
-      + ' (ephemeral filter 後 non-ephemeral=2・宣言済みで undeclared=0 → classifyShape(req,2) → micro → evalForced=false)',
-  );
-
-  assert.ok(returned !== null, '(A) workflow は return object を返すべきだが null だった');
-  assert.strictEqual(
-    returned && returned.shape,
-    'micro',
-    "(A) returned.shape は 'micro' のはずだが " + JSON.stringify(returned && returned.shape) + ' だった',
-  );
-  assert.strictEqual(returned && returned.realized_file_count, 2, '(A) ephemeral 3 件は realized count から除外される');
+test('[ephemeral-paths-routing] (A) realized ephemeral 3 件 non-ephemeral 2 件 → shape===micro・lite route', async () => {
+  const { result, prArgs } = await run(MICRO_REQ, ['a.md', 'b.md', 'evaluator.staged.md', 'fm_3821.txt', '.devflow-tmp/handoff.json'], ['a.md', 'b.md']);
+  assert.equal(result.shape, 'micro', '(A) ephemeral filter 後 non-ephemeral=2・宣言済みで undeclared=0 → classifyShape(req,2) → micro');
+  assert.equal(result.realized_file_count, 2, '(A) ephemeral 3 件は realized count から除外される');
+  // 宣言外が無いので監査の強制がかからず、lite route（nested pr-iterate を起動しない）に入る
+  assert.equal(result.route, 'lite');
+  assert.equal(prArgs, null);
 });
-
-// ============================================================
-// (B) realized-diff が ephemeral 込み 8 件（non-ephemeral 6 件）→ shape==='complex'
-// ============================================================
 
 test('[ephemeral-paths-routing] (B) realized ephemeral 2 件 non-ephemeral 6 件 → shape===complex', async () => {
-  const microReq = {
-    summary: 's',
-    acceptance_criteria: ['a', 'b'],
-    issue_type: 'fix',
-    scope: 'src',
-    issue_number: 1,
-    issue_title: 'stub-issue-title',
-  };
-
-  const realizedFiles = [
-    'src/a.ts',
-    'src/b.ts',
-    'src/c.ts',
-    'src/d.ts',
-    'src/e.ts',
-    'src/f.ts',
-    'evaluator.staged.md',
-    'fm_9999.txt',
-  ];
-
-  // non-ephemeral 6 件を全て plan file_changes に宣言する。
-  // 宣言しないと declared count=0 になり classifyShape(req,0)→micro のままで
-  // complex にならない（この test の pin が壊れる）。
-  const declaredFiles = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts'];
-
-  const { ctx, calls } = makeCountingSandbox(microReq, realizedFiles, declaredFiles);
-  const { error, result: returned } = await runWorkflowCapture(src, ctx);
-
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
-    assert.fail('dev-flow.js が sandbox でクラッシュ: ' + error.name + ': ' + error.message);
-  }
-
-  const evaluatorCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(
-    evaluatorCalls.length >= 1,
-    '(B) micro + 宣言済み non-ephemeral 6 件: evaluator は >= 1 回のはずだが ' + evaluatorCalls.length + ' 回'
-      + ' (ephemeral filter 後・宣言済みで undeclared=0 → declared count=6 → classifyShape(req,6) → complex)',
-  );
-
-  assert.ok(returned !== null, '(B) workflow は return object を返すべきだが null だった');
-  assert.strictEqual(
-    returned && returned.shape,
-    'complex',
-    "(B) returned.shape は 'complex' のはずだが " + JSON.stringify(returned && returned.shape) + ' だった',
-  );
-  assert.strictEqual(returned && returned.realized_file_count, 6, '(B) ephemeral 2 件は realized count から除外される');
+  const declared = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts', 'src/e.ts', 'src/f.ts'];
+  const { result, concerns } = await run(MICRO_REQ, [...declared, 'evaluator.staged.md', 'fm_9999.txt'], declared);
+  assert.equal(result.shape, 'complex', '(B) declared count=6 → classifyShape(req,6) → complex');
+  assert.equal(result.realized_file_count, 6, '(B) ephemeral 2 件は realized count から除外される');
+  assert.equal(result.route, 'full');
+  assert.deepEqual(JSON.parse(JSON.stringify(concerns)), [], '(B) 宣言外が無い run で concern を渡している');
 });
 
-// ============================================================
-// (C) AC 5 件（standard）+ realized-diff stub が宣言外 ['u1.ts','u2.ts','u3.ts'] を返す
-//     → eval#1 の prompt に集約パス列が 2 回（focus_areas + CONCERN-1）/ u1.ts/u2.ts/u3.ts が全部含まれる
-//     (porcelain 統合後: realized-diff スナップショットが declared-path-check と同一参照)
-// ============================================================
-
-test('[ephemeral-paths-routing] (C) standard + realized-diff 宣言外 3 件 → evaluator prompt に集約パス列が 2 回（focus_areas + 未解消 concern 一覧 CONCERN-1） + 全パス含む', async () => {
-  const standardReq = {
-    summary: 's',
-    acceptance_criteria: ['a', 'b', 'c', 'd', 'e'],
-    issue_type: 'feat',
-    scope: 'src',
-    issue_number: 1,
-    issue_title: 'stub-issue-title',
-  };
-
-  // realized-diff が宣言外 3 件を返す（declaredFiles を省略 → dev-implementer stub の files は
-  // 空のまま → diffDeclaredPaths で全て宣言外判定になる）。AC 5 件は realized count に関わらず
-  // standard 以上で常に Evaluate を実行する。
-  const realizedFiles = ['u1.ts', 'u2.ts', 'u3.ts'];
-
-  const { ctx, calls } = makeCountingSandbox(standardReq, realizedFiles);
-  const { error } = await runWorkflowCapture(src, ctx);
-
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
-    assert.fail('dev-flow.js が sandbox でクラッシュ: ' + error.name + ': ' + error.message);
-  }
-
-  const eval1Call = calls.find((c) => c.label === 'eval#1');
-  assert.ok(eval1Call != null, '(C) evaluator eval#1 が呼ばれていない');
-
-  const prompt1 = eval1Call.prompt;
-
-  // 宣言外 3 件は 1 item に集約され、focus_areas と未解消 concern 一覧（CONCERN-1）の 2 箇所に載る
-  // （issue #296）。文言ではなく、集約されたパス列（構造トークン）の出現回数と ledger id で観測する。
-  const pathList = realizedFiles.join(', ');
-  const matchCount = prompt1.split(pathList).length - 1;
-  assert.equal(
-    matchCount,
-    2,
-    '(C) evaluator eval#1 prompt の宣言外パス列 "' + pathList + '" の出現回数は 2 回のはずだが ' + matchCount + ' 回だった'
-      + ' (1 item に集約された上で focus_areas + 未解消 concern 一覧の2箇所に載る。issue #296)',
-  );
-  assert.ok(prompt1.includes('CONCERN-1'), '(C) 宣言外 concern が CONCERN-1 として未解消 concern 一覧に載っていない');
-  assert.ok(!prompt1.includes('CONCERN-2'), '(C) 宣言外 3 件が 1 item に集約されず複数 CONCERN になっている');
-
-  for (const p of ['u1.ts', 'u2.ts', 'u3.ts']) {
-    assert.ok(
-      prompt1.includes(p),
-      '(C) evaluator eval#1 prompt に ' + p + ' が含まれるはずだが見つからなかった',
-    );
-  }
+test('[ephemeral-paths-routing] (C) standard + 宣言外 3 件 → review に渡る concern は 1 件に集約され、全パスを含む', async () => {
+  const undeclared = ['u1.ts', 'u2.ts', 'u3.ts'];
+  const { concerns } = await run(STANDARD_REQ, undeclared);
+  assert.ok(Array.isArray(concerns), '(C) nested pr-iterate が起動していない');
+  // 宣言外 3 件は 1 item（CONCERN-1）に集約する。文言ではなく、集約されたパス列（構造トークン）と ledger id で観測する
+  assert.deepEqual(concerns.map((c) => String(c.id)).join(','), 'CONCERN-1', '(C) 宣言外 3 件が 1 item に集約されていない');
+  assert.ok(String(concerns[0].text).includes(undeclared.join(', ')), `(C) 集約されたパス列が concern に無い: ${concerns[0].text}`);
 });
 
-// ============================================================
-// (D) realized-diff stub が ephemeral のみ ['evaluator.staged.md'] を返す
-//     → filter 後 0 件 → realized count 0 だが AC 5 件で standard → Evaluate 実行・宣言外なし
-//     → '宣言外変更' が evaluator prompt に出現しない
-// ============================================================
-
-test('[ephemeral-paths-routing] (D) realized-diff が ephemeral のみ → "宣言外変更" が evaluator prompt に出現しない', async () => {
-  const standardReq = {
-    summary: 's',
-    acceptance_criteria: ['a', 'b', 'c', 'd', 'e'],
-    issue_type: 'feat',
-    scope: 'src',
-    issue_number: 1,
-    issue_title: 'stub-issue-title',
-  };
-
-  // realized-diff が ephemeral のみを返す → filterEphemeralPaths 後 0 件 → 宣言外なし
-  const realizedFiles = ['evaluator.staged.md'];
-
-  const { ctx, calls } = makeCountingSandbox(standardReq, realizedFiles);
-  const { error } = await runWorkflowCapture(src, ctx);
-
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
-    assert.fail('dev-flow.js が sandbox でクラッシュ: ' + error.name + ': ' + error.message);
-  }
-
-  const evalCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(evalCalls.length >= 1, '(D) AC 5 件は standard なので evaluator が >= 1 回呼ばれるはず（0 回だと以下の検証が空振りする）');
-  for (const c of evalCalls) {
-    assert.ok(
-      !c.prompt.includes('宣言外変更'),
-      "(D) evaluator prompt に '宣言外変更' が出現してはいけないが含まれていた"
-        + " (ephemeral のみ ['evaluator.staged.md'] は filter 後 0 件になるはず)",
-    );
-  }
+test('[ephemeral-paths-routing] (D) realized-diff が ephemeral のみ → 宣言外の concern を review に渡さない', async () => {
+  const { concerns } = await run(STANDARD_REQ, ['evaluator.staged.md']);
+  assert.ok(Array.isArray(concerns), '(D) AC 5 件は standard なので nested pr-iterate が起動するはず（起動しないと以下の検証が空振りする）');
+  assert.deepEqual(JSON.parse(JSON.stringify(concerns)), [], "(D) ephemeral のみ ['evaluator.staged.md'] は filter 後 0 件で、宣言外の concern は出ないはず");
 });
 
-// ============================================================
-// (E) porcelain 取得 1 回ピン:
-//     - label 'danger-grep'（issue #544 統合呼び出し）が 1 回だけ呼ばれる
-//       （shape 判定 + declared-path 監査の両方が同一応答の files フィールドを参照）
-//     - danger-grep が宣言外ファイルを返すと evaluator prompt に '宣言外変更' が出現する
-//       （= shape 判定と宣言外監査が同一スナップショットを参照している実証）
-// ============================================================
-
-test('[ephemeral-paths-routing] (E) porcelain 取得 1 回ピン: danger-grep=1 / 宣言外ファイル→evaluator prompt に出現', async () => {
-  const standardReq = {
-    summary: 's',
-    acceptance_criteria: ['a', 'b', 'c', 'd', 'e'],
-    issue_type: 'feat',
-    scope: 'src',
-    issue_number: 1,
-    issue_title: 'stub-issue-title',
-  };
-
-  // realized-diff が宣言外 1 件を返す（declaredFiles を省略 → dev-implementer stub の files は
-  // 空のまま → diffDeclaredPaths で全て宣言外判定になる）
-  const realizedFiles = ['undeclared-file.ts'];
-
-  const { ctx, calls } = makeCountingSandbox(standardReq, realizedFiles);
-  const { error } = await runWorkflowCapture(src, ctx);
-
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
-    assert.fail('dev-flow.js が sandbox でクラッシュ: ' + error.name + ': ' + error.message);
-  }
-
-  // porcelain 呼び出し 1 回ピン（issue #544 統合後は label 'danger-grep' が唯一の呼び出し）
-  const dangerGrepCalls = calls.filter((c) => c.label === 'danger-grep');
-  assert.equal(
-    dangerGrepCalls.length,
-    1,
-    '(E) danger-grep は 1 回のはずだが ' + dangerGrepCalls.length + ' 回だった',
-  );
-
-  // danger-grep が宣言外ファイルを返すと evaluator prompt に宣言外ファイル名が出現する
-  // （データ echo: shape 判定と宣言外監査が同一スナップショットを参照している実証。
-  // 「宣言外変更」という日本語文言そのものの pin は言い回し変更で落ちるため撤去した — issue #636 AC-1）
-  const eval1Call = calls.find((c) => c.label === 'eval#1');
-  assert.ok(eval1Call != null, '(E) evaluator eval#1 が呼ばれていない');
-  assert.ok(
-    eval1Call.prompt.includes('undeclared-file.ts'),
-    '(E) evaluator prompt に undeclared-file.ts が含まれるはずだが見つからなかった',
-  );
+test('[ephemeral-paths-routing] (E) porcelain 取得 1 回ピン: danger-grep=1 / 宣言外ファイル→ review に渡る concern に出現', async () => {
+  const { calls, concerns } = await run(STANDARD_REQ, ['undeclared-file.ts']);
+  // issue #544 統合後は label 'danger-grep' が唯一の呼び出し（shape 判定 + declared-path 監査が同一応答の files を参照）
+  assert.equal(calls.filter((c) => c.label === 'danger-grep').length, 1, '(E) danger-grep は 1 回のはず');
+  // データ echo: shape 判定と宣言外監査が同一スナップショットを参照している実証
+  assert.ok(JSON.stringify(concerns).includes('undeclared-file.ts'), '(E) review に渡る concern に undeclared-file.ts が含まれるはずだが見つからなかった');
 });
 
-// ============================================================
-// (F) non-ephemeral 宣言外 1 件のみ
-//     → shape===micro（declared count=0）だが
-//       evaluator >= 1 回・evaluator prompt に宣言外 concern が含まれる
-//     (宣言外は size 信号ではなく監査信号であることの pin — 原因(3) の中核)
-// ============================================================
-
-test('[ephemeral-paths-routing] (F) non-ephemeral 宣言外 1 件 → shape===micro だが evaluator >= 1 回 + 宣言外 concern を注入', async () => {
-  const microReq = {
-    summary: 's',
-    acceptance_criteria: ['a', 'b'],
-    issue_type: 'fix',
-    scope: 'src',
-    issue_number: 1,
-    issue_title: 'stub-issue-title',
-  };
-
-  // non-ephemeral 宣言外 1 件のみ（declaredFiles を省略 → dev-implementer stub の files は
-  // 空のまま → diffDeclaredPaths で全て宣言外判定になる → declared count=0 で micro だが、
-  // undeclared.length>0 により micro でも Evaluate を強制する）
-  const realizedFiles = ['leftover-handoff.md'];
-
-  const { ctx, calls } = makeCountingSandbox(microReq, realizedFiles);
-  const { error, result: returned } = await runWorkflowCapture(src, ctx);
-
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
-    assert.fail('dev-flow.js が sandbox でクラッシュ: ' + error.name + ': ' + error.message);
-  }
-
-  assert.ok(returned !== null, '(F) workflow は return object を返すべきだが null だった');
-  assert.strictEqual(
-    returned && returned.shape,
-    'micro',
-    "(F) returned.shape は 'micro' のはずだが " + JSON.stringify(returned && returned.shape) + ' だった'
-      + ' (declared count=0 → classifyShape(req,0) → micro。宣言外は size 信号にしない)',
-  );
-
-  const evaluatorCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(
-    evaluatorCalls.length >= 1,
-    '(F) micro + 宣言外 non-ephemeral 1 件: evaluator は >= 1 回のはずだが ' + evaluatorCalls.length + ' 回'
-      + ' (undeclared.length>0 → evalForced=true)',
-  );
-
-  // 宣言外は size 信号ではなく監査信号 — shape には混ぜず Evaluate 強制 + concern 注入で扱う
-  // （データ echo で確認。「宣言外変更」という日本語文言そのものの pin は言い回し変更で落ちるため
-  // 撤去した — issue #636 AC-1）
-  const eval1Call = calls.find((c) => c.label === 'eval#1');
-  assert.ok(eval1Call != null, '(F) evaluator eval#1 が呼ばれていない');
-  assert.ok(
-    eval1Call.prompt.includes('leftover-handoff.md'),
-    '(F) evaluator prompt に leftover-handoff.md が含まれるはずだが見つからなかった',
-  );
+test('[ephemeral-paths-routing] (F) non-ephemeral 宣言外 1 件 → shape===micro だが lite route に入らず、宣言外 concern を review に渡す', async () => {
+  const { result, concerns } = await run(MICRO_REQ, ['leftover-handoff.md']);
+  assert.equal(result.shape, 'micro', '(F) declared count=0 → classifyShape(req,0) → micro。宣言外は size 信号にしない');
+  // 宣言外は size 信号ではなく監査信号 — shape には混ぜず、フル review の強制 + concern 注入で扱う
+  assert.equal(result.route, 'full', '(F) 宣言外のある micro が lite route に入っている');
+  assert.ok(JSON.stringify(concerns).includes('leftover-handoff.md'), '(F) review に渡る concern に leftover-handoff.md が含まれるはずだが見つからなかった');
 });

@@ -29,7 +29,7 @@
 //   (m) fixes=1 + test#final tests:'failed'（本物の red）→ final_reconcile==='reverified' + final_test_green===false
 //       + HOLD + reasons に 'final test red'（issue #619 回帰: 'error' 分離後も failed 経路は不変）
 //   (n) test#final red + failed_files の単体再実行（test#final-rerun）green → flake 候補の記録だけ: final_test_green false・
-//       final_test_flaky 記録・final_test_red（human_judgment）で HOLD・EVAL-* blocking は解消しない・テスト欄は
+//       final_test_flaky 記録・final_test_red（human_judgment）で HOLD・AC の未達は解消しない・テスト欄は
 //       red に flake 候補を添える（issue #1138）
 //   (o) 単体再実行も red / null / throw / error → final_test_flaky を記録せず final_test_red で HOLD（issue #865）
 //   (p) failed_files が空・欠落・安全に渡せないパスの red → 再実行せず final_test_red で HOLD（issue #865）
@@ -43,7 +43,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeRecordingSandbox, devFlowArgs, assertNoCrash, runWorkflowCapture, devFlowResponder, TEST_COMMANDS_FILE } from './test-helpers/vm-sandbox.mjs';
+import { makeRecordingSandbox, devFlowArgs, assertNoCrash, runWorkflowCapture, devFlowResponder, TEST_COMMANDS_FILE, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { baseRerunPrompt } from './base-failure-triage.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -74,9 +74,10 @@ function createResponder(overrides = {}) {
   };
 }
 
-function makeSandbox({ overrides = {}, fixesApplied = 0 } = {}) {
+function makeSandbox({ overrides = {}, fixesApplied = 0, judgement = {} } = {}) {
   return makeRecordingSandbox(createResponder(overrides), {
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: fixesApplied }),
+    // review の判定は fix の前のもの（fixes_applied_at:0）。fix が入った run では最終 tree の判定に使えない
+    workflow: prIterateStub({ result: { iterations: 2, fixes_applied: fixesApplied }, judgement }),
     args: devFlowArgs('320'),
   });
 }
@@ -387,24 +388,19 @@ function summaryBodyOf(calls) {
   return post.prompt.slice(post.prompt.indexOf('<<<DEV_FLOW_BODY_BEGIN>>>'), post.prompt.indexOf('<<<DEV_FLOW_BODY_END>>>'));
 }
 
-// eval#1 が critical を 1 件返す → EVAL-1-* が blocking lane に未 checked で残ったまま PR へ進む
-// （Final AC reconcile が critical_resolutions で解消と判定しない限り未 checked のまま）
-const EVAL_CRITICAL = {
-  verdict: 'fail', total: 40, threshold: 80,
-  feedback: [{ severity: 'critical', topic: 'summary format regression', description: 'summary の整形が壊れている', dimension: 'correctness' }],
-  feedback_level: 'implementation',
+// fix の前の review の判定: AC-2 が未達。fix の後の最終 tree の判定（Final AC reconcile）が無い限り、未達のまま残る
+const STALE_UNSATISFIED = {
   ac_results: [
-    { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-    { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+    { ac_index: 0, gist: 'AC-1 の要旨', satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+    { ac_index: 1, gist: 'AC-2 の要旨', satisfied: false, verified_by: 'inspection', evidence: 'summary の整形が壊れている' },
   ],
-  security_clearance: [], concern_resolutions: [], critical_resolutions: [],
 };
 
-test("[final-reconcile] (n) test#final red + failed_files の単体再実行 green → flake 候補の記録だけ: final_test_green false のまま final_test_red で HOLD・EVAL-* blocking は解消しない", async () => {
-  const { ctx, calls, logs } = makeSandbox({
+test("[final-reconcile] (n) test#final red + failed_files の単体再実行 green → flake 候補の記録だけ: final_test_green false のまま final_test_red で HOLD・AC の未達は解消しない", async () => {
+  const { ctx, calls } = makeSandbox({
     fixesApplied: 1,
+    judgement: STALE_UNSATISFIED,
     overrides: {
-      'eval#1': EVAL_CRITICAL,
       'test#final': FLAKY_FIRST,
       'test#final-rerun': { tests: 'passed', green: true, summary: 'passed' },
     },
@@ -432,10 +428,10 @@ test("[final-reconcile] (n) test#final red + failed_files の単体再実行 gre
   assert.equal(result?.merge_tier, 'HOLD', `(n) merge_tier は HOLD のはずだが ${JSON.stringify(result?.merge_tier_reasons)}`);
   assert.deepEqual((result?.merge_tier_hold_reasons ?? []).filter((r) => r.code === 'final_test_red').map((r) => r.kind).join(','), 'human_judgment', JSON.stringify(result?.merge_tier_hold_reasons));
 
-  // EVAL-* blocking は単体再実行の green を根拠に解消しない（red の run では Final AC reconcile も走らない）
-  assert.ok(!logs.some((l) => /^EVAL-1-/.test(l) && l.includes('→ checked')), `(n) EVAL-* が checked になってはならない: ${JSON.stringify(logs.filter((l) => l.includes('EVAL-')))}`);
-  assert.equal(result?.ledger_converged, false, '(n) ledger は未収束のまま');
-  assert.ok((result?.merge_tier_hold_reasons ?? []).some((r) => r.code === 'ledger_unconverged'), JSON.stringify(result?.merge_tier_hold_reasons));
+  // 単体再実行の green を根拠に最終 tree の判定を取らない（red の run では Final AC reconcile が走らない）。fix の前の未達は残る
+  assert.ok(!calls.some((c) => c.label === 'final-ac-reconcile'), `(n) final-ac-reconcile を起動してはならない: ${calls.map((c) => c.label).join(', ')}`);
+  assert.equal(result?.ac_judged_by, 'stale', '(n) 受入条件の判定は fix の前の review のまま');
+  assert.ok((result?.merge_tier_hold_reasons ?? []).some((r) => r.code === 'ac_agent_unsatisfied'), JSON.stringify(result?.merge_tier_hold_reasons));
 
   // 終端サマリー: テスト欄は red に flake 候補を添え、参考に再実行したファイルと HOLD を解除しない旨が出る
   const body = summaryBodyOf(calls);

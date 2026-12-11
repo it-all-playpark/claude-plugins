@@ -228,15 +228,13 @@ test('[test-commands] 工程の workflow の throw・形の不正な返り値は
   }
 });
 
-test('[test-commands] dev-flow は解決の工程を 1 回だけ起動し、同じ結果を pr-iterate・finalize（と evaluate）に引数で渡す', async () => {
+test('[test-commands] dev-flow は解決の工程を 1 回だけ起動し、同じ結果をテストを実行する工程（pr-iterate・finalize）に引数で渡す', async () => {
   const { stages, prIterateArgs, calls } = await runDevFlow({ 'resolve-test-commands': PREPARE_RESOLVER, 'resolve-test-commands-agent': RESOLVED });
   const resolves = stages.filter((s) => s.name === TEST_COMMANDS);
   assert.equal(resolves.length, 1, stages.map((s) => s.name).join(', '));
   assert.deepEqual(resolves[0].wargs, { worktree: '/tmp/wt', base: 'main' });
   const expected = { source: 'resolver', ...RESOLVED, commands_file: TEST_COMMANDS_FILE, error: null };
-  for (const name of ['dev-flow:dev-flow-evaluate-run', FINALIZE]) {
-    assert.deepEqual(stages.find((s) => s.name === name).wargs.test_commands, expected, name);
-  }
+  assert.deepEqual(stages.find((s) => s.name === FINALIZE).wargs.test_commands, expected, FINALIZE);
   assert.equal(prIterateArgs.length, 1);
   assert.deepEqual(prIterateArgs[0].test_commands, expected);
   assert.equal(resolverCalls(calls).length, 1, 'resolver は run で 1 回だけ');

@@ -326,7 +326,7 @@ config = merge_config({"property_id": None}, "ga-analyzer")  # defaults → glob
 > `dev-flow` の判断系 leaf (計画/レビュー/実装/評価) は subagent (`plugins/dev-flow/agents/`) として実装。
 > 最終 PR レビューは `dev-flow:pr-iterate-run` workflow (`/pr-iterate <pr>` の wrapper skill で単体起動も可)。
 
-📊 **[dev-flow Pipeline Atlas](docs/dev-flow-atlas.md)** — 8 phase のパイプライン・shape 判定・
+📊 **[dev-flow Pipeline Atlas](docs/dev-flow-atlas.md)** — 7 phase のパイプライン・shape 判定・
 `pr-iterate` ループ・merge tier 判定を mermaid 図で示した実装ベースの索引。
 規約の正典は [`.claude/rules/dev-flow.md`](.claude/rules/dev-flow.md)。
 

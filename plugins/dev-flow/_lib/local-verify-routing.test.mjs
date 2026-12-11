@@ -2,7 +2,7 @@
 // PR の前に pg-broker の DB でローカル実行して判定する経路を VM 実行で pin する（issue #863）。
 // pg-broker と宣言コマンドは local-verify の exec-proxy 応答（start / wait / stop の stdout JSON）でスタブにする。
 //   (P) exit 0 → ci の AC を satisfied（根拠は log_path と exit code）。PR に label は付けるが pr-iterate は check を待たない
-//   (F) 失敗 → log_tail を付けて dev-implementer に差し戻し（AGENT_AC_REIMPL_MAX を Evaluate と共有）、上限後は ac_agent_unsatisfied
+//   (F) 失敗 → log_tail を付けて dev-implementer に差し戻し（AGENT_AC_REIMPL_MAX まで）、上限後は ac_agent_unsatisfied
 //   (U) pg-broker に届かない → #861 の CI 待ちの経路（pr-iterate に wait 無しの ci_verify）。理由を終端サマリーに出す
 //   (N) local_verify が無い repo・ci の AC が無い run は local-verify を起動しない
 // AC コマンド（issue #1208。観測型 AC が inline code で指定したコマンドを、analyze ゲートで凍結して local-verify で実行する）:
@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prerunAnalyze, acObservationalResponse } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prerunAnalyze, acObservationalResponse, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { AGENT_AC_REIMPL_MAX } from './ac-actor.mjs';
 import { localVerifyConfigArg, AC_VERIFY_TIMEOUT_SEC, acVerifyValidateAction, acVerifyFinalAction, acVerifyDisclosures, applyAcVerifyResults, mergeAcVerifyGaps } from './local-verify.mjs';
 
@@ -37,11 +37,13 @@ const stopped = { ok: true, stopped: false, was_running: false, db_deleted: true
 
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-async function run({ acs = [CODE_AC, E2E_AC], ciVerify = CI_VERIFY, localVerify = LOCAL_VERIFY, overrides = {}, iterate = {} } = {}) {
+// iterate: nested pr-iterate の返り値の上書き。judgement: review が返す判定の上書き（null は判定の無い返り値）
+async function run({ acs = [CODE_AC, E2E_AC], ciVerify = CI_VERIFY, localVerify = LOCAL_VERIFY, overrides = {}, iterate = {}, judgement = {} } = {}) {
   const iterateArgs = [];
+  const stub = prIterateStub({ result: iterate, judgement });
   const { ctx, calls } = makeDevFlowSandbox({
     overrides,
-    workflow: async (_name, a) => { iterateArgs.push(plain(a)); return { status: 'lgtm', iterations: 1, fixes_applied: 0, ...iterate }; },
+    workflow: async (name, a) => { iterateArgs.push(plain(a)); return stub(name, a); },
     extra: { args: devFlowArgs(1, { analyze: prerunAnalyze({ acceptance_criteria: acs }), ...(ciVerify ? { ci_verify: ciVerify } : {}), ...(localVerify ? { local_verify: localVerify } : {}) }) },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
@@ -59,9 +61,9 @@ test('[local-verify-routing] (P) exit 0 → ci の AC を satisfied（HOLD し�
     overrides: { 'local-verify-start#1': running, 'local-verify-wait#1.1': passed, 'local-verify-stop#1': stopped },
   });
   assert.deepEqual(localVerifyCalls(calls).map((c) => c.label), ['local-verify-start#1', 'local-verify-wait#1.1', 'local-verify-stop#1']);
-  // Validate（test#1）が green になった後・Evaluate（eval#1）の前に実行する
+  // Validate（test#1）が green になった後・Diff triage（danger-grep）の前に実行する
   const at = (label) => calls.findIndex((c) => c.label === label);
-  assert.ok(at('test#1') < at('local-verify-start#1') && at('local-verify-stop#1') < at('eval#1'), calls.map((c) => c.label).join(', '));
+  assert.ok(at('test#1') < at('local-verify-start#1') && at('local-verify-stop#1') < at('danger-grep'), calls.map((c) => c.label).join(', '));
   assert.equal(localReimplCalls(calls).length, 0);
 
   assert.equal(result.merge_tier, 'REVIEW', JSON.stringify(result.merge_tier_hold_reasons));
@@ -81,21 +83,16 @@ test('[local-verify-routing] (P) exit 0 → ci の AC を satisfied（HOLD し�
   assert.ok(summary.includes('マージ前: PR の CI（`full-ci` ラベルで走る build / docker-build / 全 unit テスト等）の結果を確認する'), summary);
 });
 
-test(`[local-verify-routing] (F) 失敗 → log_tail 付きで dev-implementer に差し戻し、${AGENT_AC_REIMPL_MAX} 回後も失敗なら ac_agent_unsatisfied で HOLD（Evaluate の差し戻しと上限を共有）`, async () => {
-  const overrides = {
-    // Evaluate は agent の AC（AC-1）も未達と返す — 上限を local-verify で使い切っているので差し戻さない
-    'eval#1': {
-      verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation',
-      ac_results: [{ ac_index: 0, satisfied: false, verified_by: 'inspection', evidence: '未実装' }, { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' }],
-      security_clearance: [], concern_resolutions: [],
-    },
-  };
+test(`[local-verify-routing] (F) 失敗 → log_tail 付きで dev-implementer に差し戻し、${AGENT_AC_REIMPL_MAX} 回後も失敗なら ac_agent_unsatisfied で HOLD`, async () => {
+  const overrides = {};
+  // review は agent の AC（AC-1）も未達と返す（ci の AC は review の判定の対象外）
+  const judgement = { ac_results: [{ ac_index: 0, gist: 'AC-1 の要旨', satisfied: false, verified_by: 'inspection', evidence: '未実装' }] };
   for (let k = 1; k <= AGENT_AC_REIMPL_MAX + 1; k++) {
     overrides[`local-verify-start#${k}`] = running;
     overrides[`local-verify-wait#${k}.1`] = failed;
     overrides[`local-verify-stop#${k}`] = stopped;
   }
-  const { result, calls, iterateArgs, summary } = await run({ overrides });
+  const { result, calls, iterateArgs, summary } = await run({ overrides, judgement });
 
   const reimpl = localReimplCalls(calls);
   assert.equal(reimpl.length, AGENT_AC_REIMPL_MAX, calls.map((c) => c.label).join(', '));
@@ -106,7 +103,6 @@ test(`[local-verify-routing] (F) 失敗 → log_tail 付きで dev-implementer �
   // 差し戻しの後は unit テストを確かめてからローカル実行をやり直す
   assert.ok(calls.some((c) => c.label === 'test#local-verify-1'));
   assert.equal(localVerifyCalls(calls).filter((c) => c.label.startsWith('local-verify-start#')).length, AGENT_AC_REIMPL_MAX + 1);
-  assert.equal(calls.filter((c) => /^reimpl#\d+:serial:/.test(c.label)).length, 0, 'Evaluate は上限を使い切っているので差し戻さない');
 
   assert.equal(result.merge_tier, 'HOLD');
   assert.deepEqual(plain(result.merge_tier_hold_reasons.map((r) => r.code)), ['ac_agent_unsatisfied']);
@@ -116,7 +112,7 @@ test(`[local-verify-routing] (F) 失敗 → log_tail 付きで dev-implementer �
   assert.ok(summary.includes(`exit 1（差し戻し ${AGENT_AC_REIMPL_MAX} 回後も失敗。log: ${LOG_PATH}）`), summary);
 });
 
-// (T) exit 0 を出した tree と最終 tree（Evaluate の差し戻し・pr-iterate の fix 後）が異なる run
+// (T) exit 0 を出した tree と最終 tree（pr-iterate の fix 後）が異なる run
 const passedOnce = { 'local-verify-start#1': running, 'local-verify-wait#1.1': passed, 'local-verify-stop#1': stopped };
 
 test('[local-verify-routing] (T1) pr-iterate の fix で最終 tree が変わった → 最終 tree で再実行し、その exit 0 で ci の AC を satisfied にする', async () => {
@@ -217,7 +213,7 @@ test('[local-verify-routing] (AV-1) 判定の純関数: 最終 tree で passed �
   assert.equal(acVerifyFinalAction(entry('passed'), null), 'rerun', '最終 tree の hash が取れなければ突き合わせられないので再実行');
   assert.equal(acVerifyFinalAction(entry('failed'), 'AAA'), 'failed');
   for (const status of ['error', 'unavailable', 'skipped', 'stale']) assert.equal(acVerifyFinalAction(entry(status), 'AAA'), 'human', status);
-  // Validate green 後の 1 回（acVerifyValidateAction。差し戻し回数は ci の AC・Evaluate と共有）
+  // Validate green 後の 1 回（acVerifyValidateAction。差し戻し回数は ci の AC と共有）
   assert.equal(acVerifyValidateAction('passed', 0, AGENT_AC_REIMPL_MAX), 'passed');
   assert.equal(acVerifyValidateAction('failed', AGENT_AC_REIMPL_MAX - 1, AGENT_AC_REIMPL_MAX), 'reimpl');
   assert.equal(acVerifyValidateAction('failed', AGENT_AC_REIMPL_MAX, AGENT_AC_REIMPL_MAX), 'failed');
@@ -249,10 +245,10 @@ test('[local-verify-routing] (AV-2) applyAcVerifyResults / mergeAcVerifyGaps: �
   assert.deepEqual(mergeAcVerifyGaps(gaps, [entry('failed')]), { agent: [0, 1], human: [], ci: [3] });
 });
 
-async function runAc({ overrides = {}, iterate = {}, acObs = acObservationalResponse([true, false], { 0: { verify_command_index: 0, expect_path_indexes: [1, 2] } }) } = {}) {
+async function runAc({ overrides = {}, iterate = {}, judgement = {}, acObs = acObservationalResponse([true, false], { 0: { verify_command_index: 0, expect_path_indexes: [1, 2] } }) } = {}) {
   const { ctx, calls, logs } = makeDevFlowSandbox({
     overrides: { 'ac-observational#1': acObs, ...overrides },
-    workflow: async () => ({ status: 'lgtm', iterations: 1, fixes_applied: 0, ...iterate }),
+    workflow: prIterateStub({ result: iterate, judgement }),
     extra: { args: devFlowArgs(1, { analyze: prerunAnalyze({ acceptance_criteria: [BUILD_AC, CODE_AC] }) }) },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
@@ -271,17 +267,19 @@ test('[local-verify-routing] (AP) AC コマンドが exit 0 → 人手 AC（ac_h
   const { result, calls, summary } = await runAc({ overrides: acPassedOnce });
   assert.deepEqual(acVerifyCalls(calls).map((c) => c.label), ['ac-verify-start#AC-1.1', 'ac-verify-wait#AC-1.1.1', 'ac-verify-stop#AC-1.1']);
   const at = (label) => calls.findIndex((c) => c.label === label);
-  assert.ok(at('test#1') < at('ac-verify-start#AC-1.1') && at('ac-verify-stop#AC-1.1') < at('eval#1'), calls.map((c) => c.label).join(', '));
+  assert.ok(at('test#1') < at('ac-verify-start#AC-1.1') && at('ac-verify-stop#AC-1.1') < at('danger-grep'), calls.map((c) => c.label).join(', '));
   const start = calls.find((c) => c.label === 'ac-verify-start#AC-1.1').prompt;
   assert.ok(start.endsWith(` --config-pct ${localVerifyConfigArg({ command: BUILD_CMD, expect_paths: BUILD_PATHS, timeout_seconds: AC_VERIFY_TIMEOUT_SEC })}`), start);
   assert.ok(start.includes("--state-dir '/tmp/wt/.devflow-tmp/ac-verify/ac-1'"), start);
   assert.ok(calls.some((c) => c.label === 'diff-hash-ac-verify-final'), '最終 tree の hash を取って突き合わせる');
   assert.equal(acReimplCalls(calls).length, 0);
-  // evaluator が inspection で satisfied:true を返し、AC コマンドも exit 0 でも proven にしない
+  // review が inspection で satisfied:true を返し、AC コマンドも exit 0 でも proven にしない
   assert.equal(result.merge_tier, 'HOLD');
   assert.deepEqual(plain(result.merge_tier_hold_reasons.map((r) => r.code)), ['ac_human_pending']);
   assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor), { agent: [], human: [0], ci: [] });
-  assert.ok(!calls.find((c) => c.label === 'pr#1').prompt.includes(`- [x] ${BUILD_AC}`), 'PR 本文で AC コマンドの AC を checked にしない');
+  for (const label of ['pr#1', 'ac-checkbox-sync']) {
+    assert.ok(!calls.find((c) => c.label === label).prompt.includes(`- [x] ${BUILD_AC}`), `PR 本文（${label}）で AC コマンドの AC を checked にしない`);
+  }
   assert.ok(acRow(summary).includes(AC_DISCLOSURE), `${acRow(summary)}\n---\n${summary}`);
 });
 
@@ -311,7 +309,7 @@ test('[local-verify-routing] (AT) exit 0 を出した tree と最終 tree が異
   assert.ok(!rerunError.summary.includes('AC のコマンド `'), '最終 tree の結果ではない exit 0 を開示しない');
 });
 
-test(`[local-verify-routing] (AF) AC コマンドが失敗 → log_tail 付きで差し戻し、${AGENT_AC_REIMPL_MAX} 回後も失敗なら ac_agent_unsatisfied で HOLD（Evaluate と上限を共有）`, async () => {
+test(`[local-verify-routing] (AF) AC コマンドが失敗 → log_tail 付きで差し戻し、${AGENT_AC_REIMPL_MAX} 回後も失敗なら ac_agent_unsatisfied で HOLD`, async () => {
   const overrides = {};
   for (let k = 1; k <= AGENT_AC_REIMPL_MAX + 1; k++) {
     overrides[`ac-verify-start#AC-1.${k}`] = running;
@@ -327,7 +325,6 @@ test(`[local-verify-routing] (AF) AC コマンドが失敗 → log_tail 付き�
   }
   assert.ok(calls.some((c) => c.label === 'test#ac-verify-1'), '差し戻しの後は unit テストを確かめてから再実行する');
   assert.equal(calls.filter((c) => c.label.startsWith('ac-verify-start#')).length, AGENT_AC_REIMPL_MAX + 1);
-  assert.equal(calls.filter((c) => /^reimpl#\d+:serial:/.test(c.label)).length, 0, 'Evaluate は上限を使い切っているので差し戻さない');
   assert.equal(result.merge_tier, 'HOLD');
   assert.deepEqual(plain(result.merge_tier_hold_reasons.map((r) => r.code)), ['ac_agent_unsatisfied']);
   assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor), { agent: [0], human: [], ci: [] });
@@ -337,7 +334,6 @@ test(`[local-verify-routing] (AF) AC コマンドが失敗 → log_tail 付き�
 test('[local-verify-routing] (AE) AC コマンドを確かめられない（error）・verify_command が凍結されない → 差し戻さず開示もせず、人手 AC 待ちのまま', async () => {
   const errored = await runAc({ overrides: { 'ac-verify-start#AC-1.1': { ok: false, status: 'error', error: 'local_verify の宣言が不正' }, 'ac-verify-stop#AC-1.1': stopped } });
   assert.equal(acReimplCalls(errored.calls).length, 0);
-  assert.equal(errored.calls.filter((c) => /^reimpl#\d+:serial:/.test(c.label)).length, 0);
   assert.equal(errored.result.merge_tier, 'HOLD');
   assert.deepEqual(plain(errored.result.merge_tier_hold_reasons.map((r) => r.code)), ['ac_human_pending']);
   assert.deepEqual(plain(errored.result.final_unsatisfied_ac_by_actor), { agent: [], human: [0], ci: [] });

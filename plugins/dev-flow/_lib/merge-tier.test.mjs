@@ -9,7 +9,6 @@ import {
   classifyMergeableState,
   HOLD_REASON_CODES,
   aggregateHoldKind,
-  EVAL_STALENESS_VALUES,
   classifyCiChecks,
   changedTestRunnersOf,
   partitionUncheckedBlocking,
@@ -77,7 +76,7 @@ test('reconcileDanger: 未知 hit クラスは無視(対応 seed なし)', () =>
   assert.ok(out.items.every((it) => it.checked === true));
 });
 
-test('reconcileDanger: checked=true(evaluator clearance 済み)の hit item を 2 度目に reconcile しても checked が保持される(HOLD 巻き戻し防止)', () => {
+test('reconcileDanger: checked=true(判定役の clearance 済み)の hit item を 2 度目に reconcile しても checked が保持される(HOLD 巻き戻し防止)', () => {
   // Step 1: 初回 reconcile — auth hit → critical/unchecked
   const step1 = reconcileDanger(ledgerWithSeeds(), { ok: true, hits: [{ class: 'auth' }] });
   const authAfterStep1 = step1.items.find((it) => it.id === 'SEC-AUTH');
@@ -266,7 +265,7 @@ test('classifyMergeTier: unsatisfiedAgentAc:false は既存 REVIEW 挙動不変'
 // ---- issue #747: AC 未達の HOLD 理由を actor で分ける ----
 
 test('classifyMergeTier: 人手 AC だけが未達 → HOLD 理由は ac_human_pending（人手 AC 待ち）のみ', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedHumanAc: true, unsatisfiedAgentAc: false });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedHumanAc: true, unsatisfiedAgentAc: false });
   assert.equal(r.tier, 'HOLD');
   assert.deepEqual(r.holdReasons.map((x) => x.code), ['ac_human_pending']);
   assert.match(r.holdReasons[0].reason, /人手 AC 待ち/);
@@ -274,7 +273,7 @@ test('classifyMergeTier: 人手 AC だけが未達 → HOLD 理由は ac_human_p
 });
 
 test('classifyMergeTier: エージェント AC が未達 → HOLD 理由は ac_agent_unsatisfied（取りこぼし）で、人手 AC 待ちとは別 code', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedAgentAc: true });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedAgentAc: true });
   assert.equal(r.tier, 'HOLD');
   assert.deepEqual(r.holdReasons.map((x) => x.code), ['ac_agent_unsatisfied']);
   assert.match(r.holdReasons[0].reason, /エージェント AC 未達/);
@@ -282,7 +281,7 @@ test('classifyMergeTier: エージェント AC が未達 → HOLD 理由は ac_a
 });
 
 test('classifyMergeTier: 両方未達 → ac_agent_unsatisfied と ac_human_pending を 1 件ずつ積む', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedAgentAc: true, unsatisfiedHumanAc: true });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedAgentAc: true, unsatisfiedHumanAc: true });
   assert.equal(r.tier, 'HOLD');
   assert.deepEqual(r.holdReasons.map((x) => x.code), ['ac_agent_unsatisfied', 'ac_human_pending']);
 });
@@ -290,11 +289,11 @@ test('classifyMergeTier: 両方未達 → ac_agent_unsatisfied と ac_human_pend
 // ---- issue #861: ci の AC（ci_verify）が CI で success にならなかった ----
 
 test('classifyMergeTier: ci の AC が未確定 → HOLD 理由は ac_ci_pending（CI 判定待ち）で、人手・エージェントの AC 未達とは別 code', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedCiAc: true });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedCiAc: true });
   assert.equal(r.tier, 'HOLD');
   assert.deepEqual(r.holdReasons.map((x) => x.code), ['ac_ci_pending']);
   assert.match(r.holdReasons[0].reason, /CI 判定待ち/);
-  assert.equal(classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedCiAc: false }).tier, 'REVIEW');
+  assert.equal(classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedCiAc: false }).tier, 'REVIEW');
   assert.throws(() => classifyMergeTier({ ...standardBase(), unsatisfiedCiAc: 'yes' }), /invalid unsatisfiedCiAc/);
 });
 
@@ -457,7 +456,7 @@ const FIXTURES_1291 = {
 function classifyFromPartition(items, opts) {
   const p = partitionUncheckedBlocking(items, opts);
   return classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), iterateStatus: 'lgtm',
     ledgerUnconverged: p.ledger_unconverged,
     unresolvedDanger: p.danger_unresolved.length > 0,
     testsurfUncleared: p.testsurf_uncleared,
@@ -553,7 +552,7 @@ test('reconcileDanger: checked=false のまま引き続き hit する SEC item �
   assert.equal(authHit.evidence, null);
 });
 
-test('reconcileDanger: floor=true+checked=true(evaluator clearance 済み)の SEC item が引き続き hit する場合は item 全体(evidence 含む)が据え置かれる', () => {
+test('reconcileDanger: floor=true+checked=true(判定役の clearance 済み)の SEC item が引き続き hit する場合は item 全体(evidence 含む)が据え置かれる', () => {
   const step1 = reconcileDanger(ledgerWithSeeds(), { ok: true, hits: [{ class: 'auth' }] });
   const cleared = {
     ...step1,
@@ -654,15 +653,15 @@ test('newlyUncheckedSecClasses: 入力 ledger を mutate しない', () => {
 });
 
 // ---- classifyMergeTier: finalReconcile / finalTestGreen（Final reconcile phase, issue #320）----
-// issue #319 の iterateStatus/evalStaleness ゲートと直交させるため、各ケースは
-// iterateStatus:'lgtm' + evalStaleness:'none'（clean 側）を明示して final 系入力のみを検証する。
+// issue #319 の iterateStatus ゲートと直交させるため、各ケースは iterateStatus:'lgtm'（clean 側）を明示して
+// final 系入力のみを検証する。
 
 test('classifyMergeTier: finalReconcile/finalTestGreen 未指定 → 既存挙動不変、reasons に final 関連文言なし', () => {
   const r = classifyMergeTier({
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
   });
   assert.equal(r.tier, 'REVIEW');
   assert.ok(!r.reasons.some((x) => /final/i.test(x)), `reasons に final 関連文言を含むべきでないが: ${JSON.stringify(r.reasons)}`);
@@ -673,7 +672,7 @@ test('classifyMergeTier: finalReconcile:"skipped" + finalTestGreen:null → 既�
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     finalReconcile: 'skipped', finalTestGreen: null,
   });
   assert.equal(r.tier, 'REVIEW');
@@ -685,7 +684,7 @@ test('classifyMergeTier: finalReconcile:"reverified" + finalTestGreen:true → R
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     finalReconcile: 'reverified', finalTestGreen: true,
   });
   assert.equal(r.tier, 'REVIEW');
@@ -697,7 +696,7 @@ test('classifyMergeTier: finalReconcile:"reverified" + finalTestGreen:false → 
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     finalReconcile: 'reverified', finalTestGreen: false,
   });
   assert.equal(r.tier, 'HOLD');
@@ -709,7 +708,7 @@ test('classifyMergeTier: finalReconcile:"unavailable" → HOLD + reason に "Fin
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     finalReconcile: 'unavailable',
   });
   assert.equal(r.tier, 'HOLD');
@@ -721,7 +720,7 @@ test('classifyMergeTier: HOLD 理由なしに finalReconcile:"reverified"+finalT
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     finalReconcile: 'reverified', finalTestGreen: true,
   });
   assert.equal(r.tier, 'REVIEW');
@@ -734,13 +733,13 @@ test('classifyMergeTier: finalReconcile が out-of-enum（"bogus" / 撤去した
       ledgerUnconverged: [], unresolvedDanger: false,
       breakingStructured: false, breakingKeyword: false,
       escalateCount: 0,
-      iterateStatus: 'lgtm', evalStaleness: 'none',
+      iterateStatus: 'lgtm',
       finalReconcile,
     }), /invalid finalReconcile/, finalReconcile);
   }
 });
 
-// ---- issue #319: iterateStatus / evalStaleness ----
+// ---- issue #319: iterateStatus ----
 
 function standardBase() {
   return {
@@ -756,7 +755,7 @@ function standardBase() {
 test('classifyMergeTier: iterateStatus が lgtm 以外の既知終端値 → HOLD かつ reasons に status 文字列を含む', () => {
   const statuses = ['stuck', 'fix_failed', 'max_reached', 'ci_error', 'ci_pending', 'totally-unknown'];
   for (const status of statuses) {
-    const r = classifyMergeTier({ ...standardBase(), iterateStatus: status, evalStaleness: 'none' });
+    const r = classifyMergeTier({ ...standardBase(), iterateStatus: status });
     assert.equal(r.tier, 'HOLD', `status=${status} は HOLD になるべきだが: ${JSON.stringify(r)}`);
     const joined = r.reasons.join(' ');
     assert.ok(joined.includes(status), `reasons に status=${status} を含むべきだが: ${JSON.stringify(r.reasons)}`);
@@ -765,57 +764,19 @@ test('classifyMergeTier: iterateStatus が lgtm 以外の既知終端値 → HOL
 
 // (b) AC-1: iterateStatus が null / undefined でも HOLD、reasons に 'null' の表記を含む
 test('classifyMergeTier: iterateStatus:null → HOLD かつ reasons に null 表記を含む', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: null, evalStaleness: 'none' });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: null });
   assert.equal(r.tier, 'HOLD');
   assert.ok(r.reasons.join(' ').includes('null'), `reasons に null 表記を含むべきだが: ${JSON.stringify(r.reasons)}`);
 });
 
 test('classifyMergeTier: iterateStatus 未指定(undefined) → HOLD かつ reasons に null 表記を含む', () => {
-  const r = classifyMergeTier({ ...standardBase(), evalStaleness: 'none' });
+  const r = classifyMergeTier({ ...standardBase() });
   assert.equal(r.tier, 'HOLD');
   assert.ok(r.reasons.join(' ').includes('null'), `reasons に null 表記を含むべきだが: ${JSON.stringify(r.reasons)}`);
 });
 
-// (c) AC-2/AC-4: evalStaleness:'hash_mismatch' は HOLD、reasons に hash mismatch を示す文言
-test('classifyMergeTier: evalStaleness:hash_mismatch → HOLD かつ reasons に hash mismatch を示す文言を含む', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'hash_mismatch' });
-  assert.equal(r.tier, 'HOLD');
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  assert.ok(hashReason, `reasons に hash 関連文言を含むべきだが: ${JSON.stringify(r.reasons)}`);
-  assert.ok(/不一致|hash_mismatch/.test(hashReason), `reasons に不一致 or hash_mismatch を含むべきだが: ${hashReason}`);
-});
-
-// (d) 複合: iterateStatus:stuck + evalStaleness:hash_mismatch → HOLD かつ両方の reason が別要素として存在
-test('classifyMergeTier: iterateStatus:stuck + evalStaleness:hash_mismatch → HOLD かつ非lgtm由来とhash_mismatch由来の reason が両方別要素として存在', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'stuck', evalStaleness: 'hash_mismatch' });
-  assert.equal(r.tier, 'HOLD');
-  const nonLgtmReason = r.reasons.find((x) => x.includes('stuck'));
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  assert.ok(nonLgtmReason, `reasons に stuck 由来 reason を含むべきだが: ${JSON.stringify(r.reasons)}`);
-  assert.ok(hashReason, `reasons に hash 由来 reason を含むべきだが: ${JSON.stringify(r.reasons)}`);
-  assert.notEqual(nonLgtmReason, hashReason, '両 reason は別要素であるべき');
-});
-
-// (e) AC-3 回帰: iterateStatus:lgtm + evalStaleness:none で既存 tier 判定が変わらないこと
-test('classifyMergeTier: iterateStatus:lgtm + evalStaleness:none → 既存 REVIEW/HOLD 判定は不変(回帰なし)', () => {
-  // (e-1) HOLD 理由なし
-  const rReview = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none' });
-  assert.equal(rReview.tier, 'REVIEW');
-
-  // (e-2) unsatisfiedAgentAc:true
-  const rHold = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedAgentAc: true });
-  assert.equal(rHold.tier, 'HOLD');
-  assert.ok(rHold.reasons.some((x) => /AC 未達/.test(x)), `reasons に既存の AC 未達文言を含むべきだが: ${JSON.stringify(rHold.reasons)}`);
-});
-
-// (f) AC-3: evalStaleness:iterate_fixed は hash_mismatch 以外なので tier に影響しない
-test('classifyMergeTier: iterateStatus:lgtm + evalStaleness:iterate_fixed → tier は不変(hash_mismatch 以外は影響しない)', () => {
-  const rReview = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'iterate_fixed' });
-  assert.equal(rReview.tier, 'REVIEW');
-});
-
-// (g) dev-flow.js 側の iterateStatus / evalStaleness 配線は empty-diff-evaluate-routing.test.mjs (P-3) が
-// VM 挙動（fix_failed → HOLD / iterate_incomplete）で検証する（issue #636）。
+// (g) dev-flow.js 側の iterateStatus の配線は empty-diff-evaluate-routing.test.mjs (P-3) が
+// VM 挙動（fix_failed → HOLD）で検証する（issue #636）。
 
 // ---- issue #362: testsurfUncleared ----
 
@@ -824,7 +785,7 @@ test('classifyMergeTier: testsurfUncleared 非空 → HOLD reason に対象 id �
     ledgerUnconverged: ['EVAL-1'], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     testsurfUncleared: ['TESTSURF-SKIP'],
   });
   assert.equal(r.tier, 'HOLD');
@@ -838,7 +799,7 @@ test('classifyMergeTier: testsurfUncleared 未指定/空 → 従来通り(regres
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
   };
   const rUndefined = classifyMergeTier(base);
   assert.equal(rUndefined.tier, 'REVIEW');
@@ -880,7 +841,7 @@ test('classifyMergeableState: null → unknown(fail-open)', () => {
 
 test('classifyMergeTier: mergeableState:"conflicting" → 本来 REVIEW(収束済)でも HOLD、reasons に conflict 文言を含む', () => {
   const r = classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), iterateStatus: 'lgtm',
     mergeableState: 'conflicting',
   });
   assert.equal(r.tier, 'HOLD');
@@ -889,7 +850,7 @@ test('classifyMergeTier: mergeableState:"conflicting" → 本来 REVIEW(収束�
 
 test('classifyMergeTier: mergeableState:"clean" → tier に影響しない(REVIEW のまま)', () => {
   const rReview = classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), iterateStatus: 'lgtm',
     mergeableState: 'clean',
   });
   assert.equal(rReview.tier, 'REVIEW');
@@ -897,14 +858,14 @@ test('classifyMergeTier: mergeableState:"clean" → tier に影響しない(REVI
 });
 
 test('classifyMergeTier: mergeableState 未指定(undefined) → 従来と完全同一 tier(regression なし、fail-open no-op)', () => {
-  const rReview = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none' });
+  const rReview = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm' });
   assert.equal(rReview.tier, 'REVIEW');
   assert.ok(!rReview.reasons.some((x) => /conflict/.test(x)));
 });
 
 test('classifyMergeTier: mergeableState:"unknown" → tier に影響しない(fail-open)', () => {
   const r = classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), iterateStatus: 'lgtm',
     mergeableState: 'unknown',
   });
   assert.equal(r.tier, 'REVIEW');
@@ -913,7 +874,7 @@ test('classifyMergeTier: mergeableState:"unknown" → tier に影響しない(fa
 
 test('classifyMergeTier: mergeableState:"bogus"(out-of-enum) → throw', () => {
   assert.throws(() => classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), iterateStatus: 'lgtm',
     mergeableState: 'bogus',
   }), /invalid mergeableState/);
 });
@@ -921,69 +882,16 @@ test('classifyMergeTier: mergeableState:"bogus"(out-of-enum) → throw', () => {
 // ---- issue #698: trust-layer kernel 撤去 — merge tier は trust 由来の入力を持たない ----
 
 test('classifyMergeTier: trust 由来の gate 入力は存在しない（未知キーとして無視され tier / reasons / holdReasons に影響しない）', () => {
-  const base = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none' });
+  const base = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm' });
   assert.equal(base.tier, 'REVIEW');
   // 撤去前の HOLD 入力形 { blocking: true, verdict: 'fail' } を渡しても tier は変わらず、throw もしない
   const withStale = classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), iterateStatus: 'lgtm',
     ['trust' + 'Gate']: { blocking: true, verdict: 'fail' },
   });
   assert.deepEqual(withStale, base);
   assert.ok(!HOLD_REASON_CODES.some((c) => /trust/.test(c)), `HOLD_REASON_CODES に trust 由来 code が残っている: ${HOLD_REASON_CODES}`);
   assert.ok(!classifyMergeTier.toString().includes('trust'), 'classifyMergeTier 本体に trust 参照が残っている');
-});
-
-// ---- issue #536: evalVerdictFail 開示専用 reason（keywordAloneDisclosure 同型）----
-
-test('classifyMergeTier: evalVerdictFail:true + 収束済み standard → REVIEW かつ開示 reason を含む', () => {
-  const r = classifyMergeTier({
-    iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false,
-    breakingStructured: false, breakingKeyword: false, escalateCount: 0,
-    evalVerdictFail: true,
-  });
-  assert.equal(r.tier, 'REVIEW');
-  assert.ok(r.reasons.some((x) => x.includes('evaluator verdict=fail')), `reasons に開示文言を含むべきだが: ${JSON.stringify(r.reasons)}`);
-});
-
-test('classifyMergeTier: evalVerdictFail 未指定/null/false は既存挙動と完全一致（pin）', () => {
-  const baseInput = {
-    iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false,
-    breakingStructured: false, breakingKeyword: false, escalateCount: 0,
-  };
-  const withoutFlag = classifyMergeTier({ ...baseInput });
-  assert.deepEqual(withoutFlag, {
-    tier: 'REVIEW', reasons: ['標準 — 人間が LGTM して merge'], holdReasons: [], holdKind: null, disclosures: [],
-  });
-
-  const withNull = classifyMergeTier({ ...baseInput, evalVerdictFail: null });
-  assert.deepEqual(withNull, withoutFlag);
-
-  const withFalse = classifyMergeTier({ ...baseInput, evalVerdictFail: false });
-  assert.deepEqual(withFalse, withoutFlag);
-});
-
-test('classifyMergeTier: evalVerdictFail に非 boolean(\'fail\'/1/{}) → throw', () => {
-  const baseInput = {
-    iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false,
-    breakingStructured: false, breakingKeyword: false, escalateCount: 0,
-  };
-  for (const bad of ['fail', 1, {}]) {
-    assert.throws(
-      () => classifyMergeTier({ ...baseInput, evalVerdictFail: bad }),
-      /classifyMergeTier: invalid evalVerdictFail/,
-      `evalVerdictFail=${JSON.stringify(bad)} は throw すべき`,
-    );
-  }
-});
-
-test('classifyMergeTier: evalVerdictFail:true + HOLD 条件(unsatisfiedAgentAc:true) → HOLD のまま開示 reason が追記される', () => {
-  const r = classifyMergeTier({
-    iterateStatus: 'lgtm', ledgerUnconverged: [], unresolvedDanger: false,
-    breakingStructured: false, breakingKeyword: false, escalateCount: 0,
-    unsatisfiedAgentAc: true, evalVerdictFail: true,
-  });
-  assert.equal(r.tier, 'HOLD');
-  assert.ok(r.reasons.some((x) => x.includes('evaluator verdict=fail')), `HOLD reasons に開示文言を含むべきだが: ${JSON.stringify(r.reasons)}`);
 });
 
 // ---- classifyMergeTier: holdReasons / holdKind（issue #599）----
@@ -994,7 +902,7 @@ function baseCleanInput(overrides) {
     ledgerUnconverged: [], unresolvedDanger: false,
     breakingStructured: false, breakingKeyword: false,
     escalateCount: 0,
-    iterateStatus: 'lgtm', evalStaleness: 'none',
+    iterateStatus: 'lgtm',
     ...overrides,
   };
 }
@@ -1058,146 +966,28 @@ test('classifyMergeTier: 既存 HOLD/REVIEW ケースで holdReasons/holdKind �
   assert.equal(review.holdKind, null);
 });
 
-// ---- issue #631: EVAL_STALENESS_VALUES / hash_mismatch 差分埋め込み / hash_reconverged ----
-
-test('EVAL_STALENESS_VALUES は 5 値順で一致', () => {
-  assert.deepEqual(EVAL_STALENESS_VALUES, [
-    'none', 'hash_mismatch', 'hash_reconverged', 'iterate_incomplete', 'iterate_fixed',
-  ]);
-});
-
-test('classifyMergeTier: hash_mismatch + staleDiffFiles 2件 → HOLD かつ reason に両 short hash と各 path と 差分件数 を含み 他 を含まない', () => {
-  const r = classifyMergeTier(baseCleanInput({
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: '7d79f517aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-    prDiffHash: 'be8e7f58bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
-    staleDiffFiles: [
-      { path: 'docs/a.md', insertions: 0, deletions: 500 },
-      { path: 'docs/b.md', insertions: 0, deletions: 360 },
-    ],
-  }));
-  assert.equal(r.tier, 'HOLD');
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  assert.ok(hashReason, `reasons に hash 関連文言を含むべきだが: ${JSON.stringify(r.reasons)}`);
-  assert.ok(hashReason.includes('7d79f517'), `short hash(eval) を含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes('be8e7f58'), `short hash(pr) を含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes('docs/a.md (+0/-500)'), `path(a) を含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes('docs/b.md (+0/-360)'), `path(b) を含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes('差分 2 件'), `差分件数を含むべきだが: ${hashReason}`);
-  assert.ok(!hashReason.includes('他 '), `他 N 件 を含むべきでないが: ${hashReason}`);
-});
-
-test('classifyMergeTier: hash_mismatch + staleDiffFiles 12件 → 先頭10件を含み11/12件目を含まず 他 2件 を含む', () => {
-  const files = Array.from({ length: 12 }, (_, i) => ({ path: `docs/f${i}.md`, insertions: 1, deletions: 1 }));
-  const r = classifyMergeTier(baseCleanInput({
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: '1'.repeat(40),
-    prDiffHash: '2'.repeat(40),
-    staleDiffFiles: files,
-  }));
-  assert.equal(r.tier, 'HOLD');
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  for (let i = 0; i < 10; i++) {
-    assert.ok(hashReason.includes(`docs/f${i}.md`), `先頭10件目 docs/f${i}.md を含むべきだが: ${hashReason}`);
-  }
-  assert.ok(!hashReason.includes('docs/f10.md'), `11件目は含まれないはずだが: ${hashReason}`);
-  assert.ok(!hashReason.includes('docs/f11.md'), `12件目は含まれないはずだが: ${hashReason}`);
-  assert.ok(hashReason.includes('他 2 件'), `'他 2 件' を含むべきだが: ${hashReason}`);
-});
-
-test('classifyMergeTier: hash_mismatch + staleDiffFiles:null → reason に両 hash 全文と git diff --stat コマンドと 手動確認 を含む', () => {
-  const evalFull = '3'.repeat(40);
-  const prFull = '4'.repeat(40);
-  const r = classifyMergeTier(baseCleanInput({
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: evalFull,
-    prDiffHash: prFull,
-    staleDiffFiles: null,
-  }));
-  assert.equal(r.tier, 'HOLD');
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  assert.ok(hashReason.includes(evalFull), `eval hash 全文を含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes(prFull), `pr hash 全文を含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes(`git diff --stat ${evalFull} ${prFull}`), `git diff --stat コマンドを含むべきだが: ${hashReason}`);
-  assert.ok(hashReason.includes('手動確認'), `'手動確認' を含むべきだが: ${hashReason}`);
-});
-
-test('classifyMergeTier: hash_mismatch + staleDiffFiles:[] → HOLD かつ 差分 0 件 を含む', () => {
-  const r = classifyMergeTier(baseCleanInput({
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: '5'.repeat(40),
-    prDiffHash: '6'.repeat(40),
-    staleDiffFiles: [],
-  }));
-  assert.equal(r.tier, 'HOLD');
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  assert.ok(hashReason.includes('差分 0 件'), `'差分 0 件' を含むべきだが: ${hashReason}`);
-});
-
-test('classifyMergeTier: hash_mismatch + prHeadTreeOid → reason に PR head + short hash を含む', () => {
-  const prHeadTreeOid = '7'.repeat(40);
-  const r = classifyMergeTier(baseCleanInput({
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: '8'.repeat(40),
-    prDiffHash: '9'.repeat(40),
-    prHeadTreeOid,
-    staleDiffFiles: [],
-  }));
-  assert.equal(r.tier, 'HOLD');
-  const hashReason = r.reasons.find((x) => /hash/i.test(x));
-  assert.ok(hashReason.includes('PR head ' + prHeadTreeOid.slice(0, 8)), `'PR head <short>' を含むべきだが: ${hashReason}`);
-});
-
-test('classifyMergeTier: evalStaleness:"hash_reconverged" → 他入力が同じなら "none" と tier/reasons/holdReasons/holdKind が deepEqual（REVIEW）', () => {
-  const noneResult = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none' });
-  const reconvergedResult = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'hash_reconverged' });
-  assert.deepEqual(reconvergedResult, noneResult);
-  assert.equal(reconvergedResult.tier, 'REVIEW');
-});
-
-test('classifyMergeTier: evalStaleness:"hash_reconverged" + unsatisfiedAgentAc:true → HOLD だが reasons に hash 由来文言なし', () => {
-  const r = classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'hash_reconverged', unsatisfiedAgentAc: true,
-  });
-  assert.equal(r.tier, 'HOLD');
-  assert.ok(!r.reasons.some((x) => /hash/i.test(x)), `hash 由来 reason を含むべきでないが: ${JSON.stringify(r.reasons)}`);
-});
-
-test('classifyMergeTier: evalStaleness:"bogus"(out-of-enum) → throw', () => {
-  assert.throws(() => classifyMergeTier(baseCleanInput({ evalStaleness: 'bogus' })),
-    /invalid evalStaleness/);
-});
-
-test('classifyMergeTier: evalStaleness:undefined/null → throw しない(従来どおり)', () => {
-  const rUndefined = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm' });
-  assert.equal(rUndefined.tier, 'REVIEW');
-
-  const rNull = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: null });
-  assert.equal(rNull.tier, 'REVIEW');
-});
-
 // ---- issue #658: HOLD_REASON_CODES + holdReasons[].code + disclosures ----
 
-test('HOLD_REASON_CODES は 23 の閉じた enum と一致', () => {
+test('HOLD_REASON_CODES は 22 の閉じた enum と一致', () => {
   assert.deepEqual(HOLD_REASON_CODES, [
     'ledger_unconverged', 'danger_unresolved', 'breaking_structured', 'escalate',
     'ac_agent_unsatisfied', 'ac_human_pending', 'danger_fail_closed', 'final_reconcile_unavailable', 'final_test_red',
-    'final_ac_unavailable', 'iterate_non_lgtm', 'hash_mismatch', 'testsurf_uncleared',
+    'final_ac_unavailable', 'iterate_non_lgtm', 'testsurf_uncleared',
     'mergeable_conflicting', 'pr_closes_missing', 'merge_facts_dropped', 'ci_checks_failed', 'ac_ci_pending',
     'security_review_unresolved', 'validate_test_red', 'validate_tests_not_run', 'no_tests_run', 'test_runner_changed',
   ]);
 });
 
 test('classifyMergeTier: securityReviewUnresolved:true → HOLD 理由 security_review_unresolved（human_judgment）。boolean 以外は明示 error', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', securityReviewUnresolved: true });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', securityReviewUnresolved: true });
   assert.equal(r.tier, 'HOLD');
   assert.deepEqual(r.holdReasons.map((x) => [x.code, x.kind]), [['security_review_unresolved', 'human_judgment']]);
-  assert.equal(classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', securityReviewUnresolved: false }).tier, 'REVIEW');
+  assert.equal(classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', securityReviewUnresolved: false }).tier, 'REVIEW');
   assert.throws(() => classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', securityReviewUnresolved: 'yes' }), /invalid securityReviewUnresolved/);
 });
 
 test('classifyMergeTier: holdReasons[].code — escalate', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', escalateCount: 2 });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', escalateCount: 2 });
   assert.equal(r.tier, 'HOLD');
   const item = r.holdReasons.find((x) => x.reason.includes('ESCALATE-TO-HUMAN'));
   assert.ok(item, `holdReasons に ESCALATE 由来要素を含むべきだが: ${JSON.stringify(r.holdReasons)}`);
@@ -1206,7 +996,7 @@ test('classifyMergeTier: holdReasons[].code — escalate', () => {
 });
 
 test('classifyMergeTier: holdReasons[].code — ledger_unconverged', () => {
-  const r = classifyMergeTier({ ...standardBase(), ledgerUnconverged: ['EVAL-1'], iterateStatus: 'lgtm', evalStaleness: 'none' });
+  const r = classifyMergeTier({ ...standardBase(), ledgerUnconverged: ['EVAL-1'], iterateStatus: 'lgtm' });
   assert.equal(r.tier, 'HOLD');
   const item = r.holdReasons.find((x) => x.reason.includes('収束'));
   assert.ok(item);
@@ -1215,7 +1005,7 @@ test('classifyMergeTier: holdReasons[].code — ledger_unconverged', () => {
 });
 
 test('classifyMergeTier: holdReasons[].code — ac_agent_unsatisfied', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedAgentAc: true });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedAgentAc: true });
   assert.equal(r.tier, 'HOLD');
   const item = r.holdReasons.find((x) => x.reason.includes('AC 未達'));
   assert.ok(item);
@@ -1224,7 +1014,7 @@ test('classifyMergeTier: holdReasons[].code — ac_agent_unsatisfied', () => {
 });
 
 test('classifyMergeTier: holdReasons[].code — ac_human_pending', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedHumanAc: true });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', unsatisfiedHumanAc: true });
   assert.equal(r.tier, 'HOLD');
   const item = r.holdReasons.find((x) => x.reason.includes('AC 未達'));
   assert.ok(item);
@@ -1242,25 +1032,11 @@ test('classifyMergeTier: holdReasons[].code — final_reconcile_unavailable', ()
 });
 
 test('classifyMergeTier: holdReasons[].code — iterate_non_lgtm', () => {
-  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'stuck', evalStaleness: 'none' });
+  const r = classifyMergeTier({ ...standardBase(), iterateStatus: 'stuck' });
   assert.equal(r.tier, 'HOLD');
   const item = r.holdReasons.find((x) => x.reason.includes('非LGTM終端'));
   assert.ok(item);
   assert.equal(item.code, 'iterate_non_lgtm');
-  assert.ok(HOLD_REASON_CODES.includes(item.code));
-});
-
-test('classifyMergeTier: holdReasons[].code — hash_mismatch', () => {
-  const r = classifyMergeTier(baseCleanInput({
-    evalStaleness: 'hash_mismatch',
-    evalDiffHash: 'a'.repeat(40),
-    prDiffHash: 'b'.repeat(40),
-    staleDiffFiles: [],
-  }));
-  assert.equal(r.tier, 'HOLD');
-  const item = r.holdReasons.find((x) => /hash/i.test(x.reason));
-  assert.ok(item);
-  assert.equal(item.code, 'hash_mismatch');
   assert.ok(HOLD_REASON_CODES.includes(item.code));
 });
 
@@ -1277,7 +1053,7 @@ test('classifyMergeTier: holdReasons[].code — mergeable_conflicting', () => {
 
 test('classifyMergeTier: prClosesStatus:"missing" → HOLD、holdReasons に pr_closes_missing（kind=deterministic_recheck）', () => {
   const r = classifyMergeTier({
-    ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none', prClosesStatus: 'missing',
+    ...standardBase(), iterateStatus: 'lgtm', prClosesStatus: 'missing',
   });
   assert.equal(r.tier, 'HOLD');
   const item = r.holdReasons.find((x) => x.code === 'pr_closes_missing');
@@ -1304,7 +1080,7 @@ test('classifyMergeTier: prClosesStatus が out-of-enum → throw', () => {
 
 test('classifyMergeTier: holdReasons の要素は {code, reason, kind} のちょうど3キー（ledger_unconverged だけ item_ids を加えた 4 キー）', () => {
   const r = classifyMergeTier({
-    ...standardBase(), ledgerUnconverged: ['EVAL-1'], iterateStatus: 'lgtm', evalStaleness: 'none', unsatisfiedAgentAc: true,
+    ...standardBase(), ledgerUnconverged: ['EVAL-1'], iterateStatus: 'lgtm', unsatisfiedAgentAc: true,
   });
   assert.equal(r.tier, 'HOLD');
   assert.ok(r.holdReasons.length >= 2);
@@ -1319,7 +1095,7 @@ test('classifyMergeTier: holdReasons の要素は {code, reason, kind} のちょ
 test('disclosures: breakingKeyword のみ(keyword-alone) → HOLD/REVIEW いずれも disclosures に開示 1 件、reasons 末尾にも同文が残る', () => {
   // HOLD（ledgerUnconverged 非空 + keyword-alone）
   const hold = classifyMergeTier({
-    ...standardBase(), ledgerUnconverged: ['EVAL-1'], breakingKeyword: true, iterateStatus: 'lgtm', evalStaleness: 'none',
+    ...standardBase(), ledgerUnconverged: ['EVAL-1'], breakingKeyword: true, iterateStatus: 'lgtm',
   });
   assert.equal(hold.tier, 'HOLD');
   assert.equal(hold.disclosures.length, 1);
@@ -1327,35 +1103,19 @@ test('disclosures: breakingKeyword のみ(keyword-alone) → HOLD/REVIEW いず�
   assert.equal(hold.reasons[hold.reasons.length - 1], hold.disclosures[0]);
 
   // REVIEW（keyword-alone）
-  const review = classifyMergeTier({ ...standardBase(), breakingKeyword: true, iterateStatus: 'lgtm', evalStaleness: 'none' });
+  const review = classifyMergeTier({ ...standardBase(), breakingKeyword: true, iterateStatus: 'lgtm' });
   assert.equal(review.tier, 'REVIEW');
   assert.equal(review.disclosures.length, 1);
   assert.ok(review.disclosures[0].includes('breaking keyword hit'));
   assert.equal(review.reasons[review.reasons.length - 1], review.disclosures[0]);
 });
 
-test('disclosures: evalVerdictFail:true → HOLD/REVIEW いずれも disclosures に開示 1 件、reasons 末尾にも同文が残る', () => {
-  const hold = classifyMergeTier({
-    ...standardBase(), unsatisfiedAgentAc: true, evalVerdictFail: true, iterateStatus: 'lgtm', evalStaleness: 'none',
-  });
-  assert.equal(hold.tier, 'HOLD');
-  assert.equal(hold.disclosures.length, 1);
-  assert.ok(hold.disclosures[0].includes('evaluator verdict=fail'));
-  assert.equal(hold.reasons[hold.reasons.length - 1], hold.disclosures[0]);
-
-  const review = classifyMergeTier({ ...standardBase(), evalVerdictFail: true, iterateStatus: 'lgtm', evalStaleness: 'none' });
-  assert.equal(review.tier, 'REVIEW');
-  assert.equal(review.disclosures.length, 1);
-  assert.ok(review.disclosures[0].includes('evaluator verdict=fail'));
-  assert.equal(review.reasons[review.reasons.length - 1], review.disclosures[0]);
-});
-
 test('disclosures: 開示ゼロなら disclosures は []（HOLD/REVIEW とも）', () => {
-  const hold = classifyMergeTier({ ...standardBase(), unsatisfiedAgentAc: true, iterateStatus: 'lgtm', evalStaleness: 'none' });
+  const hold = classifyMergeTier({ ...standardBase(), unsatisfiedAgentAc: true, iterateStatus: 'lgtm' });
   assert.equal(hold.tier, 'HOLD');
   assert.deepEqual(hold.disclosures, []);
 
-  const review = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none' });
+  const review = classifyMergeTier({ ...standardBase(), iterateStatus: 'lgtm' });
   assert.equal(review.tier, 'REVIEW');
   assert.deepEqual(review.disclosures, []);
 });
@@ -1673,7 +1433,7 @@ test('classifyMergeTier: setupDeps の契約外形状は明示 error', () => {
 // s.finalAcReconcile（optional 'skipped'|'reverified'|'unavailable'）の enum 検証と、'unavailable' 時の HOLD reason 追加。
 // 'reverified'/'skipped'/未指定は既存挙動（tier・reasons）を変えない。
 
-const finalAcStandard = () => ({ ...standardBase(), iterateStatus: 'lgtm', evalStaleness: 'none' });
+const finalAcStandard = () => ({ ...standardBase(), iterateStatus: 'lgtm' });
 
 test('classifyMergeTier: finalAcReconcile:"unavailable"（REVIEW 相当条件）→ tier===HOLD かつ reasons に "Final AC reconcile 判定不能" を含む', () => {
   const r = classifyMergeTier({ ...finalAcStandard(), finalAcReconcile: 'unavailable' });

@@ -14,7 +14,6 @@ import {
   runTestsJob, runTestsPrompt, runTestFilesPrompt, runTestsStopPrompt, runTestsWaitPrompt,
 } from './run-tests-prompt.mjs';
 import { makeDevFlowSandbox, makePrIterateSandbox, runWorkflowCapture, TEST_COMMANDS_FILE } from './test-helpers/vm-sandbox.mjs';
-import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const devFlowSrc = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
@@ -218,20 +217,13 @@ test('[run-tests-prompt] test#i: start / wait が null・schema に合わない�
   }
 });
 
-test('[run-tests-prompt] test#retry-i / test#post-eval-i も start → wait で待つ', async () => {
+test('[run-tests-prompt] test#retry-i も start → wait で待つ', async () => {
   // empty-diff gate の差し戻しで test#retry-1 に入る
   const retry = await runFlow({
     'diff-gate': { hash: 'EMPTY', empty: true }, 'diff-gate-retry': { hash: 'AAA', empty: false },
     'test#retry-1': RUNNING, 'test#retry-1.wait-1': PASSED,
   });
   assert.ok(retry.labels.includes('test#retry-1') && retry.labels.includes('test#retry-1.wait-1'), retry.labels.join(', '));
-
-  // Evaluate の差し戻しで test#post-eval-1 に入る
-  const postEval = await runFlow({
-    ...DEV_FLOW_SCENARIOS['complex-fix'].overrides,
-    'test#post-eval-1': RUNNING, 'test#post-eval-1.wait-1': PASSED,
-  });
-  assert.ok(postEval.labels.includes('test#post-eval-1') && postEval.labels.includes('test#post-eval-1.wait-1'), postEval.labels.join(', '));
 });
 
 test('[run-tests-prompt] test#final: start → wait で待ち、結果の green で reverified にする', async () => {

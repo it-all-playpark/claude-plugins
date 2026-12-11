@@ -1,10 +1,8 @@
-// post-eval-recheck: Evaluate 後に入った変更（post-eval green-fix / pr-iterate fix）を run 内で確かめ直すための
+// post-eval-recheck: 判定の後に入った変更（pr-iterate fix）を run 内で確かめ直すための
 // 純関数群。I/O なし、非決定性なし。
 //
-// - classifyGreenFixDiff: green-fix 差分の再評価モード（assert_only / full）を決定論で決める
 // - recheckTargets: 後から変更が入った run で、LLM 判断で解消済みの台帳 item を全件再検証対象にする
 // - planRecheck: evaluator の recheck_resolutions を「再確認（evidence 差し替え）/ 取り下げ（reopen）」に振り分ける
-// - greenFixRecheckItems: green-fix 再評価の critical finding を台帳 item に変換する
 //
 // INLINE COPY POLICY: workflow から参照される最上位宣言だけが tools/sync-inlines.mjs --write で inline 生成される。
 // 直接 workflow 側を編集しない。一致は _lib/workflow-inlines.sync.test.mjs が検証する。
@@ -13,7 +11,6 @@
 export const RECHECK_RESOLUTIONS = ['resolved', 'unresolved'];
 
 // テストファイル判定。tests/ 配下・__tests__/ 配下・*.test.* / *.spec.* / *_test.* / *.bats。
-// assert_only に倒す条件の一部なので、判定に迷うパス（helper の置き場所が不明等）は full 側に落ちる。
 const TEST_FILE_RES = [
   /(^|\/)(tests?|__tests__|spec)\//i,
   /\.(test|spec)\.[^/]+$/i,
@@ -23,24 +20,6 @@ const TEST_FILE_RES = [
 
 export function isTestFilePath(p) {
   return typeof p === 'string' && p.length > 0 && TEST_FILE_RES.some((re) => re.test(p));
-}
-
-// green-fix 差分の再評価モードを決める。assert_only = テストファイルだけの変更で testsurf / danger hit 0 件
-// （テストの assert を弱めていないかだけを確認）。full = それ以外（差分全体を評価）。
-//   files:     評価済み tree → green-fix 後 tree の差分パス（ephemeral 除外済み）。null = 取得不能
-//   truncated: numstat の打ち切り有無（打ち切りは差分全体が見えていないので full）
-//   risk:      diff-triage の risk（working tree 全体 vs base）。hit は files に含まれるものだけを見る
-// 差分パス不明・risk 取得失敗は full（fail-safe: 軽い確認に倒さない）。
-// hits は green-fix 差分のファイルに載った risk hit（danger / test-weakening の両方）。
-export function classifyGreenFixDiff({ files, truncated, risk }) {
-  if (!Array.isArray(files) || files.length === 0) return { mode: 'full', reason: 'files_unknown', hits: [] };
-  if (truncated === true) return { mode: 'full', reason: 'files_truncated', hits: [] };
-  if (!risk || risk.ok !== true || !Array.isArray(risk.hits)) return { mode: 'full', reason: 'risk_unavailable', hits: [] };
-  const fileSet = new Set(files);
-  const hits = risk.hits.filter((h) => h && fileSet.has(h.file));
-  if (hits.length > 0) return { mode: 'full', reason: 'hits', hits };
-  if (!files.every((f) => isTestFilePath(f))) return { mode: 'full', reason: 'non_test_files', hits };
-  return { mode: 'assert_only', reason: 'test_only_clean', hits };
 }
 
 // 再検証の候補になる台帳 item: LLM 判断（evaluator の critical_resolutions / concern_resolutions）で
@@ -90,23 +69,4 @@ export function planRecheck(targets, resolutions, where) {
     }
   }
   return { reconfirm, reopen };
-}
-
-// green-fix 再評価の findings のうち critical だけを台帳 item にする（Evaluate round 以降の台帳は
-// critical 以外を受け付けない）。id は GF-RECHECK-<n>（EVAL-* と分けるのは、fix 後の test green で
-// EVAL-* を決定論 check する経路に乗せないため — テスト弱体化は test green では否定できない）。
-export function greenFixRecheckItems(findings) {
-  const items = [];
-  for (const f of Array.isArray(findings) ? findings : []) {
-    if (!f || typeof f !== 'object' || f.severity !== 'critical') continue;
-    const topic = typeof f.topic === 'string' && f.topic.trim() ? f.topic.trim() : 'green-fix';
-    const desc = typeof f.description === 'string' && f.description.trim() ? ` — ${f.description.trim()}` : '';
-    items.push({
-      id: `GF-RECHECK-${items.length + 1}`,
-      text: `post-eval green-fix: ${topic}${desc}`.slice(0, 500),
-      dimension: typeof f.dimension === 'string' && f.dimension ? f.dimension : 'test-integrity',
-      severity: 'critical', source: 'evaluator', check: { kind: 'inspection' },
-    });
-  }
-  return items;
 }

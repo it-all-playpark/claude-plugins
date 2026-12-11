@@ -11,13 +11,12 @@ import {
 
 // ---- (0) constants ----
 
-test('CLOCK_MARK_ORDER は probe 発火順の 9 mark 配列', () => {
+test('CLOCK_MARK_ORDER は probe 発火順の 8 mark 配列', () => {
   assert.deepEqual(CLOCK_MARK_ORDER, [
     'start',
     'setup_end',
     'implement_end',
     'validate_end',
-    'evaluate_end',
     'pr_end',
     'iterate_end',
     'final_end',
@@ -25,11 +24,10 @@ test('CLOCK_MARK_ORDER は probe 発火順の 9 mark 配列', () => {
   ]);
 });
 
-test('CLOCK_PHASE_ENDS は 6 phase の [key, endMark] 配列', () => {
+test('CLOCK_PHASE_ENDS は 5 phase の [key, endMark] 配列', () => {
   assert.deepEqual(CLOCK_PHASE_ENDS, [
     ['implement', 'implement_end'],
     ['validate', 'validate_end'],
-    ['evaluate', 'evaluate_end'],
     ['pr', 'pr_end'],
     ['iterate', 'iterate_end'],
     ['final', 'final_end'],
@@ -46,14 +44,13 @@ function buildMonotonicMarks(step = 10) {
   return marks;
 }
 
-test('computeDurations: 全 mark 単調増加 → duration_seconds=80, 6 phase 全て =10', () => {
+test('computeDurations: 全 mark 単調増加 → duration_seconds=70, 5 phase 全て =10', () => {
   const marks = buildMonotonicMarks(10);
   const result = computeDurations(marks);
-  assert.equal(result.duration_seconds, 80);
+  assert.equal(result.duration_seconds, 70);
   assert.deepEqual(result.phase_durations, {
     implement: 10,
     validate: 10,
-    evaluate: 10,
     pr: 10,
     iterate: 10,
     final: 10,
@@ -72,20 +69,32 @@ test('computeDurations: 全 mark null → duration_seconds=null, phase_durations
   assert.deepEqual(result.phase_durations, {});
 });
 
-// ---- (3) computeDurations: evaluate_end のみ null ----
+// ---- (3) computeDurations: 途中の mark が null ----
 
-test('computeDurations: evaluate_end のみ null → evaluate キー欠落, pr は validate_end 起点', () => {
+test('computeDurations: validate_end のみ null → validate キー欠落, pr は implement_end 起点', () => {
   const marks = buildMonotonicMarks(10);
-  marks.evaluate_end = null;
+  marks.validate_end = null;
   const result = computeDurations(marks);
-  assert.equal(result.duration_seconds, 80);
-  assert.ok(!('evaluate' in result.phase_durations));
-  // pr_end(index5)=50, validate_end(index3)=30 -> pr = 20
+  assert.equal(result.duration_seconds, 70);
+  assert.ok(!('validate' in result.phase_durations));
+  // pr_end(index4)=40, implement_end(index2)=20 -> pr = 20
   assert.equal(result.phase_durations.pr, 20);
   assert.equal(result.phase_durations.implement, 10);
-  assert.equal(result.phase_durations.validate, 10);
   assert.equal(result.phase_durations.iterate, 10);
   assert.equal(result.phase_durations.final, 10);
+});
+
+// ---- (3b) Diff triage（工程 dev-flow-evaluate-run）は固有の mark を持たず、pr 区間に入る ----
+
+test('computeDurations: evaluate の mark・phase キーは無く、pr は validate_end 起点（Diff triage と PR 作成の両方を含む）', () => {
+  assert.ok(!CLOCK_MARK_ORDER.includes('evaluate_end'));
+  assert.ok(!CLOCK_PHASE_ENDS.some(([k]) => k === 'evaluate'));
+  const marks = buildMonotonicMarks(10);
+  marks.evaluate_end = 35;
+  const result = computeDurations(marks);
+  assert.ok(!('evaluate' in result.phase_durations));
+  // pr_end(index4)=40, validate_end(index3)=30 -> pr = 10（紛れ込んだ evaluate_end を起点にしない）
+  assert.equal(result.phase_durations.pr, 10);
 });
 
 // ---- (4) computeDurations: end - start が負 ----
@@ -138,7 +147,6 @@ test('computeDurations: implement は setup_end 起点 — start〜setup_end（d
     setup_end: 1300,
     implement_end: 1400,
     validate_end: 1450,
-    evaluate_end: null,
     pr_end: null,
     iterate_end: null,
     final_end: null,
@@ -184,9 +192,9 @@ test('recordClockMark: {ok:false} → marks[name]=null + 警告文字列', () =>
 
 test('recordClockMark: {ok:true, epoch:"x"} → marks[name]=null + 警告文字列', () => {
   const marks = {};
-  const warn = recordClockMark(marks, 'evaluate_end', { ok: true, epoch: 'x' });
-  assert.equal(marks.evaluate_end, null);
-  assert.match(warn, /clock#evaluate_end/);
+  const warn = recordClockMark(marks, 'validate_end', { ok: true, epoch: 'x' });
+  assert.equal(marks.validate_end, null);
+  assert.match(warn, /clock#validate_end/);
 });
 
 test('recordClockMark: {ok:true, epoch:NaN} → marks[name]=null + 警告文字列', () => {
@@ -282,7 +290,7 @@ test('recordClockMark(marks, name, epochResOf(null)) → mark null + 警告文�
 
 // ---- (11) computeDurations の出力キー語彙は epochResOf/maxEpochRes 給電後も不変 ----
 
-test('computeDurations: epochResOf/maxEpochRes で給電した marks でも出力キーは duration_seconds + phase_durations（6 phase）のまま', () => {
+test('computeDurations: epochResOf/maxEpochRes で給電した marks でも出力キーは duration_seconds + phase_durations（5 phase）のまま', () => {
   const marks = {};
   CLOCK_MARK_ORDER.forEach((name, i) => {
     const res = epochResOf({ epoch: i * 10 });
@@ -291,7 +299,6 @@ test('computeDurations: epochResOf/maxEpochRes で給電した marks でも出�
   const result = computeDurations(marks);
   assert.deepEqual(Object.keys(result).sort(), ['duration_seconds', 'phase_durations']);
   assert.deepEqual(Object.keys(result.phase_durations).sort(), [
-    'evaluate',
     'final',
     'implement',
     'iterate',

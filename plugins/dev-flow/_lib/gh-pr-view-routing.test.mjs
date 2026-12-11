@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, mergeTierFacts, assertNoCrash, runWorkflowCapture, makeWorkflowContext, acObservationalNone } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, mergeTierFacts, assertNoCrash, runWorkflowCapture, makeWorkflowContext, acObservationalNone, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -39,14 +39,6 @@ function createResponder(prMetaResponse) {
     if (label.startsWith('ac-observational#')) return acObservationalNone(prompt);
     if (label === 'danger-grep') return { ok: true, hits: [] };
     if (label.startsWith('test')) return { tests: 'passed', green: true, summary: '' };
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [{ ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' }],
-        security_clearance: [], concern_resolutions: [],
-      };
-    }
     if (label.startsWith('pr')) return { pr_url: 'http://x', pr_number: 405, committed: true };
     if (label.startsWith('diff-gate') || label.startsWith('diff-hash')) return { hash: 'H', empty: false };
     if (label === 'post-summary') return { posted: true, method: 'gh pr comment', url: 'http://x' };
@@ -72,7 +64,8 @@ function makeSandbox(prMetaResponse) {
     const result = createResponder(prMetaResponse)(prompt, opts);
     return result === undefined ? null : result;
   };
-  const workflow = async () => ({ status: 'lgtm', iterations: 1, fixes_applied: 0 });
+  // 受入条件の判定は nested pr-iterate の full review が返す（既定は全 AC 達成）
+  const workflow = prIterateStub();
 
   const ctx = makeWorkflowContext({
     agent,
@@ -100,8 +93,8 @@ test('[gh-pr-view][1] dispatch: merge-tier-facts が agentType=dev-runner-haiku-
   assert.ok(c.schema != null, 'merge-tier-facts の schema (MERGE_FACTS) が undefined/null になっている');
   // 最上位の required は merge-facts-value-contract-routing が pin する。
   assert.ok(
-    'pr' in c.schema.properties && 'risk' in c.schema.properties && 'head_tree' in c.schema.properties,
-    `MERGE_FACTS.properties に pr/risk/head_tree が揃っていない: ${JSON.stringify(Object.keys(c.schema.properties ?? {}))}`,
+    'pr' in c.schema.properties && 'risk' in c.schema.properties && 'checks' in c.schema.properties,
+    `MERGE_FACTS.properties に pr/risk/checks が揃っていない: ${JSON.stringify(Object.keys(c.schema.properties ?? {}))}`,
   );
   // value 欠落を契約違反にする（issue #746）。c.schema は vm sandbox（別 realm）内で生成された配列を含むため、assert/strict の
   // deepEqual は prototype 不一致で誤 fail する。JSON.stringify での構造比較に落として realm 差異を吸収する。

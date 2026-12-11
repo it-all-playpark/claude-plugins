@@ -68,11 +68,11 @@ merge tier が補償する（意図的な設計判断）。
 
 AC が観測型（コードとテストを読むだけでは確かめられず、実行した結果・ログ・計測を観測しないと確かめられない）かは、
 ゲート通過後に全 AC を AC の文面と issue タイトルだけを読む分類 agent（`ac-observational#<issue>`）に 1 回で渡して決める。
-正規表現や Jev で候補を絞らない — 絞り込みが取りこぼした観測型 AC は agent に回らず「観測型でない」で確定し、evaluator の
+正規表現や Jev で候補を絞らない — 絞り込みが取りこぼした観測型 AC は agent に回らず「観測型でない」で確定し、判定役の
 コード読みで達成扱いになるため。
 
 - agent が null を返した AC・応答に無い AC・agent 自体が失敗した run は、その AC を観測型として扱う（`uncertain` には積まない）。
-  観測型への誤判定は人手 AC 待ちの HOLD で止まるだけだが、逆は evaluator のコード読みだけで達成扱いになる
+  観測型への誤判定は人手 AC 待ちの HOLD で止まるだけだが、逆は判定役のコード読みだけで達成扱いになる
 - 同じ agent は、AC が inline code で指定した検証コマンドと生成されるファイルも、prompt に載せた AC ごとの inline code の
   候補の番号（`verify_command_index` / `expect_path_indexes`）で返す。番号で AC の inline code から取り出した文字列だけを
   ゲートで凍結し（agent の出力の文字列は使わない）、観測型で文面上の actor が human / ci でない AC についてだけ

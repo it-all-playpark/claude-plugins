@@ -21,7 +21,7 @@ const metaPhaseTitles = (src) => {
   const start = src.indexOf('phases: [');
   return [...src.slice(start, src.indexOf('],', start)).matchAll(/\{ title: '([^']+)' \}/g)].map((m) => m[1]);
 };
-// dev-flow の run の phase: dev-flow.js の meta.phases の PR の前に Diff triage・Evaluate の工程の workflow（dev-flow-evaluate.js）の
+// dev-flow の run の phase: dev-flow.js の meta.phases の PR の前に Diff triage の工程の workflow（dev-flow-evaluate.js）の
 // phase が入り、PR の後に pr-iterate の後の工程の workflow（dev-flow-finalize.js）の phase が続く
 const runPhaseTitles = () => {
   const parent = metaPhaseTitles(devFlowSrc);
@@ -187,7 +187,7 @@ test('atlas: HOLD 理由表の code が merge-tier.mjs の pushBlocking の code
   const mergeTierSrc = readFileSync(join(pluginRoot, '_lib/merge-tier.mjs'), 'utf8');
   // ledger_unconverged だけは item_ids を持つため pushBlocking を通さず blockingReasons.push({ code: ... }) で積む
   const impl = [...new Set([...mergeTierSrc.matchAll(/(?:pushBlocking\(\s*|blockingReasons\.push\(\{\s*code:\s*)'([a-z_]+)'/g)].map((m) => m[1]))].sort();
-  assert.ok(impl.includes('hash_mismatch') && impl.includes('ledger_unconverged') && impl.length > 1, `HOLD の code が読めない: ${impl.join(', ')}`);
+  assert.ok(impl.includes('iterate_non_lgtm') && impl.includes('ledger_unconverged') && impl.length > 1, `HOLD の code が読めない: ${impl.join(', ')}`);
   const table = sectionOf(atlasSrc, '### HOLD 理由');
   const documented = [...table.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual([...documented].sort(), impl, 'atlas の HOLD 理由表が merge-tier.mjs の HOLD code とずれている');

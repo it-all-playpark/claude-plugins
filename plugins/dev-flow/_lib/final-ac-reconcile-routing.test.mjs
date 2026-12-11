@@ -1,6 +1,6 @@
 // final-ac-reconcile-routing: VM sandbox routing test for dev-flow の targeted Final AC
-// reconcile phase（issue #331 G2）。pr-iterate が fix を適用した run（fixes_applied>0）かつ
-// Final reconcile の final test が green/no_tests のときのみ、Analyze で freeze した既存
+// reconcile phase（issue #331 G2）。pr-iterate が fix を適用した run（fixes_applied>0。review の判定は
+// fix の前のもので使えない）かつ Final reconcile の final test が green/no_tests のときのみ、Analyze で freeze した既存
 // acceptance_criteria を最終 PR tree に対し one-shot で再検証する targeted evaluator を起動し、
 // classifyMergeTier / summary / telemetry / return が最終 AC snapshot（state.finalAcResults /
 // state.finalUnsatisfiedAc）を参照することを pin する。
@@ -10,7 +10,7 @@
 // を丸ごと踏襲する。
 //
 // テストケース:
-//   (r1) fixes=0 → 'final-ac-reconcile' 不発 + final_ac_reconcile==='skipped' + merge_tier==='REVIEW'
+//   (r1) fixes=0（review の判定が最終 tree の判定）→ 'final-ac-reconcile' 不発 + final_ac_reconcile==='skipped' + merge_tier==='REVIEW'
 //   (r2) fixes=1 + test#final green → 'final-ac-reconcile' が 1 回だけ呼ばれ reverified + REVIEW
 //   (r3) fixes=1 + ac_results:null → unavailable + HOLD + reasons に 'Final AC reconcile 判定不能'
 //   (r4) fixes=1 + ac_results で ac_index 重複 → unavailable + HOLD
@@ -28,7 +28,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeRecordingSandbox, devFlowArgs, mergeTierFacts, prerunAnalyze, assertNoCrash, runWorkflowCapture, devFlowResponder } from './test-helpers/vm-sandbox.mjs';
+import { makeRecordingSandbox, devFlowArgs, mergeTierFacts, prerunAnalyze, assertNoCrash, runWorkflowCapture, devFlowResponder, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { TEST_LOG_REUSE } from './evaluator-contract.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -80,7 +80,8 @@ function createResponder(overrides = {}) {
 
 function makeSandbox({ overrides = {}, fixesApplied = 0, analyze = {} } = {}) {
   return makeRecordingSandbox(createResponder(overrides), {
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: fixesApplied }),
+    // review の判定は fix の前のもの（fixes_applied_at:0）。fix が入った run では古くなり、最終 tree の判定は final-ac-reconcile が持つ
+    workflow: prIterateStub({ result: { iterations: 2, fixes_applied: fixesApplied } }),
     // REQ は args.setup.analyze から組まれる（Analyze phase は spawn しない）。STANDARD_REQ と同じ AC / type
     args: devFlowArgs('331', { analyze: prerunAnalyze({ acceptance_criteria: STANDARD_REQ.acceptance_criteria, issue_type: STANDARD_REQ.issue_type, ...analyze }) }),
   });
@@ -246,7 +247,7 @@ test('[final-ac-reconcile] (r7) test#final green → prompt に test#final の t
   const p = calls.find((c) => c.label === 'final-ac-reconcile')?.prompt ?? '';
   // ログを根拠にできるのは最終 diff が変更したファイルだけ（changed-files-final の一覧をそのまま渡す）
   assert.ok(p.includes(`ログを根拠にできるテストファイル（この diff が変更したファイル。git から取った一覧）:\n${JSON.stringify(changed)}\n`), '(r7) ログを根拠にできるファイルの一覧が無い');
-  assert.ok(p.includes(`test#final 結果: ${JSON.stringify({ finalReconcile: 'reverified', finalTestGreen: true, tests: 'passed', green: true })}`), `(r7) test#final の tests / green が無い: ${p.slice(0, 600)}`);
+  assert.ok(p.includes(`最終 tree のテスト結果（test#final）: ${JSON.stringify({ green: true, tests: 'passed' })}`), `(r7) test#final の tests / green が無い: ${p.slice(0, 600)}`);
   assert.ok(p.includes(FINAL_LOG), '(r7) test#final のログパスが無い');
   assert.ok(p.includes(TEST_LOG_REUSE), '(r7) ログの行を根拠にして再実行しない指示が無い');
 });

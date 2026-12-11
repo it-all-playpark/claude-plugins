@@ -35,20 +35,20 @@ export function seedSecurityLedger() {
 // danger-grep の結果で SEC seed item を解決する。
 // risk.ok !== true は danger-grep 実行失敗/転写失敗/空出力を表し、fail-closed として
 // 全 SEC seed を unchecked に戻す（clean と区別する）。この際 fail_closed:true を付与する
-// （danger_hits とは別軸の機械可読フラグ。Evaluate ループ収束判定からのみ除外するために使う。
+// （danger_hits とは別軸の機械可読フラグ。判定役の clearance の対象から外すために使う。
 // merge tier 側は unchecked のまま含めて HOLD を強制し続ける — danger-grep の fail-closed は緩めない）。
 // clean/hit の成功分岐では fail_closed:false を明示セットして stale フラグを解消する。
 // clean クラス → checked(evidence='danger-grep clean')。
 // hit クラス → critical へ raise(floor=true)。
-//   - floor=true かつ checked=true(evaluator が evidence で clearance 済み) → checked を維持する(HOLD に巻き戻さない)。
+//   - floor=true かつ checked=true(判定役が evidence で clearance 済み) → checked を維持する(HOLD に巻き戻さない)。
 //   - floor=false かつ checked=true(前回 "danger-grep clean" 自動解決済み) → 今回 hit に転じたので unchecked 復活。
-//   - checked=false → checked=false 据え置き(evaluator が次ラウンドで解消するまで block)。
+//   - checked=false → checked=false 据え置き(判定役の clearance が入るまで block)。
 // SEC 以外の item は touch しない。
 //
 // 再 reconcile ポリシー(pr-iterate 後の Merge tier phase での呼び出しを含む):
 //   danger が増えた(新クラスが hit に転じた)場合 → floor=false なので unchecked 復活 = HOLD。
 //   danger が減った(以前 hit だったクラスが clean に転じた)場合 → checked=true に解放(自動解消)。
-//   danger が同じ hit クラスで残る かつ evaluator clearance 済み(floor=true, checked=true) → checked 維持(温存)。
+//   danger が同じ hit クラスで残る かつ判定役の clearance 済み(floor=true, checked=true) → checked 維持(温存)。
 export function reconcileDanger(ledger, risk) {
   if (!risk || risk.ok !== true) {
     // ツール欠落/スクリプト実行不能/JSON 不正などによる fail-closed。
@@ -67,7 +67,7 @@ export function reconcileDanger(ledger, risk) {
   const items = ledger.items.map((it) => {
     if (it.source !== 'seed' || it.dimension !== 'security') return it;
     if (hits.has(it.danger_class)) {
-      // floor=true かつ checked=true → evaluator が danger floor を evidence 付きで clearance 済み。
+      // floor=true かつ checked=true → 判定役が danger floor を evidence 付きで clearance 済み。
       // 同クラスが依然 hit でも checked を維持して HOLD に巻き戻さない。
       // floor=false かつ checked=true → 前回 reconcile で "danger-grep clean" 自動解決されたが
       // 今回 hit に転じた(pr-iterate で増えた) → 再度 unchecked にして block を復活させる。
@@ -106,8 +106,8 @@ export function partitionUncheckedBlocking(blockingItems, { dangerFailClosed, ri
 
 // Merge tier phase で reconcileDanger 前後の SEC ledger を比較し、one-shot security
 // clearance の対象候補を決定論的に算出する純関数。
-// 「before で checked（Evaluate 時点等で解消済み）だったが after で unchecked に転じた」
-// SEC seed item の danger_class のみを返す（Evaluate 時点から未解消のまま残る SEC は
+// 「before で checked（review の判定で解消済み）だったが after で unchecked に転じた」
+// SEC seed item の danger_class のみを返す（review の判定の時点から未解消のまま残る SEC は
 // merge tier で clear させない = SEC item の blocking 不変）。
 // after 側で fail_closed:true の item は defense-in-depth として除外する（fail-closed 時は
 // clearance 対象にしない）。before に同 id が無い item も対象外。ledger は mutate しない。
@@ -145,7 +145,7 @@ const FINAL_RECONCILE_VALUES = ['skipped', 'reverified', 'unavailable'];
 export const HOLD_REASON_CODES = [
   'ledger_unconverged', 'danger_unresolved', 'breaking_structured', 'escalate',
   'ac_agent_unsatisfied', 'ac_human_pending', 'danger_fail_closed', 'final_reconcile_unavailable', 'final_test_red',
-  'final_ac_unavailable', 'iterate_non_lgtm', 'hash_mismatch', 'testsurf_uncleared',
+  'final_ac_unavailable', 'iterate_non_lgtm', 'testsurf_uncleared',
   'mergeable_conflicting', 'pr_closes_missing', 'merge_facts_dropped', 'ci_checks_failed', 'ac_ci_pending',
   'security_review_unresolved', 'validate_test_red', 'validate_tests_not_run', 'no_tests_run', 'test_runner_changed',
 ];
@@ -199,9 +199,6 @@ function isValidPrClosesStatus(v) {
   return ['verified', 'reinjected', 'missing', 'unverified'].includes(v);
 }
 
-// eval_staleness の閉じた enum（issue #288 の 4 値 + issue #631 の hash_reconverged）。
-export const EVAL_STALENESS_VALUES = ['none', 'hash_mismatch', 'hash_reconverged', 'iterate_incomplete', 'iterate_fixed'];
-
 // HOLD 理由配列（[{ reason, kind }]）から代表 kind を集約する純関数。
 // kind は merge tier HOLD 理由の分類（issue #599）。'deterministic_recheck': 決定論的な再チェック
 // （本文の再投入等）で解消しうる。'human_judgment': 決定論的手段では解消できず人間確認が必須。
@@ -239,7 +236,7 @@ export function classifyMergeableState(meta) {
 // s.unresolvedDanger (optional boolean): partitionUncheckedBlocking の danger_unresolved が非空か。
 // s.unsatisfiedAgentAc / s.unsatisfiedHumanAc (optional boolean): 最終の AC 判定で satisfied:false の AC が
 //   actor（_lib/ac-actor.mjs）別に 1 件以上あるか（issue #747）。どちらも gate_policy に依らず HOLD だが、
-//   code を分ける — 'ac_agent_unsatisfied' は worktree 内で満たせる AC を Evaluate 差し戻しで拾えなかった
+//   code を分ける — 'ac_agent_unsatisfied' は worktree 内で満たせる AC を review ⇄ fix で拾えなかった
 //   取りこぼし（telemetry で異常として数える）、'ac_human_pending' は人手作業待ちの想定内の HOLD。
 //   boolean 以外は明示 error。旧キー unsatisfiedAc は actor を区別できないので受理しない（明示 error）。
 // s.unsatisfiedCiAc (optional boolean): ci の AC（repo の ci_verify で CI の check が判定する AC。issue #861）が
@@ -295,22 +292,6 @@ export function classifyMergeableState(meta) {
 //   決定論的 HOLD（fail-safe、allowlist しない厳格判定）。blast-radius クラス（issue #319）—
 //   merge 直前の最終ゲートが LGTM 未到達のまま REVIEW を出すと既知の指摘が未解消のまま
 //   出荷されるため、gate_policy で緩和しない（軸A 不変）。
-// s.evalStaleness (string): 'none'|'hash_mismatch'|'hash_reconverged'|'iterate_incomplete'|
-//   'iterate_fixed'（issue #288 の 4 値 + issue #631 の hash_reconverged。EVAL_STALENESS_VALUES）。
-//   'hash_mismatch' のみ HOLD 追加（Evaluate 対象 tree と PR tree の乖離）。'hash_reconverged' は
-//   PR 直前に一時乖離したが PR head tree === 評価済み tree === merge 対象 tree を決定論確認済み
-//   （issue #631）— HOLD しない。gate が守る性質「merge 対象 tree = 評価済み tree」を merge 対象
-//   そのもので確認しているため gate_policy に依らない（'none' と reasons/holdReasons/holdKind が
-//   完全一致する no-op）。'iterate_incomplete' は iterateStatus !== 'lgtm' と必ず同時発生するため
-//   個別条件にしない。'none'/'iterate_fixed'/'hash_reconverged' は tier に影響しない。
-//   'hash_mismatch' は iterate_* より優先（'none' からのみ昇格、#288 AC-2）。
-// s.evalDiffHash / s.prDiffHash (string|null): 'hash_mismatch' HOLD reason に載せる評価済み tree /
-//   PR 直前 tree の hash（short 8 桁で表示。null は「不明」表記）。
-// s.staleDiffFiles (Array<{path,insertions,deletions}>|null|undefined): 'hash_mismatch' HOLD reason
-//   に載せる差分ファイル一覧（tree-diff-stat.mjs の解析結果）。配列なら先頭 10 件 + 件数 + 「他 N 件」
-//   （0 件時は「numstat 空」注記）、null/undefined は取得失敗として両 hash 全文 + 手動確認コマンドを出す。
-// s.prHeadTreeOid (string|null|undefined): 与えられれば 'hash_mismatch' HOLD reason に PR head tree
-//   の short hash を追記する（issue #631）。
 // s.finalAcReconcile (optional 'skipped'|'reverified'|'unavailable'): Final AC reconcile phase
 //   （issue #331）の実行結果。fix 適用 run での既存 AC の最終 PR tree に対する再検証結果。
 //   'unavailable' のみ専用 HOLD reason を追記する（軸A 決定論ゲート、gate_policy に依らず不変）。
@@ -327,12 +308,6 @@ export function classifyMergeableState(meta) {
 //   'clean'/'unknown'/未指定は reason 追加なし（fail-open no-op、regression なし）。'unknown' は
 //   proxy 失敗や GitHub 側 mergeability 未計算を含むため conflict と決めつけない。out-of-enum は
 //   明示 error（後方互換 scaffolding 禁止規約）。
-// s.evalVerdictFail (optional boolean): true の場合、evaluate phase が verdict=fail のまま PR へ
-//   進んだ事実を開示する専用 reason を HOLD/REVIEW 両分岐の reasons に追記する
-//   （keywordAloneDisclosure と同型 — issue #536）。未解消 findings は ledger/HOLD 条件が別途
-//   担保するため tier 判定値は変えない（可視化のみ）。未指定/null/false = reason 追加なし、
-//   tier 判定値も従来と完全同一（regression なし）。boolean 以外は明示 error
-//   （後方互換 scaffolding 禁止規約）。
 // s.prClosesStatus (optional 'verified'|'reinjected'|'missing'|'unverified'): PR body の
 //   `Closes #<issue>` 行の決定論検証結果（issue #661、PR_CLOSES_STATUS_VALUES）。'missing'
 //   （欠落を検出し再投入も失敗）のときのみ専用 HOLD reason（deterministic_recheck）を追記する
@@ -367,7 +342,7 @@ export function classifyMergeableState(meta) {
 //   含めない。'ledger_unconverged' だけ item_ids も持つ）、REVIEW 時は []。code は HOLD_REASON_CODES の閉じた enum（summary 側の
 //   現状/対応写像キー）。holdKind は aggregateHoldKind(holdReasons)（HOLD 以外は null）。
 //   disclosures は HOLD/REVIEW 両分岐共通で、可視化のみ（tier 判定に寄与しない）の開示
-//   文言 string[]（keywordAloneDisclosure / evalFailDisclosure / ciIncompleteDisclosure / finalTestFlakyDisclosure のうち
+//   文言 string[]（keywordAloneDisclosure / ciIncompleteDisclosure / finalTestFlakyDisclosure のうち
 //   非 null のもの）。reasons の内容・順序（可視化行を末尾に含む従来形）は不変 — disclosures は
 //   reasons の部分集合を別途複製したものであり、reasons から可視化行を除去するものではない。
 export function classifyMergeTier(s) {
@@ -379,9 +354,6 @@ export function classifyMergeTier(s) {
   }
   if (s.mergeableState != null && !['clean', 'conflicting', 'unknown'].includes(s.mergeableState)) {
     throw new Error('classifyMergeTier: invalid mergeableState: ' + s.mergeableState);
-  }
-  if (s.evalVerdictFail != null && typeof s.evalVerdictFail !== 'boolean') {
-    throw new Error('classifyMergeTier: invalid evalVerdictFail: ' + s.evalVerdictFail);
   }
   if (Object.prototype.hasOwnProperty.call(s, 'converged')) {
     throw new Error('classifyMergeTier: converged は廃止 — partitionUncheckedBlocking の ledger_unconverged を ledgerUnconverged で渡す');
@@ -406,9 +378,6 @@ export function classifyMergeTier(s) {
   }
   if (s.finalTestNoTests != null && typeof s.finalTestNoTests !== 'boolean') {
     throw new Error('classifyMergeTier: invalid finalTestNoTests: ' + s.finalTestNoTests);
-  }
-  if (s.evalStaleness != null && !EVAL_STALENESS_VALUES.includes(s.evalStaleness)) {
-    throw new Error('classifyMergeTier: invalid evalStaleness: ' + s.evalStaleness);
   }
   if (s.prClosesStatus != null && !isValidPrClosesStatus(s.prClosesStatus)) {
     throw new Error('classifyMergeTier: invalid prClosesStatus: ' + s.prClosesStatus);
@@ -455,11 +424,8 @@ export function classifyMergeTier(s) {
   const keywordAloneDisclosure = (s.breakingKeyword && !s.breakingStructured)
     ? 'breaking keyword hit（issue title/body 決定論 scan）— 構造化判定 breaking_change=false のため HOLD 不採用（可視化のみ。issue #364）'
     : null;
-  const evalFailDisclosure = s.evalVerdictFail === true
-    ? 'evaluator verdict=fail のまま PR へ進行 — 未解消 findings は ledger/HOLD 条件が別途担保するため tier 判定は不変（可視化のみ。issue #536）'
-    : null;
   if (s.escalateCount > 0) pushBlocking('escalate', `ESCALATE-TO-HUMAN 項目 ${s.escalateCount} 件`, 'human_judgment');
-  if (s.unsatisfiedAgentAc === true) pushBlocking('ac_agent_unsatisfied', 'AC 未達（エージェント AC 未達 — worktree 内で満たせる AC が差し戻し上限後も satisfied:false。ループの取りこぼし。gate_policy に依らず人間確認必須）', 'human_judgment');
+  if (s.unsatisfiedAgentAc === true) pushBlocking('ac_agent_unsatisfied', 'AC 未達（エージェント AC 未達 — worktree 内で満たせる AC が review ⇄ fix の後も satisfied:false。ループの取りこぼし。gate_policy に依らず人間確認必須）', 'human_judgment');
   if (s.unsatisfiedHumanAc === true) pushBlocking('ac_human_pending', 'AC 未達（人手 AC 待ち — （人手）/ staging / 本番等の worktree 外作業、または実行環境に届かない検証を要する AC が satisfied:false。人間が実施して確認する）', 'human_judgment');
   if (s.unsatisfiedCiAc === true) pushBlocking('ac_ci_pending', 'AC 未確定（CI 判定待ち — ci_verify の check で判定する AC が pr-iterate の LGTM 後の待ちで success にならなかった。CI の結果を確認して merge する）', 'human_judgment');
   if (s.dangerFailClosed === true) {
@@ -489,30 +455,8 @@ export function classifyMergeTier(s) {
   if (s.finalAcReconcile === 'unavailable') pushBlocking('final_ac_unavailable', 'Final AC reconcile 判定不能（最終 PR tree に対する AC 再検証結果を取得できず — agent null / schema 不一致 / index 欠落・重複・範囲外 / evidence 不足）— 人間確認必須（gate_policy に依らず不変）', 'human_judgment');
   if (s.securityReviewUnresolved === true) pushBlocking('security_review_unresolved', '敵対的 security review が今の PR head で clear になっていない（信頼境界をまたぎうる変更を含む PR で、pr-iterate が critical/major 0 件の review を通さずに終端）— 指摘の本文は公開しない。merge 前に人が diff を確認する（gate_policy に依らず不変）', 'human_judgment');
   if (s.iterateStatus !== 'lgtm') pushBlocking('iterate_non_lgtm', `pr-iterate 非LGTM終端（status=${s.iterateStatus ?? 'null'}）— review⇄fix loop が LGTM 未到達のため人間確認必須（gate_policy に依らず不変）`, 'human_judgment');
-  if (s.evalStaleness === 'hash_mismatch') {
-    const short8 = (h) => (typeof h === 'string' && h.length > 0) ? h.slice(0, 8) : '不明';
-    if (Array.isArray(s.staleDiffFiles)) {
-      const n = s.staleDiffFiles.length;
-      const head = s.staleDiffFiles.slice(0, 10)
-        .map((f) => `${f.path} (+${f.insertions}/-${f.deletions})`).join(', ');
-      const list = n === 0 ? '（numstat 空 — mode/permission のみの変更等）' : head;
-      const rest = n > 10 ? ` 他 ${n - 10} 件` : '';
-      const prHeadPart = typeof s.prHeadTreeOid === 'string' ? ' / PR head ' + short8(s.prHeadTreeOid) : '';
-      pushBlocking(
-        'hash_mismatch',
-        `Evaluate 時点と PR 直前の diff hash 不一致（eval_staleness=hash_mismatch: eval ${short8(s.evalDiffHash)} / PR 直前 ${short8(s.prDiffHash)}${prHeadPart}）— 差分 ${n} 件: ${list}${rest} — 評価済み tree と merge 対象 tree が乖離しており人間確認必須（gate_policy に依らず不変）`,
-        'human_judgment',
-      );
-    } else {
-      pushBlocking(
-        'hash_mismatch',
-        `Evaluate 時点と PR 直前の diff hash 不一致（eval_staleness=hash_mismatch: eval ${s.evalDiffHash ?? '不明'} / PR 直前 ${s.prDiffHash ?? '不明'}）— 差分ファイル一覧の取得に失敗。\`git diff --stat ${s.evalDiffHash ?? '<eval>'} ${s.prDiffHash ?? '<pr>'}\` を手動確認 — 評価済み tree と merge 対象 tree が乖離しており人間確認必須（gate_policy に依らず不変）`,
-        'human_judgment',
-      );
-    }
-  }
   if (Array.isArray(s.testsurfUncleared) && s.testsurfUncleared.length > 0) {
-    pushBlocking('testsurf_uncleared', `test-weakening 検出が未クリア（${s.testsurfUncleared.join(', ')}）: committed test の skip/削除/tautology 化の疑い。evaluator clearance か人間確認が必要`, 'human_judgment');
+    pushBlocking('testsurf_uncleared', `test-weakening 検出が未クリア（${s.testsurfUncleared.join(', ')}）: committed test の skip/削除/tautology 化の疑い。review の clearance か人間確認が必要`, 'human_judgment');
   }
   if (s.mergeableState === 'conflicting') pushBlocking('mergeable_conflicting', 'base branch と conflict（mergeStateStatus=DIRTY / mergeable=CONFLICTING）— merge 前に conflict 解消が必要（人間確認必須。gate_policy に依らず不変）', 'human_judgment');
   if (s.prClosesStatus === 'missing') pushBlocking('pr_closes_missing', 'PR body に `Closes #<issue>` 行が無い（PR 作成後の決定論検証で欠落を検出し、本文の再投入も失敗）— merge しても issue が自動 close されないため本文の再投入が必要（決定論再チェックで解消しうる）', 'deterministic_recheck');
@@ -526,11 +470,10 @@ export function classifyMergeTier(s) {
   const finalTestFlakyDisclosure = s.finalTestFlaky != null
     ? `test flake 候補（単体再実行は green）: ${s.finalTestFlaky.files.join(', ')} — ${s.finalTestGreen === false ? '最終 tree' : 'Validate'} の全件実行で落ち、落ちたファイルだけの 1 回の再実行で green。HOLD は解除しない（${s.finalTestGreen === false ? 'final_test_red' : 'validate_test_red'} のまま — 単体再実行の green は PR が書いたテストの出力）。1 回目のログ: ${s.finalTestFlaky.logs.length ? s.finalTestFlaky.logs.join(', ') : '不明'}`
     : null;
-  const disclosures = [keywordAloneDisclosure, evalFailDisclosure, ciIncompleteDisclosure, finalTestFlakyDisclosure].filter(Boolean);
+  const disclosures = [keywordAloneDisclosure, ciIncompleteDisclosure, finalTestFlakyDisclosure].filter(Boolean);
   if (blockingReasons.length) {
     const reasons = blockingReasons.map((r) => r.reason);
     if (keywordAloneDisclosure) reasons.push(keywordAloneDisclosure);
-    if (evalFailDisclosure) reasons.push(evalFailDisclosure);
     if (ciIncompleteDisclosure) reasons.push(ciIncompleteDisclosure);
     if (finalTestFlakyDisclosure) reasons.push(finalTestFlakyDisclosure);
     return { tier: 'HOLD', reasons, holdReasons: blockingReasons, holdKind: aggregateHoldKind(blockingReasons), disclosures };
@@ -539,7 +482,6 @@ export function classifyMergeTier(s) {
   // DEFAULT_TIER_REASON）。文言を変えるときは両方を揃える（不一致は summary 側のテストが落とす）。
   const reviewReasons = ['標準 — 人間が LGTM して merge'];
   if (keywordAloneDisclosure) reviewReasons.push(keywordAloneDisclosure);
-  if (evalFailDisclosure) reviewReasons.push(evalFailDisclosure);
   if (ciIncompleteDisclosure) reviewReasons.push(ciIncompleteDisclosure);
   return { tier: 'REVIEW', reasons: reviewReasons, holdReasons: [], holdKind: null, disclosures };
 }

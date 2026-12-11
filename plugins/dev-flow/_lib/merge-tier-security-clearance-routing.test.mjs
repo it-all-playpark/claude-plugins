@@ -1,11 +1,11 @@
-// Issue #299: Evaluate 時点で danger-grep clean だった PR が、pr-iterate 後の Merge tier
+// Issue #299: Diff triage 時点で danger-grep clean だった PR が、pr-iterate 後の Merge tier
 // phase の最終 danger-grep 再実行で新規に danger class を hit した場合、one-shot security
 // clearance が呼ばれ、cleared:true + 非空 evidence のみ該当 SEC ledger item を checked にして
 // HOLD を回避することを検証する workflow レベル統合テスト（PR #16 相当の再現）。
 //
 // _lib/danger-fail-closed-loop-routing.test.mjs の VM sandbox パターン（node:vm で
 // .claude/workflows/dev-flow.js を読み込み、agent() を label/agentType で stub）を踏襲する。
-// 本テストは Diff triage（Evaluate 前, label:'danger-grep'）と Merge tier（label:
+// 本テストは Diff triage（PR 前, label:'danger-grep'）と Merge tier（label:
 // 'merge-tier-facts' の risk サブ結果）に**別々**の danger-grep レスポンスを注入できるようにし、
 // 'security-clearance-final' の呼び出し回数・prompt、'journal-log'/'post-summary' の
 // prompt（merge_tier / summary body）を捕捉する。
@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, mergeTierFacts, runWorkflowCapture, assertNoCrash, devFlowResponder, makeWorkflowContext } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, mergeTierFacts, runWorkflowCapture, assertNoCrash, devFlowResponder, makeWorkflowContext, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -25,13 +25,11 @@ const src = readFileSync(devFlowPath, 'utf8');
 // ---- VM sandbox helpers ----
 
 /**
- * @param {object} dangerGrepPre - Diff triage（Evaluate 前, label:'danger-grep'）の stub レスポンス
+ * @param {object} dangerGrepPre - Diff triage（PR 前, label:'danger-grep'）の stub レスポンス
  * @param {object} dangerGrepFinal - Merge tier（label:'merge-tier-facts' の risk サブ結果）の stub レスポンス
- * @param {object} evaluatorResponse - Evaluate 本体（label:'eval#N'）の stub レスポンス（全 iteration 同一）
  * @param {object|null} clearanceResponse - 'security-clearance-final' の stub レスポンス（null 可）
  */
-function makeSandbox(dangerGrepPre, dangerGrepFinal, evaluatorResponse, clearanceResponse) {
-  const evalCalls = [];
+function makeSandbox(dangerGrepPre, dangerGrepFinal, clearanceResponse) {
   const clearanceCalls = [];
   const journalPrompts = [];
   const summaryPrompts = [];
@@ -42,7 +40,7 @@ function makeSandbox(dangerGrepPre, dangerGrepFinal, evaluatorResponse, clearanc
 
     // Diff triage の敵対的 security review の対象判定（issue #1063）: この test の関心外なので対象外を返す
     if (label === 'security-scope') return { ok: true, target: false, reasons: [] };
-    // Diff triage（Evaluate 前）の danger-grep（issue #544 統合呼び出し。dangerGrepPre を
+    // Diff triage（PR 前）の danger-grep（issue #544 統合呼び出し。dangerGrepPre を
     // risk フィールドへ包む。diffhash は Merge tier 側（'H_MERGE'）と意図的に異なる値にして
     // reuse を発火させない — シナリオが pre/final の乖離を前提にしているため）。
     if (label === 'danger-grep') {
@@ -63,11 +61,6 @@ function makeSandbox(dangerGrepPre, dangerGrepFinal, evaluatorResponse, clearanc
       clearanceCalls.push({ prompt });
       return clearanceResponse;
     }
-    // Evaluate 本体（label='eval#N'）
-    if (agentType === 'dev-flow:evaluator') {
-      evalCalls.push({ label, agentType });
-      return evaluatorResponse;
-    }
     if (label.startsWith('pr')) {
       return { pr_url: 'http://x', pr_number: 16, committed: true };
     }
@@ -83,7 +76,8 @@ function makeSandbox(dangerGrepPre, dangerGrepFinal, evaluatorResponse, clearanc
     return devFlowResponder({ 'commit-hook#1': null, 'isolation-probe': null })({ label, agentType, prompt });
   };
 
-  const workflowStub = async () => ({ status: 'lgtm', iterations: 1, fixes_applied: 0 });
+  // review の判定は既定（全 AC 達成・PR 前に検出した class は解除）。Merge tier で新しく hit した class は review が見ていない
+  const workflowStub = prIterateStub();
 
   const ctx = makeWorkflowContext({
     agent: agentStub,
@@ -93,7 +87,6 @@ function makeSandbox(dangerGrepPre, dangerGrepFinal, evaluatorResponse, clearanc
   return {
     ctx,
     counters: {
-      evaluatorCalls: () => evalCalls.length,
       clearanceCalls: () => clearanceCalls.length,
       clearancePrompts: () => clearanceCalls.map((c) => c.prompt),
       journalPrompts: () => journalPrompts,
@@ -110,27 +103,15 @@ const DANGER_CLEAN = { ok: true, hits: [] };
 const DANGER_HIT_CONFIG = { ok: true, hits: [{ class: 'config', file: 'x', pattern: 'p' }] };
 const DANGER_FAIL_CLOSED = { ok: false, hits: [], error: 'stub fail-closed' };
 
-const EVAL_RESPONSE_CLEAN = {
-  verdict: 'pass',
-  total: 100,
-  threshold: 80,
-  feedback: [],
-  feedback_level: 'implementation',
-  ac_results: [
-    { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-  ],
-  security_clearance: [],
-};
-
 // ============================================================
-// シナリオ 1: PR #16 再現 — Evaluate 前 clean、Merge tier 最終 danger-grep で新規 hit。
+// シナリオ 1: PR #16 再現 — PR 前 clean、Merge tier 最終 danger-grep で新規 hit。
 // clearance が cleared:true + 非空 evidence を返す → checked → HOLD 回避。
 // ============================================================
 test('[merge-tier-sec-clearance] シナリオ1: PR#16 再現 — cleared:true+evidence で HOLD 回避し footer が一致する', async () => {
   const clearanceResponse = {
     security_clearance: [{ danger_class: 'config', cleared: true, evidence: 'diff 精査: secret 平文なし' }],
   };
-  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_HIT_CONFIG, EVAL_RESPONSE_CLEAN, clearanceResponse);
+  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_HIT_CONFIG, clearanceResponse);
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error);
 
@@ -181,7 +162,7 @@ test('[merge-tier-sec-clearance] シナリオ2: cleared:false — SEC-CONFIG unc
   const clearanceResponse = {
     security_clearance: [{ danger_class: 'config', cleared: false, evidence: '' }],
   };
-  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_HIT_CONFIG, EVAL_RESPONSE_CLEAN, clearanceResponse);
+  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_HIT_CONFIG, clearanceResponse);
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error);
 
@@ -198,7 +179,7 @@ test('[merge-tier-sec-clearance] シナリオ2: cleared:false — SEC-CONFIG unc
 // security-clearance-final は model override を渡さない call site なので、null でも再試行しない（計 1 回）。
 // ============================================================
 test('[merge-tier-sec-clearance] シナリオ3: clearance null — HOLD かつ workflow は完走する', async () => {
-  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_HIT_CONFIG, EVAL_RESPONSE_CLEAN, null);
+  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_HIT_CONFIG, null);
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error);
 
@@ -219,7 +200,7 @@ test('[merge-tier-sec-clearance] シナリオ4: merge-tier-facts risk fail-close
   const clearanceResponse = {
     security_clearance: [{ danger_class: 'config', cleared: true, evidence: 'should not be called' }],
   };
-  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_FAIL_CLOSED, EVAL_RESPONSE_CLEAN, clearanceResponse);
+  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_FAIL_CLOSED, clearanceResponse);
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error);
 
@@ -238,15 +219,15 @@ test('[merge-tier-sec-clearance] シナリオ4: merge-tier-facts risk fail-close
 // ============================================================
 // シナリオ 5: 両方 clean（回帰） — clearance は呼ばれず、danger 起因の HOLD にならない。
 // ============================================================
-test('[merge-tier-sec-clearance] シナリオ5 regression: Evaluate 前・Merge tier 最終ともに clean — clearance 呼び出しなし、HOLD にならない', async () => {
-  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_CLEAN, EVAL_RESPONSE_CLEAN, null);
+test('[merge-tier-sec-clearance] シナリオ5 regression: PR 前・Merge tier 最終ともに clean — clearance 呼び出しなし、HOLD にならない', async () => {
+  const { ctx, counters } = makeSandbox(DANGER_CLEAN, DANGER_CLEAN, null);
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error);
 
   assert.equal(
     counters.clearanceCalls(),
     0,
-    `danger-grep が Evaluate 前・Merge tier 最終ともに clean の場合、SEC item は newly-unchecked にならず clearance は呼ばれないはずだが ${counters.clearanceCalls()} 回呼ばれた`,
+    `danger-grep が PR 前・Merge tier 最終ともに clean の場合、SEC item は newly-unchecked にならず clearance は呼ばれないはずだが ${counters.clearanceCalls()} 回呼ばれた`,
   );
   assert.notEqual(
     result?.merge_tier,

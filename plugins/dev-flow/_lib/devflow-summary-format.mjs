@@ -29,18 +29,18 @@ const DEFAULT_TIER_REASON = '標準 — 人間が LGTM して merge';
 // セルは空白・改行を 1 空白に畳んでから code point 単位で切るので、1 セルは escape 後も
 // 高々 2 × RESOLVED_CELL_MAX 文字（'|' → '\|'）、表全体は 30 行 × 2 セルで約 25,000 文字に収まる。
 // 切った残りは打ち切り件数だけを出す（全文の保存先は持たない）。
-// RESOLVED_CELL_MAX は evaluator の evidence 上限（evaluator-contract の EVAL_EVIDENCE_MAX）以上に保つ
+// RESOLVED_CELL_MAX は判定役の evidence 上限（evaluator-contract の EVAL_EVIDENCE_MAX）以上に保つ
 // （evaluator-contract.test.mjs が pin）。
 const RESOLVED_ROWS_MAX = 30;
 export const RESOLVED_CELL_MAX = 200;
-// pr-iterate の修正後に PR 本文を作り直す `gh pr edit` が失敗した run で「あなたが確かめること」に出す 1 行。
-export const PR_BODY_STALE_NOTE = '⚠️ PR 本文: 「受入条件の結果」の表と checkbox が修正前のまま（本文の更新に失敗）— AC の結果は本文ではなくこのコメントで確かめる';
-// 同じ run で PR 本文に構成の変化の図が載っているときの 1 行。図も修正前の tree と照合したもので、修正後の構成とは限らない。
-export const PR_BODY_STALE_NOTE_WITH_DIAGRAM = '⚠️ PR 本文: 「受入条件の結果」の表と checkbox、「構成の変化」の図が修正前のまま（本文の更新に失敗）— AC の結果は本文ではなくこのコメントで、構成は diff で確かめる';
+// 判定の後に PR 本文を作り直す `gh pr edit` が失敗した run で「あなたが確かめること」に出す 1 行（本文は PR 作成時の「未検証」のまま）。
+export const PR_BODY_STALE_NOTE = '⚠️ PR 本文: 「受入条件の結果」の表と checkbox が PR 作成時のまま（本文の更新に失敗）— AC の結果は本文ではなくこのコメントで確かめる';
+// 同じ run で PR 本文に構成の変化の図が載っているときの 1 行。図も PR 作成時の未照合のままで、最終 tree の構成とは限らない。
+export const PR_BODY_STALE_NOTE_WITH_DIAGRAM = '⚠️ PR 本文: 「受入条件の結果」の表と checkbox、「構成の変化」の図が PR 作成時のまま（本文の更新に失敗）— AC の結果は本文ではなくこのコメントで、構成は diff で確かめる';
 
 // 観測型 AC（実行して出力・記録を観測しないと確かめられない AC）が未達のときの対応欄（issue #844）。
 const OBSERVATIONAL_AC_ACTION = '実行して AC の主張を確認する（例: merge 後の実 run・計測）';
-// evaluator が未達の理由を実行環境に届かない（unreachable_env:true）と返した AC の対応欄（issue #861）。
+// 判定役が未達の理由を実行環境に届かない（unreachable_env:true）と返した AC の対応欄（issue #861）。
 // コード上に未達の根拠が無いので「修正が必要」とは書かない。
 const UNREACHABLE_ENV_AC_ACTION = '実行して確認する';
 
@@ -114,7 +114,7 @@ function conflictStoppedNote(conflictAutoresolve) {
 
 // final_test_red / validate_test_red の「現状」に全件実行で落ちたテストファイルの件数と名前（出力本文は載せない）を添える。
 // diff が原因だと示す証拠は、落ちたファイルを diff が触れたか base 再実行で base では同じように落ちなかったかだけ（issue #1248。
-// 単体再実行の green・evaluator の判断は使わない）。Validate も Final reconcile も base との突き合わせの件数を出す
+// 単体再実行の green・判定役の判断は使わない）。Validate も Final reconcile も base との突き合わせの件数を出す
 // （振り分けていない run は全件が「base で確かめていない」）
 const HOLD_FAILED_FILES_MAX = 20;
 function failedFilesNote(files) {
@@ -179,13 +179,10 @@ function resolvedCell(v) {
  * @param {boolean|null|undefined} opts.testGreen - test green フラグ（at-a-glance 表では finalReconcile が 'reverified'/'unavailable' のとき最終状態を優先。issue #625）
  * @param {'passed'|'failed'|'no_tests'|'error'|null|undefined} [opts.validateTests] - Validate 時点の GREEN.tests。
  *   'error' は起動失敗（テストが 1 件も実行されていない）で、at-a-glance 表では ❌ red と区別して未検証と出す（issue #707）
- * @param {string|null|undefined} opts.evalVerdict - evaluator verdict（'pass'|'fail' 等）（at-a-glance 表では iterate_fixed+lgtm+finalAcReconcile=reverified の fail を '✅ pass (fix 後 LGTM)' と表示。issue #625）
- * @param {string|null|undefined} opts.evalStaleness - 'none'|'hash_mismatch'|'hash_reconverged'|'iterate_incomplete'|'iterate_fixed'（issue #288, #631）
- * @param {string|null|undefined} [opts.evalDiffHash] - Evaluate 時点の tree diff hash（issue #631）
- * @param {string|null|undefined} [opts.prDiffHash] - PR phase 直前の tree diff hash（issue #631）
- * @param {Array<{path:string,insertions:number,deletions:number}>|null|undefined} [opts.staleDiffFiles] - hash_mismatch/hash_reconverged 時の eval→PR 直前の差分ファイル一覧。null は取得失敗（issue #631）
- * @param {string|null|undefined} [opts.prHeadTreeOid] - PR head commit の tree OID（issue #631）
- * @param {number|null|undefined} opts.iterateFixesApplied - pr-iterate の適用 fix 件数（iterate_fixed 表示用）
+ * @param {number|null|undefined} opts.iterateFixesApplied - pr-iterate の適用 fix 件数（1 件以上で、修正と AC の判定の基準を 1 行で出す）
+ * @param {'review'|'final'|'stale'|null|undefined} [opts.acJudgedBy] - acResults の出どころ。'review': review の判定で、その後 tree は
+ *   変わっていない。'final': 最終 tree に対する Final AC reconcile。'stale': 修正前の review の判定（最終 tree では再判定していない）。
+ *   null は AC を誰も判定していない。表示専用（merge tier・HOLD 理由は変えない）。out-of-enum は明示 error
  * @param {string|null|undefined} opts.finalReconcile - Final reconcile 結果（'skipped'|'reverified'|'unavailable'。issue #320）
  * @param {boolean|null|undefined} opts.finalTestGreen - Final reconcile 時の test green フラグ（issue #320）
  * @param {{files:string[], logs:string[]}|null|undefined} [opts.finalTestFlaky] - 全件実行（test#final / skip の run の
@@ -252,9 +249,9 @@ function resolvedCell(v) {
  * @param {{source:string|null, status:string, commands:Array<{dir:string, full_command:string, files_command:string}>|null, sources:string[], error?:string|null}|null|undefined} [opts.testCommands] -
  *   Setup で解決したテストコマンドと解決元（dev-flow-test-commands の返り値。issue #1278）。「参考」に実行したコマンドと
  *   解決元（user 設定 / tests/run-*.sh / resolver と根拠のファイル）を 1 行出す（表示専用）
- * @param {boolean|null|undefined} [opts.prBodySynced] - pr-iterate の修正後に PR 本文を作り直した `gh pr edit` の成否
- *   （作り直さない run は null）。false のときだけ「あなたが確かめること」に、PR 本文の受入条件の結果が修正前のままである旨を 1 行出す（表示専用）
- * @param {boolean|null|undefined} [opts.prBodyHasDiagram] - PR 本文に構成の変化の図が載っているか。true なら上の 1 行に図も修正前のままである旨を含める
+ * @param {boolean|null|undefined} [opts.prBodySynced] - 判定の後に PR 本文を作り直した `gh pr edit` の成否
+ *   （作り直さない run は null）。false のときだけ「あなたが確かめること」に、PR 本文の受入条件の結果が PR 作成時のままである旨を 1 行出す（表示専用）
+ * @param {boolean|null|undefined} [opts.prBodyHasDiagram] - PR 本文に構成の変化の図が載っているか。true なら上の 1 行に図も PR 作成時のままである旨を含める
  * @param {string[]|null|undefined} [opts.reviewPoints] - dev-implementer が review_points[] で申告した、merge 前に人間が確かめる点
  *   （PR 本文の「人間に見てほしい点」と同じ plan.review_points）。各項目を「あなたが確かめること」に 1 行ずつ出す（表示専用）
  * @returns {string}
@@ -273,13 +270,8 @@ export function buildDevflowSummaryBody({
   shape,
   testGreen,
   validateTests,
-  evalVerdict,
-  evalStaleness,
-  evalDiffHash,
-  prDiffHash,
-  staleDiffFiles,
-  prHeadTreeOid,
   iterateFixesApplied,
+  acJudgedBy,
   finalReconcile,
   finalTestGreen,
   finalTestFlaky,
@@ -311,9 +303,9 @@ export function buildDevflowSummaryBody({
   prBodyHasDiagram,
   reviewPoints,
 }) {
-  const EVAL_STALENESS_VALUES = ['none', 'hash_mismatch', 'hash_reconverged', 'iterate_incomplete', 'iterate_fixed'];
-  if (evalStaleness != null && !EVAL_STALENESS_VALUES.includes(evalStaleness)) {
-    throw new Error('buildDevflowSummaryBody: invalid evalStaleness: ' + evalStaleness);
+  const AC_JUDGED_BY_VALUES = ['review', 'final', 'stale'];
+  if (acJudgedBy != null && !AC_JUDGED_BY_VALUES.includes(acJudgedBy)) {
+    throw new Error('buildDevflowSummaryBody: invalid acJudgedBy: ' + acJudgedBy);
   }
 
   const FINAL_RECONCILE_VALUES = ['skipped', 'reverified', 'unavailable'];
@@ -339,7 +331,7 @@ export function buildDevflowSummaryBody({
   const isResolved = (it) => it.final_resolution === 'resolved' && nonEmpty(it.final_evidence);
 
   // Security clearance は最終 ledger の SEC seed item（source:'seed' && dimension:'security' && floor:true）
-  // から導出する（evalResult.security_clearance は使わない — PR #16 型の表示矛盾を防ぐため）。
+  // から導出する（判定役の security_clearance の返り値は使わない — PR #16 型の表示矛盾を防ぐため）。
   // SEC seed item は check.kind:'deterministic' のため全 gate_policy で blocking lane（軸A invariant）
   // であり、blockingItems からの導出は gate_policy に依存せず成立する。
   // danger-grep が clean と判定して自動 check した SEC seed（evidence が reconcileDanger の clean 文言と
@@ -378,7 +370,7 @@ export function buildDevflowSummaryBody({
   const envItems = advArr.filter(it => it.dimension === 'environment');
   const uncheckedBlocking = blockArr.filter(it => it.checked !== true);
 
-  // triaged: evaluator が「再検証済み・対応不要」と判断した advisory item の表示専用フラグ
+  // triaged: 判定役が「再検証済み・対応不要」と判断した advisory item の表示専用フラグ
   // （checked は false のまま・ゲート不変。issue #614）。evidence 非空文字列のときのみ有効。
   const isTriaged = (it) => it.triaged === true && typeof it.triaged_evidence === 'string' && it.triaged_evidence.length > 0;
   // triaged advisory: 要対応表・hasActionItems から除外し、要対応セクション直後の <details> に全文で残す（issue #626）。
@@ -416,7 +408,7 @@ export function buildDevflowSummaryBody({
   // ─── 同じ AC に紐づく ledger 未収束・ESCALATE・AC 未達のまとめ（issue #794） ───
   // 1 件の AC 未達が未 checked blocking（AC-FINAL-<n>）・ESCALATE・AC 未達の 3 系統で別々に数えられ、
   // HOLD 理由表と要対応表で同じ問題が複数行に分かれていた。AC への紐付けは決定論で、item.ac_index
-  // （evaluator feedback の ac_index を転写したもの）か観点 ac の id（AC-<n> / AC-FINAL-<n>）だけを使う。
+  // （判定役の指摘の ac_index を転写したもの）か観点 ac の id（AC-<n> / AC-FINAL-<n>）だけを使う。
   // 2 系統以上が同じ AC に揃ったときだけ 1 行にまとめ、元の reason code を内訳に残す。1 系統だけ・
   // AC に紐づかない項目は従来どおりの行で出す。表示専用 — holdReasons・merge tier・blocking は変えない。
   const itemAcIndex = (it) => {
@@ -432,7 +424,7 @@ export function buildDevflowSummaryBody({
   // 観測型 AC（ac_results の observational:true。_lib/ac-actor.mjs の demoteUnprovenObservationalAc が付ける）の未達は
   // 人手 AC 待ちのうち「実行して確かめる」もの。対応欄の文言を分け、どの AC が観測型かを AC 番号で出す。
   const observationalGaps = unsatisfiedAC.filter((a) => a.observational === true).map((a) => a.ac_index);
-  // evaluator が実行環境に届かない（unreachable_env:true）と返した AC の未達も人手 AC 待ちのうち「実行して確かめる」もの。
+  // 判定役が実行環境に届かない（unreachable_env:true）と返した AC の未達も人手 AC 待ちのうち「実行して確かめる」もの。
   const unreachableGaps = unsatisfiedAC.filter((a) => a.unreachable_env === true && acHumanGaps.includes(a.ac_index) && a.observational !== true).map((a) => a.ac_index);
   // AC が指定したコマンド（issue #1208）が最終 tree で exit 0 だった AC は、その AC の行にコマンド・exit code・log_path を
   // 人手 AC の確認材料として添える。exit code は PR が書き換えうるコマンドの出力なので、AC の達成判定・HOLD には使わない（表示専用）。
@@ -599,22 +591,6 @@ export function buildDevflowSummaryBody({
   // 3. at-a-glance テーブルのセル（判断カードも同じセルから振り分ける）
   const tierCell = `${TIER_EMOJI[mergeTier] ?? ''} **${mergeTier}**`;
   const shapeCell = shape != null ? shape : UNVERIFIED_CELL;
-  // evaluator verdict=fail でも、pr-iterate が fix を適用して LGTM 終端し（iterate_fixed + lgtm）、
-  // AC が最終 tree で再検証済み（finalAcReconcile=reverified）なら最終状態は pass。4 条件 AND。
-  // 表示のみ — merge tier / HOLD reasons / telemetry の eval_verdict は fix 前 verdict のまま不変。
-  let evalCell;
-  if (evalVerdict == null) {
-    evalCell = UNVERIFIED_CELL;
-  } else if (evalVerdict === 'pass') {
-    evalCell = '✅ pass';
-  } else if (
-    evalVerdict === 'fail' && evalStaleness === 'iterate_fixed'
-    && iterateStatus === 'lgtm' && finalAcReconcile === 'reverified'
-  ) {
-    evalCell = '✅ pass (fix 後 LGTM)';
-  } else {
-    evalCell = `❌ ${evalVerdict}`;
-  }
   const ledgerCell = ledgerConverged ? '✅ 収束' : '⚠️ 未収束';
   let acCell;
   if (!acArr) {
@@ -625,7 +601,7 @@ export function buildDevflowSummaryBody({
     acCell = s === t ? `✅ ${s}/${t}` : `❌ ${s}/${t}`;
   }
   const dangerArr = dangerHits && dangerHits.length > 0 ? dangerHits : null;
-  // evaluator が security clearance で cleared にした danger class。危険検出セル・検出クラス行・マージ後の行で
+  // 判定役が security clearance で cleared にした danger class。危険検出セル・検出クラス行・マージ後の行で
   // 「未解決の危険」として扱わない（同じサマリの解消済み証跡と矛盾させない。issue #858）。
   // SEC seed が無い・unchecked・fail-closed のクラスは cleared に入らず従来どおり ⚠️ / マージ後の行を出す。
   const clearedDangerClasses = new Set(securityClearance.filter(sc => sc.cleared === true).map(sc => sc.danger_class));
@@ -637,7 +613,7 @@ export function buildDevflowSummaryBody({
   const testsurfArr = testsurfHits && testsurfHits.length > 0 ? testsurfHits : null;
   const hasTestsurf = testsurfArr != null || testsurfClearance.length > 0;
 
-  // 判断カード（issue #1359）: 機械の確認 5 項目を表のセルの印で ✅（確認済み）/ ⚠️（未検証）/ ❌（不合格）に振り分け、
+  // 判断カード（issue #1359）: 機械の確認 4 項目を表のセルの印で ✅（確認済み）/ ⚠️（未検証）/ ❌（不合格）に振り分け、
   // ✅ でない項目だけを「あなたが確かめること」に 1 行ずつ出す。表示専用 — merge tier・HOLD 理由は変えない。
   const cardState = (cell) => (cell.startsWith('✅') ? 'ok' : cell.startsWith('❌') ? 'failed' : 'unverified');
   const openDangerClasses = [...new Set([
@@ -652,12 +628,6 @@ export function buildDevflowSummaryBody({
         : finalReconcile === 'unavailable' ? '最終 tree で再検証できなかった — CI の test 結果か手元の実行で確かめる'
           : validateTests === 'error' ? 'ローカルで 1 件も実行されていない（起動失敗）— CI の test 結果か手元の実行で確かめる'
             : '結果が分からない — CI の test 結果か手元の実行で確かめる',
-    },
-    {
-      name: '評価',
-      cell: evalCell,
-      note: evalVerdict == null ? 'evaluator が判定していない — diff が issue の意図どおりかを確かめる'
-        : `evaluator の判定が ${mdCell(evalVerdict)} — 下の「要対応」の項目を確かめる`,
     },
     {
       name: 'AC',
@@ -785,11 +755,11 @@ export function buildDevflowSummaryBody({
   const preMergeOf = (source) => preMergeItems.filter((it) => it.source === source);
 
   // 判断カード: 問い / 件数 / あなたが確かめること（結論行の直後・at-a-glance 表より前）
-  // HOLD でない run の問い: 一覧が空なら「5 項目とも ✅」、機械の確認だけならその件数、ほかの出どころがあれば一覧の件数を出す
+  // HOLD でない run の問い: 一覧が空なら「4 項目とも ✅」、機械の確認だけならその件数、ほかの出どころがあれば一覧の件数を出す
   const cardQuestion = mergeTier === 'HOLD'
     ? '下の「HOLD になった理由と現状」を解消してから merge するか'
     : preMergeItems.length === 0
-      ? 'この diff を merge してよいか（機械の確認は 5 項目とも ✅）'
+      ? 'この diff を merge してよいか（機械の確認は 4 項目とも ✅）'
       : preMergeItems.length === cardOpen.length
         ? `機械の確認が ✅ でない ${cardOpen.length} 項目（下の「あなたが確かめること」）を確かめたうえで、この diff を merge してよいか`
         : `下の「あなたが確かめること」の ${preMergeItems.length} 項目を確かめたうえで、この diff を merge してよいか`;
@@ -808,46 +778,21 @@ export function buildDevflowSummaryBody({
   for (const it of preMergeItems) lines.push(`- ${it.card}`);
   lines.push('');
 
-  lines.push('| Merge tier | shape | テスト | 評価 | 台帳 (Ledger) | AC | 危険検出 |');
-  lines.push('|---|---|---|---|---|---|---|');
-  lines.push(`| ${tierCell} | ${shapeCell} | ${testCell} | ${evalCell} | ${ledgerCell} | ${acCell} | ${dangerCell} |`);
+  lines.push('| Merge tier | shape | テスト | 台帳 (Ledger) | AC | 危険検出 |');
+  lines.push('|---|---|---|---|---|---|');
+  lines.push(`| ${tierCell} | ${shapeCell} | ${testCell} | ${ledgerCell} | ${acCell} | ${dangerCell} |`);
   lines.push('');
 
-  // 2b. eval_staleness 警告（at-a-glance テーブル直後・gate_policy 行前。issue #288, #631）
-  const short8 = (h) => (typeof h === 'string' && h.length > 0) ? h.slice(0, 8) : '不明';
-  const renderDiffFiles = (files) => {
-    if (files.length === 0) return '（numstat 空 — mode/permission のみの変更等）';
-    const shown = files.slice(0, 10).map((f) => `${f.path} (+${f.insertions}/-${f.deletions})`).join(', ');
-    const rest = files.length - 10;
-    return rest > 0 ? `${shown} 他 ${rest} 件` : shown;
-  };
-  if (evalStaleness === 'hash_mismatch') {
-    lines.push('> ⚠️ **Evaluate は古い tree に対して実行された**（Evaluate 時点と PR phase 直前の diff hash が不一致: eval ' + short8(evalDiffHash) + ' / PR 直前 ' + short8(prDiffHash) + '。eval/AC/security clearance の判定は現在の PR 内容を反映していない可能性がある）');
-    if (Array.isArray(staleDiffFiles)) {
-      lines.push('> 差分 ' + staleDiffFiles.length + ' 件: ' + renderDiffFiles(staleDiffFiles));
-    } else {
-      lines.push('> 差分ファイル一覧の取得に失敗 — `git diff --stat ' + (evalDiffHash ?? '<eval>') + ' ' + (prDiffHash ?? '<pr>') + '` を手動確認');
-    }
-    lines.push('');
-  } else if (evalStaleness === 'hash_reconverged') {
-    lines.push('> ℹ️ **PR 直前に tree が一時乖離したが PR head tree は評価済み tree と一致**（eval ' + short8(evalDiffHash) + ' / PR 直前 ' + short8(prDiffHash) + ' / PR head ' + short8(prHeadTreeOid) + '。merge 対象 tree = 評価済み tree を決定論確認済みのため HOLD しない — eval_staleness=hash_reconverged）');
-    if (Array.isArray(staleDiffFiles)) {
-      lines.push('> 一時差分 ' + staleDiffFiles.length + ' 件: ' + renderDiffFiles(staleDiffFiles));
-    } else {
-      lines.push('> 一時差分の一覧は取得失敗');
-    }
-    lines.push('');
-  } else if (evalStaleness === 'iterate_incomplete') {
-    lines.push('> ⚠️ **pr-iterate が LGTM 以外で終端した**（fix 適用後の tree に対する再評価・LGTM が得られていない。eval/AC/security clearance の判定は現在の PR 内容を反映していない可能性がある）');
-    lines.push('');
-  } else if (evalStaleness === 'iterate_fixed') {
-    const fixCount = (typeof iterateFixesApplied === 'number' && iterateFixesApplied >= 0) ? String(iterateFixesApplied) : '不明';
-    // Final AC reconcile が最終 tree で AC を再検証したときは AC テーブルが final snapshot（参考の注記と同じ）
-    // なので、「AC も fix 前 tree 基準」とは書かない — 同じコメント内で基準が食い違わないようにする。
-    const basis = finalAcReconcile === 'reverified'
-      ? 'AC は最終 tree で再検証済み。security clearance は fix 前 tree 基準'
-      : '下記の eval/AC テーブル・security clearance は fix 前 tree 基準';
-    lines.push('> ℹ️ **pr-iterate が ' + fixCount + ' 件の fix を適用して LGTM 終端**（fix 内容は pr-reviewer の再レビューで担保済み。' + basis + '）');
+  // 2b. pr-iterate の修正と AC の判定の基準（at-a-glance テーブル直後）。fix の入った run は、AC の表がどの tree の
+  // 判定かを 1 行で出す（表示専用。security clearance は、判定の後に fix が入った run では修正前の tree 基準のまま）。
+  if (typeof iterateFixesApplied === 'number' && iterateFixesApplied > 0) {
+    const basis = acJudgedBy === 'review' ? 'AC と security clearance は修正後の review の判定'
+      : acJudgedBy === 'final' ? 'AC は最終 tree で再検証済み。security clearance は fix 前 tree 基準'
+        : acJudgedBy === 'stale' ? 'AC の表は修正前の review の判定（最終 tree では再判定していない）。security clearance は fix 前 tree 基準'
+          : 'AC は判定されていない。security clearance は fix 前 tree 基準';
+    lines.push(iterateStatus === 'lgtm'
+      ? `> ℹ️ **pr-iterate が ${iterateFixesApplied} 件の fix を適用して LGTM 終端**（fix 内容は pr-reviewer の再レビューで担保済み。${basis}）`
+      : `> ⚠️ **pr-iterate が ${iterateFixesApplied} 件の fix を適用したが LGTM 以外で終端した**（${basis}）`);
     lines.push('');
   }
 
@@ -1092,12 +1037,12 @@ export function buildDevflowSummaryBody({
     }
   }
 
-  // 6a. トリアージ済み advisory の折りたたみ（issue #626）。要対応からは外すが、evaluator（LLM）判断の
+  // 6a. トリアージ済み advisory の折りたたみ（issue #626）。要対応からは外すが、判定役（LLM）判断の
   // 誤トリアージ検算のため 観点 / 内容 / triaged_evidence を全文で残す（件数のみに落とさない）。
   // <summary> 直後と </details> 直前の空行は GFM が details 内の table をレンダリングするために必須。
   if (triagedAdvisory.length > 0) {
     lines.push('');
-    lines.push(`<details><summary>🔹 トリアージ済み ${triagedAdvisory.length} 件（evaluator 判断 — 誤トリアージ検算用）</summary>`);
+    lines.push(`<details><summary>🔹 トリアージ済み ${triagedAdvisory.length} 件（判定役の判断 — 誤トリアージ検算用）</summary>`);
     lines.push('');
     lines.push('| 観点 | 内容 | トリアージ根拠 |');
     lines.push('|---|---|---|');
@@ -1177,7 +1122,7 @@ export function buildDevflowSummaryBody({
     lines.push('Goal Ledger: item なし');
   }
   if (!acResults || acResults.length === 0) {
-    lines.push('Acceptance Criteria: AC 判定なし（evaluator 未実行 or AC 欠落）');
+    lines.push('Acceptance Criteria: AC 判定なし（判定が得られていない or AC 欠落）');
   }
   if (securityClearance.length === 0 && secFailClosed) {
     if ((holdReasons || []).some((r) => r?.code === 'merge_facts_dropped')) {
@@ -1280,11 +1225,11 @@ export function buildDevflowSummaryBody({
   if (finalReconcile != null && finalReconcile !== 'skipped') {
     const t = finalTestGreen === true ? finalGreenCell : finalTestGreen === false ? RED_CELL : '不明';
     referenceLines.push(`- Final reconcile (pr-iterate fix 後の最終 tree 再検証): ${finalReconcile} — final test: ${t}` + (finalAcReconcile != null ? `, final AC: ${finalAcReconcile}` : ''));
-    if (finalAcReconcile === 'reverified') {
-      referenceLines.push('- ✅ AC は最終 PR tree で再検証済み（Final AC reconcile — AC テーブルは final snapshot）');
-    } else if (finalAcReconcile !== 'reverified' && acArr) {
-      referenceLines.push('- ⚠️ AC 判定は stale（fix 適用後の最終 tree に対する AC 再検証が未実施/判定不能 — AC テーブルは Evaluate 時点（fix 前 tree）基準であり final ではない）');
-    }
+  }
+  if (acJudgedBy === 'final') {
+    referenceLines.push('- ✅ AC は最終 PR tree で再検証済み（Final AC reconcile — AC テーブルは final snapshot）');
+  } else if (acJudgedBy === 'stale' && acArr) {
+    referenceLines.push('- ⚠️ AC 判定は stale（fix 適用後の最終 tree に対する AC 再検証が未実施/判定不能 — AC テーブルは修正前の review の判定であり final ではない）');
   }
   if (referenceLines.length > 0) {
     lines.push('');
@@ -1395,8 +1340,6 @@ function holdReasonDisplay(code, ctx) {
       return { current: '最終 tree の AC 再検証結果を取得できず', action: 'AC を手動で再確認する', remedy: HOLD_REMEDY_DEVFLOW };
     case 'iterate_non_lgtm':
       return { current: `pr-iterate status=${ctx.iterateStatus ?? 'null'}`, action: `未解消指摘を修正する（\`/pr-iterate ${ctx.pr}\` 単体起動で回収可）`, remedy: HOLD_REMEDY_FIX_PR };
-    case 'hash_mismatch':
-      return { current: '評価済み tree と PR tree が乖離', action: '差分を確認し必要なら再評価する', remedy: HOLD_REMEDY_DEVFLOW };
     case 'testsurf_uncleared':
       return { current: 'test-weakening 未クリア', action: '該当テスト変更の正当性を確認する', remedy: HOLD_REMEDY_HUMAN };
     case 'mergeable_conflicting':

@@ -1,8 +1,8 @@
-// Evaluate の redgreen-verify に渡すペアの dedupe・結果の配布・prompt 文言を pin する（issue #822）。
+// Final reconcile の redgreen-verify（label 'redgreen-final'）に渡すペアの dedupe・結果の配布・prompt 文言を pin する（issue #822）。
 //
-// 純関数（_lib/redgreen-targets.mjs）の単体テストに加え、dev-flow.js を VM sandbox で実行して
+// 純関数（_lib/redgreen-targets.mjs）の単体テストに加え、dev-flow.js（と工程の dev-flow-finalize.js）を VM sandbox で実行して
 // 実際に redgreen spawn へ渡る prompt のペア数と、AC ごとの deterministic 昇格 / inspection 据え置きの
-// ログを確かめる（配線が _lib の純関数を経由していることの確認）。
+// ログを確かめる（配線が _lib の純関数を経由していることの確認）。受入条件の判定は nested pr-iterate の review が返す。
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,7 +14,7 @@ import {
   REDGREEN_WAIT_SEC, REDGREEN_WAIT_CAP_SEC, REDGREEN_WAIT_POLLS,
 } from './redgreen-targets.mjs';
 import {
-  makeRecordingSandbox, runDevFlowInSandbox, devFlowResponder, analyzeArgs, assertNoCrash, TEST_COMMANDS_FILE,
+  makeRecordingSandbox, runDevFlowInSandbox, devFlowResponder, analyzeArgs, assertNoCrash, TEST_COMMANDS_FILE, prIterateStub,
 } from './test-helpers/vm-sandbox.mjs';
 import { isRedgreenCall, parseRedgreenPairs } from './test-helpers/redgreen-batch.mjs';
 
@@ -155,12 +155,7 @@ test('[redgreen-targets] redgreenResults は status の無い応答の results �
 
 // ---- dev-flow.js 配線（VM sandbox） ----
 
-function evalResponse(acResults) {
-  return {
-    verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation',
-    ac_results: acResults, security_clearance: [], concern_resolutions: [],
-  };
-}
+const RG = 'redgreen-final';
 
 async function runWith(acResults, redgreenResultsFor, overrides = {}) {
   const base = devFlowResponder();
@@ -168,9 +163,8 @@ async function runWith(acResults, redgreenResultsFor, overrides = {}) {
   const labels = [];
   const responder = (c) => {
     labels.push(c.label);
-    if (c.agentType === 'dev-flow:evaluator') return evalResponse(acResults);
     if (Object.prototype.hasOwnProperty.call(overrides, c.label)) {
-      if (c.label === 'redgreen') redgreenPrompts.push(c.prompt);
+      if (c.label === RG) redgreenPrompts.push(c.prompt);
       const v = overrides[c.label];
       return typeof v === 'function' ? v(c) : v;
     }
@@ -184,6 +178,7 @@ async function runWith(acResults, redgreenResultsFor, overrides = {}) {
   const acCount = acResults.length;
   const { ctx, logs } = makeRecordingSandbox(responder, {
     args: analyzeArgs(1, { acceptance_criteria: Array.from({ length: acCount }, (_, i) => `ac${i}`) }),
+    workflow: prIterateStub({ judgement: { ac_results: acResults } }),
   });
   const error = await runDevFlowInSandbox(devFlowSrc, ctx);
   assertNoCrash(error, 'redgreen-targets');
@@ -191,7 +186,7 @@ async function runWith(acResults, redgreenResultsFor, overrides = {}) {
 }
 
 const sameAc = (i, testFiles = ['sample_case.bats'], implFiles = ['sample_case.py']) => ({
-  ac_index: i, satisfied: true, verified_by: 'test', evidence: 'ok', test_files: testFiles, impl_files: implFiles,
+  ac_index: i, gist: `AC-${i + 1} の要旨`, satisfied: true, verified_by: 'test', evidence: 'ok', test_files: testFiles, impl_files: implFiles,
 });
 
 test('[redgreen-targets] dev-flow: 7 AC が同一ペア → redgreen spawn は 1 回・引数 1 ペア、7 AC すべて deterministic 昇格', async () => {
@@ -200,10 +195,10 @@ test('[redgreen-targets] dev-flow: 7 AC が同一ペア → redgreen spawn は 1
   assert.equal(redgreenPrompts.length, 1, `redgreen spawn が 1 回でない: ${redgreenPrompts.length}`);
   assert.deepEqual(parseRedgreenPairs(redgreenPrompts[0]), [{ test_csv: 'sample_case.bats', impl_csv: 'sample_case.py' }]);
   for (let i = 1; i <= 7; i++) {
-    assert.ok(logs.some((l) => l.includes(`AC-${i}: red→green 実証 → deterministic 昇格 + checked`)), `AC-${i} が昇格していない`);
+    assert.ok(logs.some((l) => l.includes(`AC-${i}: 最終 tree で red→green 実証 → deterministic 昇格 + checked`)), `AC-${i} が昇格していない`);
   }
   assert.ok(logs.some((l) => l.includes('AC 7 件を一意な (test_files, impl_files) 1 ペアに集約')));
-  assert.ok(!logs.some((l) => l.includes('redgreen-verify の results が')), '集約後の期待件数（1）で欠落判定していない');
+  assert.ok(!logs.some((l) => l.includes('redgreen-final の results が')), '集約後の期待件数（1）で欠落判定していない');
 });
 
 test('[redgreen-targets] dev-flow: 異なるペアは従来どおり別ペアで渡し（同じ組だけ 1 ペアに集約）、結果はペア単位で AC に入る', async () => {
@@ -219,44 +214,44 @@ test('[redgreen-targets] dev-flow: 異なるペアは従来どおり別ペアで
     { test_csv: 't0.test.mjs', impl_csv: 'impl0.mjs' },
     { test_csv: 't1.test.mjs', impl_csv: 'impl1.mjs' },
   ]);
-  assert.ok(logs.some((l) => l.includes('AC-1: red→green 実証 → deterministic 昇格 + checked')));
-  assert.ok(logs.some((l) => l.includes('AC-3: red→green 実証 → deterministic 昇格 + checked')));
-  assert.ok(logs.some((l) => l.includes('AC-2: red→green 未成立(test passed without impl)→ inspection 据え置き')));
+  assert.ok(logs.some((l) => l.includes('AC-1: 最終 tree で red→green 実証 → deterministic 昇格 + checked')));
+  assert.ok(logs.some((l) => l.includes('AC-3: 最終 tree で red→green 実証 → deterministic 昇格 + checked')));
+  assert.ok(logs.some((l) => l.includes('AC-2: 最終 tree で red→green 未成立(test passed without impl)→ 昇格しない（inspection 据え置き）')));
 });
 
 const distinctAcs = (n) => Array.from({ length: n }, (_, i) => sameAc(i, [`t${i}.test.mjs`], [`impl${i}.mjs`]));
 
 test('[redgreen-targets] dev-flow: test 実証 AC 3 件（別ペア）→ redgreen spawn は 1 回で prompt に 3 ペアが引数順に並び、results の index 突合で全 AC が昇格する', async () => {
   const { redgreenPrompts, logs } = await runWith(distinctAcs(3), (p, k) => ({ index: k, red: true, green: true }));
-  assert.equal(redgreenPrompts.length, 1, `redgreen は AC 数に関わらず 1 iteration 1 spawn であるべきだが ${redgreenPrompts.length} 回`);
+  assert.equal(redgreenPrompts.length, 1, `redgreen は AC 数に関わらず 1 run 1 spawn であるべきだが ${redgreenPrompts.length} 回`);
   assert.ok(
     redgreenPrompts[0].includes(" /tmp/wt 't0.test.mjs' 'impl0.mjs' 't1.test.mjs' 'impl1.mjs' 't2.test.mjs' 'impl2.mjs'"),
     `prompt に 3 ペアが引数順で並ぶべきだが: ${redgreenPrompts[0]}`,
   );
   for (const ac of ['AC-1', 'AC-2', 'AC-3']) {
-    assert.ok(logs.some((l) => l.includes(`${ac}: red→green 実証 → deterministic 昇格 + checked`)), `${ac} が昇格するべきだが: ${JSON.stringify(logs.filter((l) => l.includes(ac)))}`);
+    assert.ok(logs.some((l) => l.includes(`${ac}: 最終 tree で red→green 実証 → deterministic 昇格 + checked`)), `${ac} が昇格するべきだが: ${JSON.stringify(logs.filter((l) => l.includes(ac)))}`);
   }
 });
 
 test('[redgreen-targets] dev-flow: results の欠落ペア（script 側の入力エラー等で index が返らない）は当該 AC だけ inspection 据え置きで他 AC は昇格し、欠落を log に出す', async () => {
   // AC-2（ペア index 1）だけ results から落とす
   const { logs } = await runWith(distinctAcs(3), (p, k) => (k === 1 ? null : { index: k, red: true, green: true }));
-  assert.ok(logs.some((l) => l.includes('AC-1: red→green 実証 → deterministic 昇格 + checked')));
-  assert.ok(logs.some((l) => l.includes('AC-3: red→green 実証 → deterministic 昇格 + checked')));
+  assert.ok(logs.some((l) => l.includes('AC-1: 最終 tree で red→green 実証 → deterministic 昇格 + checked')));
+  assert.ok(logs.some((l) => l.includes('AC-3: 最終 tree で red→green 実証 → deterministic 昇格 + checked')));
   assert.ok(
-    logs.some((l) => l.includes('AC-2: red→green 未成立(null)→ inspection 据え置き')),
+    logs.some((l) => l.includes('AC-2: 最終 tree で red→green 未成立(null)→ 昇格しない（inspection 据え置き）')),
     `欠落ペアの AC-2 は inspection 据え置きであるべきだが: ${JSON.stringify(logs.filter((l) => l.includes('AC-2')))}`,
   );
   assert.ok(
-    logs.some((l) => l.includes('redgreen-verify の results が 2 件（期待 3 件）')),
+    logs.some((l) => l.includes('redgreen-final の results が 2 件（期待 3 件）')),
     `欠落は log で可視化されるべきだが: ${JSON.stringify(logs.filter((l) => l.includes('results')))}`,
   );
 });
 
-test('[redgreen-targets] dev-flow: redgreen の prompt は Setup で解決したコマンドファイルを渡した redgreenStartPrompt と同一 byte 列', async () => {
+test('[redgreen-targets] dev-flow: redgreen の prompt は base と Setup で解決したコマンドファイルを渡した redgreenStartPrompt と同一 byte 列', async () => {
   const acResults = [sameAc(0), sameAc(1)];
   const { redgreenPrompts } = await runWith(acResults, () => ({ index: 0, red: true, green: true }));
-  assert.equal(redgreenPrompts[0], redgreenStartPrompt('/tmp/wt', STATE_DIR, [{ test_files: ['sample_case.bats'], impl_files: ['sample_case.py'] }], null, TEST_COMMANDS_FILE));
+  assert.equal(redgreenPrompts[0], redgreenStartPrompt('/tmp/wt', STATE_DIR, [{ test_files: ['sample_case.bats'], impl_files: ['sample_case.py'] }], 'origin/main', TEST_COMMANDS_FILE));
 });
 
 // ---- start → wait（issue #1226） ----
@@ -267,21 +262,21 @@ const PROVEN = { results: [{ index: 0, red: true, green: true, reason: 'ok' }] }
 const notPromoted = (logs) => !logs.some((l) => l.includes('deterministic 昇格 + checked'));
 
 test('[redgreen-targets] dev-flow: start が running なら wait を結果が出るまで繰り返し、wait の結果で昇格する（stop は呼ばない）', async () => {
-  const { labels, logs } = await runWith([sameAc(0)], noResults, { redgreen: RUNNING, 'redgreen-wait#1': RUNNING, 'redgreen-wait#2': RUNNING, 'redgreen-wait#3': PROVEN });
-  assert.deepEqual(labels, ['redgreen', 'redgreen-wait#1', 'redgreen-wait#2', 'redgreen-wait#3']);
-  assert.ok(logs.some((l) => l.includes('AC-1: red→green 実証 → deterministic 昇格 + checked')), logs.join('\n'));
+  const { labels, logs } = await runWith([sameAc(0)], noResults, { [RG]: RUNNING, 'redgreen-final-wait#1': RUNNING, 'redgreen-final-wait#2': RUNNING, 'redgreen-final-wait#3': PROVEN });
+  assert.deepEqual(labels, [RG, 'redgreen-final-wait#1', 'redgreen-final-wait#2', 'redgreen-final-wait#3']);
+  assert.ok(logs.some((l) => l.includes('AC-1: 最終 tree で red→green 実証 → deterministic 昇格 + checked')), logs.join('\n'));
 });
 
 test('[redgreen-targets] dev-flow: 待機の累計が上限に達すると wait をやめて stop し、JSON が返らなかったときと同じ結果（results 0 件で inspection 据え置き）で終わる', async () => {
-  const overrides = { redgreen: RUNNING };
-  for (let k = 1; k <= REDGREEN_WAIT_POLLS + 2; k++) overrides[`redgreen-wait#${k}`] = RUNNING;
-  overrides['redgreen-stop'] = { ok: true, stopped: true, was_running: true };
+  const overrides = { [RG]: RUNNING };
+  for (let k = 1; k <= REDGREEN_WAIT_POLLS + 2; k++) overrides[`redgreen-final-wait#${k}`] = RUNNING;
+  overrides['redgreen-final-stop'] = { ok: true, stopped: true, was_running: true };
   const { labels, logs } = await runWith([sameAc(0)], noResults, overrides);
-  assert.equal(labels.filter((l) => l.startsWith('redgreen-wait#')).length, REDGREEN_WAIT_POLLS);
-  assert.equal(labels.at(-1), 'redgreen-stop');
-  assert.equal(labels.filter((l) => l === 'redgreen-stop').length, 1);
-  assert.ok(logs.some((l) => l.includes('redgreen-verify の results が 0 件（期待 1 件）')), logs.join('\n'));
-  assert.ok(logs.some((l) => l.includes('AC-1: red→green 未成立(null)→ inspection 据え置き')), logs.join('\n'));
+  assert.equal(labels.filter((l) => l.startsWith('redgreen-final-wait#')).length, REDGREEN_WAIT_POLLS);
+  assert.equal(labels.at(-1), 'redgreen-final-stop');
+  assert.equal(labels.filter((l) => l === 'redgreen-final-stop').length, 1);
+  assert.ok(logs.some((l) => l.includes('redgreen-final の results が 0 件（期待 1 件）')), logs.join('\n'));
+  assert.ok(logs.some((l) => l.includes('AC-1: 最終 tree で red→green 未成立(null)→ 昇格しない（inspection 据え置き）')), logs.join('\n'));
   assert.ok(notPromoted(logs), logs.join('\n'));
 });
 
@@ -295,23 +290,23 @@ const MALFORMED = [
 
 for (const [name, bad] of MALFORMED) {
   test(`[redgreen-targets] dev-flow: start が ${name} → wait せず stop し、昇格しない`, async () => {
-    const { labels, logs } = await runWith([sameAc(0)], noResults, { redgreen: bad, 'redgreen-wait#1': PROVEN });
-    assert.deepEqual(labels, ['redgreen', 'redgreen-stop']);
+    const { labels, logs } = await runWith([sameAc(0)], noResults, { [RG]: bad, 'redgreen-final-wait#1': PROVEN });
+    assert.deepEqual(labels, [RG, 'redgreen-final-stop']);
     assert.ok(notPromoted(logs), logs.join('\n'));
   });
 
   test(`[redgreen-targets] dev-flow: wait が ${name} → 以後 wait せず stop し、昇格しない`, async () => {
-    const { labels, logs } = await runWith([sameAc(0)], noResults, { redgreen: RUNNING, 'redgreen-wait#1': bad, 'redgreen-wait#2': PROVEN });
-    assert.deepEqual(labels, ['redgreen', 'redgreen-wait#1', 'redgreen-stop']);
+    const { labels, logs } = await runWith([sameAc(0)], noResults, { [RG]: RUNNING, 'redgreen-final-wait#1': bad, 'redgreen-final-wait#2': PROVEN });
+    assert.deepEqual(labels, [RG, 'redgreen-final-wait#1', 'redgreen-final-stop']);
     assert.ok(notPromoted(logs), logs.join('\n'));
   });
 }
 
 test('[redgreen-targets] dev-flow: 上限まで running の応答に results が載っていても結果として読まず、昇格しない', async () => {
-  const overrides = { redgreen: RUNNING };
-  for (let k = 1; k <= REDGREEN_WAIT_POLLS; k++) overrides[`redgreen-wait#${k}`] = { status: 'running', results: PROVEN.results };
+  const overrides = { [RG]: RUNNING };
+  for (let k = 1; k <= REDGREEN_WAIT_POLLS; k++) overrides[`redgreen-final-wait#${k}`] = { status: 'running', results: PROVEN.results };
   const { labels, logs } = await runWith([sameAc(0)], noResults, overrides);
-  assert.equal(labels.at(-1), 'redgreen-stop');
+  assert.equal(labels.at(-1), 'redgreen-final-stop');
   assert.ok(notPromoted(logs), logs.join('\n'));
 });
 
@@ -326,7 +321,7 @@ for (const [name, res] of [['null', null], ['空のパス', { state_dir: '' }], 
   test(`[redgreen-targets] dev-flow: state-dir の応答が ${name} → start も stop も呼ばず、昇格しない`, async () => {
     const { labels, logs } = await runWith([sameAc(0)], noResults, { 'rg-state-dir': res });
     assert.deepEqual(labels, []);
-    assert.ok(logs.some((l) => l.includes('redgreen: state dir を作れない')), logs.join('\n'));
+    assert.ok(logs.some((l) => l.includes('redgreen-final: state dir を作れない')), logs.join('\n'));
     assert.ok(notPromoted(logs), logs.join('\n'));
   });
 }
@@ -337,15 +332,15 @@ test('[redgreen-targets] dev-flow: state-dir の応答のパスを start / wait 
   const seen = (c) => { stateDirs.push(c.prompt.match(/--state-dir (\S+)/)?.[1]); return null; };
   await runWith([sameAc(0)], noResults, {
     'rg-state-dir': { state_dir: dir },
-    redgreen: (c) => { seen(c); return RUNNING; },
-    'redgreen-wait#1': (c) => { seen(c); return null; },
-    'redgreen-stop': seen,
+    [RG]: (c) => { seen(c); return RUNNING; },
+    'redgreen-final-wait#1': (c) => { seen(c); return null; },
+    'redgreen-final-stop': seen,
   });
   assert.deepEqual(stateDirs, [dir, dir, dir]);
 });
 
 test('[redgreen-targets] dev-flow: stop の応答が取れなくても run は続き、昇格しない', async () => {
-  const { logs } = await runWith([sameAc(0)], noResults, { redgreen: null, 'redgreen-stop': null });
-  assert.ok(logs.some((l) => l.includes('redgreen-stop: 停止を確認できない')), logs.join('\n'));
+  const { logs } = await runWith([sameAc(0)], noResults, { [RG]: null, 'redgreen-final-stop': null });
+  assert.ok(logs.some((l) => l.includes('redgreen-final-stop: 停止を確認できない')), logs.join('\n'));
   assert.ok(notPromoted(logs), logs.join('\n'));
 });

@@ -1,12 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import {
-  isTestFilePath, classifyGreenFixDiff, isRecheckCandidate, recheckTargets, planRecheck, greenFixRecheckItems,
-  RECHECK_RESOLUTIONS,
-} from './post-eval-recheck.mjs';
-import { GATE_POLICIES, gateLane } from './gate-policy.mjs';
-
-const RISK_CLEAN = { ok: true, hits: [] };
+import { isTestFilePath, isRecheckCandidate, recheckTargets, planRecheck, RECHECK_RESOLUTIONS } from './post-eval-recheck.mjs';
 
 test('isTestFilePath: テストファイルとそれ以外', () => {
   for (const p of ['tests/foo.sh', 'plugins/x/tests/run.bats', 'src/__tests__/a.ts', 'src/a.test.ts', 'src/a.spec.js', 'pkg/a_test.go', 'scripts/foo.bats', '_lib/x.test.mjs']) {
@@ -15,31 +9,6 @@ test('isTestFilePath: テストファイルとそれ以外', () => {
   for (const p of ['src/a.ts', 'docs/testing.md', 'src/latest.ts', 'contest/a.ts', '', null]) {
     assert.equal(isTestFilePath(p), false, String(p));
   }
-});
-
-test('classifyGreenFixDiff: hit 0 かつテストファイルだけなら assert_only', () => {
-  const r = classifyGreenFixDiff({ files: ['tests/a.test.ts', 'tests/b.bats'], truncated: false, risk: { ok: true, hits: [{ class: 'auth', file: 'src/other.ts' }] } });
-  assert.deepEqual(r, { mode: 'assert_only', reason: 'test_only_clean', hits: [] });
-});
-
-test('classifyGreenFixDiff: 差分ファイルに hit（test-weakening / danger）があれば full', () => {
-  const hit = { class: 'test-weakening', pattern: 'skip', file: 'tests/a.test.ts' };
-  const r = classifyGreenFixDiff({ files: ['tests/a.test.ts'], risk: { ok: true, hits: [hit] } });
-  assert.equal(r.mode, 'full');
-  assert.equal(r.reason, 'hits');
-  assert.deepEqual(r.hits, [hit]);
-});
-
-test('classifyGreenFixDiff: テストファイル以外を含めば full', () => {
-  assert.equal(classifyGreenFixDiff({ files: ['tests/a.test.ts', 'src/a.ts'], risk: RISK_CLEAN }).reason, 'non_test_files');
-});
-
-test('classifyGreenFixDiff: 差分不明・打ち切り・risk 取得失敗は full（fail-safe）', () => {
-  assert.equal(classifyGreenFixDiff({ files: null, risk: RISK_CLEAN }).reason, 'files_unknown');
-  assert.equal(classifyGreenFixDiff({ files: [], risk: RISK_CLEAN }).reason, 'files_unknown');
-  assert.equal(classifyGreenFixDiff({ files: ['tests/a.test.ts'], truncated: true, risk: RISK_CLEAN }).reason, 'files_truncated');
-  assert.equal(classifyGreenFixDiff({ files: ['tests/a.test.ts'], risk: { ok: false, hits: [] } }).reason, 'risk_unavailable');
-  assert.equal(classifyGreenFixDiff({ files: ['tests/a.test.ts'], risk: null }).mode, 'full');
 });
 
 const item = (over) => ({ id: 'X', text: 't', dimension: 'concern', severity: 'major', source: 'concern', checked: true, evidence: 'e', check: { kind: 'inspection' }, ...over });
@@ -100,19 +69,4 @@ test('planRecheck: resolutions が null（再検証されていない）なら�
   const p = planRecheck([{ id: 'A' }], null, 'T');
   assert.deepEqual(p.reconfirm, []);
   assert.deepEqual(p.reopen, [{ id: 'A', evidence: 'T で再検証できず — 解消根拠を取り下げ（要確認）' }]);
-});
-
-test('greenFixRecheckItems: critical だけを GF-RECHECK-<n> にし、どの gate_policy でも blocking', () => {
-  const items = greenFixRecheckItems([
-    { severity: 'major', topic: 'm', description: 'd' },
-    { severity: 'critical', topic: 'assert 弱体化', description: 'toBe(3) を toBeTruthy() に緩めた' },
-    null,
-  ]);
-  assert.equal(items.length, 1);
-  assert.equal(items[0].id, 'GF-RECHECK-1');
-  assert.equal(items[0].severity, 'critical');
-  assert.equal(items[0].source, 'evaluator');
-  assert.ok(!items[0].id.startsWith('EVAL-'), 'fix 後 test green の決定論 check（EVAL-*）に乗せない');
-  assert.equal(items[0].text, 'post-eval green-fix: assert 弱体化 — toBe(3) を toBeTruthy() に緩めた');
-  for (const p of GATE_POLICIES) assert.equal(gateLane(items[0], p), 'blocking', p);
 });

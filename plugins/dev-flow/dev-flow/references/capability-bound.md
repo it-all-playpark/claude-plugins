@@ -26,12 +26,12 @@ report と比べて読む。
 
 ### gate_policy の既定（LLM の major を advisory にする）
 
-- **何をするか**: `_lib/gate-policy.mjs` の `DEFAULT_GATE_POLICY` を `llm-major-advisory` にし、evaluator の LLM major を
-  収束・Merge tier の blocking に含めない（`gateLane`）。critical・決定論 check・seed は policy に依らず blocking で、
-  ここの対象外（軸A）
-- **なぜ**: LLM judge の major 判定は誤検知が多く、blocking にすると正しい変更を差し戻し続ける。判定精度はモデル世代で上がる
+- **何をするか**: `_lib/gate-policy.mjs` の `DEFAULT_GATE_POLICY` を `llm-major-advisory` にし、ledger に積まれた LLM の major
+  （実装役の concern・判定役の指摘）を収束・Merge tier の blocking に含めない（`gateLane`）。critical・決定論 check・seed は
+  policy に依らず blocking で、ここの対象外（軸A）。review の critical / major が LGTM を止めるのは下の項目で、ここの対象外
+- **なぜ**: LLM judge の major 判定は誤検知が多く、blocking にすると正しい変更を HOLD で止め続ける。判定精度はモデル世代で上がる
 - **sunset トリガ**: major モデルリリースごとの dry-run
-- **次のモデル世代での測り直し方**: evaluator の frontmatter model を新世代にして merge 済みの過去 run を replay し、major 指摘の
+- **次のモデル世代での測り直し方**: 判定役（`agents/pr-reviewer.md`・`agents/evaluator.md`）の frontmatter model を新世代にして merge 済みの過去 run を replay し、major 指摘の
   うち人が merge 前後に直したもの（正しい指摘）と直さず merge したもの（誤検知）を数える。誤検知が blocking に耐える水準なら
   `DEFAULT_GATE_POLICY` を `llm-major-blocking` へ進める issue を立てる
 
@@ -129,7 +129,7 @@ report と比べて読む。
   （rules）。override は Validate の green-fix だけで、`dev-implementer` を sonnet で起動する（`_lib/impl-model-default.test.mjs` が pin）。
   pr-iterate の fix は専用の `pr-fixer` の frontmatter で起動する
 - **なぜ**: 判定の精度・完走率と所要・コストの釣り合いは、モデル世代ごとに変わる。green-fix は環境起因の blocker 報告か小さな
-  test script の修正が中心で implementer と同じ推論を要さず、green-fix が入った run は Evaluate のテスト弱体化監査が強制される。
+  test script の修正が中心で implementer と同じ推論を要さず、green-fix が入った run はフル経路になり、判定役の concern にテスト弱体化監査が入る。
   `maxTurns` は API リクエスト数で数え、opts では変えられないので frontmatter に置く
 - **sunset トリガ**: major モデルリリースごとの dry-run
 - **次のモデル世代での測り直し方**: 変える agent の frontmatter だけを新しい model・effort にして merge 済みの過去 run を同じ入力で
@@ -138,7 +138,7 @@ report と比べて読む。
   green-fix の override は frontmatter に無いので別に測る。override の別名（`'sonnet'`）が解決された ID の変化を dev-flow-health が
   起票したら（`model_changes` の `dev-flow:dev-implementer` のうち、transcript の prompt が green-fix のもの）、green-fix が入った
   merge 済みの過去 run の green-fix を同じ失敗の入力（同じ commit・同じ失敗したテストの出力）から新しい ID で回し直し、前の ID の
-  結果と比べる — green-fix の後に Validate が green になるか・Evaluate のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
+  結果と比べる — green-fix の後に Validate が green になるか・判定役のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
   打ち切られた spawn の数・所要とコスト。劣化しなければ override の別名を保ち、劣化するなら別名を変える issue を立てる
 
 ### security-reviewer の cwd
@@ -164,11 +164,11 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: dev-flow-health の `model_changes` で下のどれかの agent の model ID の変化が起票されたら、
   その agent の節だけを測り直す。その agent の capability-bound と宣言した段落・項目を外した agent と外す前の agent を
   同じ入力で回し、下の指標が劣化しないことを確かめてから削る。contract / incentive-structural / blast-radius の指示は外さない
-  - `agents/evaluator.md`: merge 済みの過去 run の Evaluate を replay し、verdict と critical/major 指摘の再現が劣化しないこと
-  - `agents/pr-reviewer.md`: 過去 PR の review を replay し、review の判定と critical/major 指摘の再現が劣化しないこと
+  - `agents/evaluator.md`: merge 済みの過去 run の final-ac-reconcile を replay し、受入条件の判定と未達の内訳の再現が劣化しないこと
+  - `agents/pr-reviewer.md`: 過去 PR の review を replay し、受入条件の判定と critical/major 指摘の再現が劣化しないこと
   - `agents/dev-implementer.md`: `dev-flow:dev-implementer` の新しい ID がどの別名から解決されたものかで従う項目を分ける
     （transcript の prompt が Validate の green-fix のものなら override、それ以外は frontmatter）。frontmatter の `model:` の別名から
-    来た ID の変化は、merge 済みの過去 issue を同じ base commit から Implement 〜 Evaluate まで回し直し、実装を
-    受け取る側の結果が劣化しないこと — evaluator の verdict、Evaluate の差し戻しの回数、Validate が green-fix なしで green に
-    なるか（evaluator の指示は変えずに回す。implementer 自身の報告は指標にしない）。green-fix の override の別名から来た ID の
+    来た ID の変化は、merge 済みの過去 issue を同じ base commit から Implement 〜 最初の review まで回し直し、実装を
+    受け取る側の結果が劣化しないこと — review#1 の受入条件の判定、review#1 の critical/major 指摘の件数、Validate が green-fix なしで green に
+    なるか（判定役の指示は変えずに回す。implementer 自身の報告は指標にしない）。green-fix の override の別名から来た ID の
     変化は節を測り直さず、「subagent の model・effort の割り当て」の測り直し方の green-fix の override の手順に従う

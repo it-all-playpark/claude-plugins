@@ -49,7 +49,7 @@ TodoWrite/Glob/Grep は持たない）。
 |--------|------|------------|
 | `diff-gate` / `diff-gate-retry` | diff-hash 取得（worktree-diff-hash.sh） | `DIFFHASH` |
 | `realized-diff` / `changed-files` / `changed-files-final` | realized-diff 抽出（差分のファイル一覧。未コミットの変更は検証用の commit から読む） | `CHANGED` |
-| `diff-hash-eval` / `diff-hash-pr` | diff-hash 取得（Evaluate / PR 各局面） | `DIFFHASH` |
+| `diff-hash-snapshot#<i>` / `diff-hash-local-verify#<n>` / `diff-hash-ac-verify#<n>` | diff-hash 取得（基準画像の撮影・ローカル検証の前後の tree） | `DIFFHASH` |
 | `ci-checks` | CI checks の read（`gh pr view --json statusCheckRollup`） | `CHECKS` |
 | `pr-meta` | PR metadata の read（`gh pr view --json mergeable,mergeStateStatus` による base branch conflict 検出） | `PR_META` |
 | `fix-baseline#<i>` / `commit-ensure-status#<i>` / `worktree-dirty-check` | pr-iterate の作業ツリーの判定（bare 単文 `porcelain-verdict baseline` / `porcelain-verdict check [<digest>]`。基準線ファイルはスクリプトが `.devflow-tmp/` に書き、agent はファイルを変更しない。stdout の JSON を verbatim で返す） | `FIX_BASELINE` / `PORCELAIN_VERDICT` |

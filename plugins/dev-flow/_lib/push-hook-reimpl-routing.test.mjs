@@ -2,7 +2,8 @@
 // 差し戻す経路（_lib/pre-push-hook.mjs の runPushHookReimpl）を、dev-flow.js 全体の VM 実行で見る（issue #1435）。
 // hook を push せずに単体実行して exit 非 0 と確かめた run だけが差し戻され、Validate をやり直して PR phase をもう 1 回行う。
 // それ以外の push 失敗・差し戻しても変更が無い run・2 回目の push も落ちた run は failed_step:"push" の pr_phase_failed のまま。
-// 差し戻した run は lite route に入らず、fixes_applied が 0 でも Final reconcile の全件テストと Final AC reconcile を行う。
+// 差し戻した run は lite route に入らず、fixes_applied が 0 でも Final reconcile の全件テストをやり直す。受入条件は差し戻しの後の
+// tree を見た review の判定で決まり、判定が無い run だけ Final AC reconcile が最終 tree で判定する。
 // script 自体の挙動（push しない・stdin の形等）は _shared/scripts/pre-push-hook.bats が検査する。
 
 import { test } from 'vitest';
@@ -10,7 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, STANDARD_FILES } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, STANDARD_FILES, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 import { PR_PUSH_MAX_WAIT_SEC, PR_PUSH_NOT_INVOKED_REASON, PR_PUSH_WAIT_SEC } from './pr-artifacts.mjs';
 import { PRE_PUSH_HOOK_WAIT_SEC, isPrePushHookLogPath } from './pre-push-hook.mjs';
@@ -35,11 +36,13 @@ const REIMPL_LABEL = 'reimpl-push-hook:serial:issue-1';
 // Final reconcile が最終 tree を再検証できる応答
 const FINAL_OK = { 'reconcile-sync': { ok: true, head: 'd'.repeat(40) }, 'changed-files-final': { files: [...STANDARD_FILES] } };
 
-async function runFlow(overrides, { iterate = { status: 'lgtm', iterations: 1, fixes_applied: 0 } } = {}) {
+// judgement: nested pr-iterate の review が返す判定の上書き（null は判定の無い返り値）
+async function runFlow(overrides, { judgement = {} } = {}) {
   const workflowCalls = [];
+  const stub = prIterateStub({ judgement });
   const { ctx, calls } = makeDevFlowSandbox({
     overrides,
-    workflow: async (name, opts) => { workflowCalls.push({ name, opts }); return iterate; },
+    workflow: async (name, opts) => { workflowCalls.push({ name, opts }); return stub(name, opts); },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, 'push-hook-reimpl-routing');
@@ -206,9 +209,10 @@ test('[push-hook] AC-3: push が 1 回目で通った run は pre-push-hook を�
   assert.deepEqual(hookLabels(labels), []);
   assert.deepEqual(labels.filter((l) => l.startsWith('pr#')), ['pr#1']);
   assert.ok(!labels.some((l) => l.startsWith('reimpl-')), labels.join(', '));
-  // Final reconcile は skip のまま（fixes_applied=0 の今の経路）
+  // Final reconcile は skip のまま（fixes_applied=0 の今の経路）。受入条件は review の判定で決まる
   assert.equal(result.final_reconcile, 'skipped');
   assert.equal(result.final_ac_reconcile, 'skipped');
+  assert.equal(result.ac_judged_by, 'review');
   assert.ok(!labels.includes('reconcile-sync') && !labels.includes('test#final') && !labels.includes('final-ac-reconcile'));
   assert.equal(workflowCalls.length, 1);
   assert.ok(!('push_hook_reimpl' in handoffTelemetry(calls)));
@@ -260,38 +264,46 @@ test('[push-hook] AC-5: 差し戻した run は micro でも lite route に入�
   assert.ok(!labels.includes('pr-review-lite') && !labels.includes('ci-check-lite'), labels.join(', '));
 });
 
-test('[push-hook] AC-5: 差し戻した run は fixes_applied が 0 でも Final reconcile の全件テストと Final AC reconcile を行う', async () => {
-  const { calls, labels, result } = await runFlow({ ...HOOK_FAILURE, ...FINAL_OK, 'pr#1.repush': PR_DONE });
-  for (const label of ['reconcile-sync', 'test#final', 'final-ac-reconcile', 'ac-checkbox-sync']) {
+test('[push-hook] AC-5: 差し戻した run は fixes_applied が 0 でも Final reconcile の全件テストをやり直し、受入条件は差し戻しの後の review の判定で決まる', async () => {
+  const { labels, result } = await runFlow({ ...HOOK_FAILURE, ...FINAL_OK, 'pr#1.repush': PR_DONE });
+  for (const label of ['reconcile-sync', 'test#final', 'ac-checkbox-sync']) {
     assert.ok(labels.includes(label), `${label} が実行されていない: ${labels.join(', ')}`);
   }
   assert.equal(result.final_reconcile, 'reverified');
   assert.equal(result.final_test_green, true);
-  assert.equal(result.final_ac_reconcile, 'reverified');
-  assert.equal(calls.find((c) => c.label === 'final-ac-reconcile').agentType, 'dev-flow:evaluator');
-  // PR 作成時の本文は差し戻し前の Evaluate の判定を達成として載せない
-  assert.ok(promptOf(calls, 'pr#1.repush').includes('修正後に未再評価'));
-  assert.ok(!promptOf(calls, 'pr#1').includes('修正後に未再評価'));
+  // review は差し戻しの後の PR head を見ているので、その判定が最終 tree の判定になる（evaluator は呼ばない）
+  assert.ok(!labels.includes('final-ac-reconcile'), labels.join(', '));
+  assert.equal(result.ac_judged_by, 'review');
 });
 
-test('[push-hook] AC-5: Final AC reconcile が未達を返した AC は、Evaluate が達成と判定していても merge tier の HOLD 理由になる', async () => {
+test('[push-hook] AC-5: 差し戻した run で review が判定を返さなければ、Final AC reconcile が最終 tree で判定する', async () => {
+  const { calls, labels, result } = await runFlow({ ...HOOK_FAILURE, ...FINAL_OK, 'pr#1.repush': PR_DONE }, { judgement: null });
+  assert.ok(labels.includes('final-ac-reconcile'), labels.join(', '));
+  assert.equal(calls.find((c) => c.label === 'final-ac-reconcile').agentType, 'dev-flow:evaluator');
+  assert.equal(result.final_ac_reconcile, 'reverified');
+  assert.equal(result.ac_judged_by, 'final');
+});
+
+test('[push-hook] AC-5: 差し戻しの後の判定が未達を返した AC は merge tier の HOLD 理由になる（review の判定・Final AC reconcile のどちらでも）', async () => {
   const base = { ...HOOK_FAILURE, ...FINAL_OK, 'pr#1.repush': PR_DONE };
   const satisfied = await runFlow(base);
   assert.notEqual(satisfied.result.merge_tier, 'HOLD', `対照: 最終 tree で全 AC 達成なら HOLD にならない（${satisfied.result.merge_tier_reasons}）`);
 
-  const { result } = await runFlow({
-    ...base,
-    'final-ac-reconcile': { ac_results: [
-      { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-      { ac_index: 1, satisfied: false, verified_by: 'inspection', evidence: '差し戻しの修正で要件を満たさなくなった' },
-    ] },
-  });
-  assert.equal(result.eval_verdict, 'pass');
-  assert.equal(result.final_ac_reconcile, 'reverified');
-  assert.equal(result.final_unsatisfied_ac, true);
-  assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor.agent), [1]);
-  assert.equal(result.merge_tier, 'HOLD');
-  assert.ok(plain(result.merge_tier_hold_reasons).some((r) => r.code === 'ac_agent_unsatisfied'), JSON.stringify(result.merge_tier_hold_reasons));
+  const unmet = [
+    { ac_index: 0, gist: 'AC-1 の要旨', satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+    { ac_index: 1, gist: 'AC-2 の要旨', satisfied: false, verified_by: 'inspection', evidence: '差し戻しの修正で要件を満たさなくなった' },
+  ];
+  for (const [name, overrides, opts, judgedBy] of [
+    ['review', base, { judgement: { ac_results: unmet } }, 'review'],
+    ['final-ac-reconcile', { ...base, 'final-ac-reconcile': { ac_results: unmet } }, { judgement: null }, 'final'],
+  ]) {
+    const { result } = await runFlow(overrides, opts);
+    assert.equal(result.ac_judged_by, judgedBy, name);
+    assert.equal(result.final_unsatisfied_ac, true, name);
+    assert.deepEqual(plain(result.final_unsatisfied_ac_by_actor.agent), [1], name);
+    assert.equal(result.merge_tier, 'HOLD', name);
+    assert.ok(plain(result.merge_tier_hold_reasons).some((r) => r.code === 'ac_agent_unsatisfied'), `${name}: ${JSON.stringify(result.merge_tier_hold_reasons)}`);
+  }
 });
 
 test('[push-hook] AC-5: 差し戻した run の最終 tree を再検証できなければ（sync 失敗）HOLD にする', async () => {

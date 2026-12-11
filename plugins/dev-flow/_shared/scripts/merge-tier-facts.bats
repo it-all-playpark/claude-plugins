@@ -5,7 +5,7 @@
 # 扱う。merge-tier-facts.sh は読み取り専用の `gh pr view` を 1 回だけ自分で実行するので、PATH 先頭の
 # gh スタブ (受けた argv を GH_STUB_LOG に 1 行ずつ記録し、GH_STUB_RESPONSE の fixture JSON を返す。
 # GH_STUB_EXIT を設定すると stderr に GH_STUB_STDERR を出してその exit code で落ちる) で応答を差し替える。
-# サブ結果 (diffhash/risk/changed/pr/head_tree/checks/closes) の独立性 —— 1 つの失敗が他へ波及しない —— を、
+# サブ結果 (diffhash/risk/changed/pr/checks/closes) の独立性 —— 1 つの失敗が他へ波及しない —— を、
 # gh の失敗・応答の形・git object 不在・引数不正で個別に誘発して検証する。
 
 setup() {
@@ -81,7 +81,6 @@ gh_call_count() {
         .risk.ok == true and .risk.value.ok == true and (.risk.value.hits | length) == 0 and
         .changed.ok == true and .changed.value.files == ["src.txt"] and
         .pr.ok == true and .pr.value == {mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: $sha} and
-        .head_tree.ok == true and .head_tree.value.tree == $tree and
         .checks.ok == true and .checks.value.checks == [{name: "bats", bucket: "pass"}, {name: "build", bucket: "pass"}] and
         .closes == {ok: true, value: {present: true}} and
         (.epoch | type) == "number"
@@ -116,7 +115,7 @@ gh_call_count() {
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .closes == {ok: true, value: {present: false}} and
-        .diffhash.ok == true and .risk.ok == true and .changed.ok == true and .pr.ok == true and .head_tree.ok == true and .checks.ok == true
+        .diffhash.ok == true and .risk.ok == true and .changed.ok == true and .pr.ok == true and .checks.ok == true
     '
 }
 
@@ -134,14 +133,14 @@ gh_call_count() {
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .closes.ok == false and .closes.value == null and (.closes.error | test("body is not a string")) and
-        .pr.ok == true and .head_tree.ok == true and .checks.ok == true
+        .pr.ok == true and .checks.ok == true
     '
 }
 
 # ---------------------------------------------------------------------------
-# (d) gh pr view 失敗 -> pr/head_tree/checks/closes だけ ok:false、ローカル git 系 3 つは ok:true
+# (d) gh pr view 失敗 -> pr/checks/closes だけ ok:false、ローカル git 系 3 つは ok:true
 # ---------------------------------------------------------------------------
-@test "gh が非 0 exit -> pr/head_tree/checks/closes だけ ok:false、pr/checks/closes の error に stderr の先頭、diffhash/risk/changed は ok:true" {
+@test "gh が非 0 exit -> pr/checks/closes だけ ok:false で error に stderr の先頭、diffhash/risk/changed は ok:true" {
     export GH_STUB_EXIT=1 GH_STUB_STDERR="HTTP 401: Bad credentials (https://api.github.com/graphql)"
     run_facts
     [ "$status" -eq 0 ]
@@ -149,19 +148,18 @@ gh_call_count() {
         .pr.ok == false and .pr.value == null and (.pr.error | test("exit 1") and test("HTTP 401: Bad credentials")) and
         .checks.ok == false and .checks.value == null and (.checks.error | test("HTTP 401: Bad credentials")) and
         .closes.ok == false and .closes.value == null and (.closes.error | test("HTTP 401: Bad credentials")) and
-        .head_tree.ok == false and (.head_tree.error | test("skipped")) and
         .diffhash.ok == true and .risk.ok == true and .changed.ok == true
     '
     [ "$(gh_call_count)" = "1" ]
 }
 
-@test "gh の stdout が JSON object でない -> pr/head_tree/checks/closes だけ ok:false" {
+@test "gh の stdout が JSON object でない -> pr/checks/closes だけ ok:false" {
     printf 'not json\n' > "$GH_STUB_RESPONSE"
     run_facts
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .pr.ok == false and (.pr.error | test("not a JSON object")) and
-        .head_tree.ok == false and .checks.ok == false and .closes.ok == false and
+        .checks.ok == false and .closes.ok == false and
         .diffhash.ok == true and .risk.ok == true and .changed.ok == true
     '
 }
@@ -189,7 +187,7 @@ gh_call_count() {
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .checks.ok == false and (.checks.error | test("statusCheckRollup")) and
-        .pr.ok == true and .head_tree.ok == true and .closes.ok == true and .diffhash.ok == true
+        .pr.ok == true and .closes.ok == true and .diffhash.ok == true
     '
 
     jq -nc --arg sha "$HEAD_SHA" '{mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: $sha, body: "Closes #824"}' > "$GH_STUB_RESPONSE"
@@ -199,16 +197,17 @@ gh_call_count() {
 }
 
 # ---------------------------------------------------------------------------
-# (f) headRefOid がローカル object DB に無い -> head_tree だけ ok:false (fetch はしない)
+# (f) headRefOid は gh の応答をそのまま pr に載せる (ローカルの object DB を引かない。fetch もしない)
 # ---------------------------------------------------------------------------
-@test "headRefOid がローカルに無い sha -> head_tree だけ ok:false、pr は ok:true (fetch しない)" {
-    write_response "Closes #824" "$CHECKS_JSON" "$(printf 'f%.0s' {1..40})"
+@test "headRefOid がローカルに無い sha -> pr.value.headRefOid にそのまま載り、全サブ結果 ok:true" {
+    local sha
+    sha="$(printf 'f%.0s' {1..40})"
+    write_response "Closes #824" "$CHECKS_JSON" "$sha"
     run_facts
     [ "$status" -eq 0 ]
-    printf '%s\n' "$output" | jq -e '
-        .pr.ok == true and
-        .head_tree.ok == false and (.head_tree.error | test("rev-parse")) and
-        .diffhash.ok == true and .risk.ok == true and .changed.ok == true and .checks.ok == true
+    printf '%s\n' "$output" | jq -e --arg sha "$sha" '
+        .pr.ok == true and .pr.value.headRefOid == $sha and (has("head_tree") | not) and
+        .diffhash.ok == true and .risk.ok == true and .changed.ok == true and .checks.ok == true and .closes.ok == true
     '
 }
 
@@ -232,13 +231,13 @@ gh_call_count() {
 # ---------------------------------------------------------------------------
 # (h) base ref が存在しない -> diffhash/risk/changed が ok:false、gh 系は ok:true
 # ---------------------------------------------------------------------------
-@test "base ref 不在 -> diffhash/risk/changed は ok:false、pr/head_tree/checks/closes は ok:true" {
+@test "base ref 不在 -> diffhash/risk/changed は ok:false、pr/checks/closes は ok:true" {
     run bash "$SCRIPT" --worktree "$REPO" --base origin/nonexistent --pr 42 --repo acme/skills --issue 824
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .diffhash.ok == false and .changed.ok == false and
         (.risk.ok == false or .risk.value.ok == false) and
-        .pr.ok == true and .head_tree.ok == true and .checks.ok == true and .closes.ok == true
+        .pr.ok == true and .checks.ok == true and .closes.ok == true
     '
 }
 
@@ -265,7 +264,7 @@ make_stub_scripts_dir() {
     printf '%s\n' "$output" | jq -e '
         .diffhash.ok == false and .diffhash.value == null and
         .diffhash.error == "worktree-diff-hash.sh failed (exit 128): fatal: Unable to create index.lock: Operation not permitted" and
-        .risk.ok == true and .changed.ok == true and .pr.ok == true and .head_tree.ok == true and .checks.ok == true and .closes.ok == true
+        .risk.ok == true and .changed.ok == true and .pr.ok == true and .checks.ok == true and .closes.ok == true
     '
 }
 
@@ -318,7 +317,7 @@ make_stub_scripts_dir() {
         run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue 824 "$opt" 'true'
         [ "$status" -eq 2 ]
         printf '%s\n' "$output" | jq -e --arg opt "$opt" '
-            [.diffhash, .risk, .changed, .pr, .head_tree, .checks, .closes] | all(.ok == false and .value == null and (.error | test("unknown option: " + $opt)))
+            [.diffhash, .risk, .changed, .pr, .checks, .closes] | all(.ok == false and .value == null and (.error | test("unknown option: " + $opt)))
         '
     done
     [ "$(gh_call_count)" = "0" ]
@@ -328,11 +327,11 @@ make_stub_scripts_dir() {
     for bad in abc 0 -1 '42; touch /tmp/x' '4 2' ''; do
         run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr "$bad" --issue 824
         [ "$status" -eq 2 ]
-        printf '%s\n' "$output" | jq -e '[.diffhash, .risk, .changed, .pr, .head_tree, .checks, .closes] | all(.ok == false and (.error | test("--pr must be a positive integer")))'
+        printf '%s\n' "$output" | jq -e '[.diffhash, .risk, .changed, .pr, .checks, .closes] | all(.ok == false and (.error | test("--pr must be a positive integer")))'
 
         run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue "$bad"
         [ "$status" -eq 2 ]
-        printf '%s\n' "$output" | jq -e '[.diffhash, .risk, .changed, .pr, .head_tree, .checks, .closes] | all(.ok == false and (.error | test("--issue must be a positive integer")))'
+        printf '%s\n' "$output" | jq -e '[.diffhash, .risk, .changed, .pr, .checks, .closes] | all(.ok == false and (.error | test("--issue must be a positive integer")))'
     done
 
     run bash "$SCRIPT" --worktree "$REPO" --base origin/main --issue 824
@@ -346,7 +345,7 @@ make_stub_scripts_dir() {
     for bad in acme acme/skills/x '/skills' 'acme/' 'acme/sk ills' 'acme/skills;id' ''; do
         run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --repo "$bad" --issue 824
         [ "$status" -eq 2 ]
-        printf '%s\n' "$output" | jq -e '[.diffhash, .risk, .changed, .pr, .head_tree, .checks, .closes] | all(.ok == false and (.error | test("--repo must be owner/repo")))'
+        printf '%s\n' "$output" | jq -e '[.diffhash, .risk, .changed, .pr, .checks, .closes] | all(.ok == false and (.error | test("--repo must be owner/repo")))'
     done
     [ "$(gh_call_count)" = "0" ]
 }
@@ -355,7 +354,7 @@ make_stub_scripts_dir() {
     run bash "$SCRIPT" --worktree /nonexistent/path --base origin/main --pr 42 --issue 824
     [ "$status" -eq 2 ]
     printf '%s\n' "$output" | jq -e '
-        [.diffhash, .risk, .changed, .pr, .head_tree, .checks, .closes] | all(.ok == false and .value == null and (.error | test("does not exist")))
+        [.diffhash, .risk, .changed, .pr, .checks, .closes] | all(.ok == false and .value == null and (.error | test("does not exist")))
     '
     [ "$(gh_call_count)" = "0" ]
 }

@@ -3,7 +3,7 @@
 //
 //   (a) reimpl-blocked#1 が DONE_WITH_CONCERNS を返したら b=2 は発火しない
 //       （stale な BLOCKED を implResults に残さない）
-//   (b) 再実装の concerns が evaluator の focus_areas へ伝搬する（DONE 結果のマージ保持）
+//   (b) 再実装の concerns が review への判定の依頼（judgement.concerns）へ伝搬する（DONE 結果のマージ保持）
 //   (c) 再実装の返却 files が宣言として取り込まれ、宣言外変更 concern が出ない
 //   (d) 単一 task の合成 plan では再 spawn 時点で DONE 成果は存在しない — prompt に「適用済み成果」節が
 //       付かない（付くのは DONE を持つ task が別にある場合のみ）
@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, STANDARD_FILES } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, STANDARD_FILES, recordPrIterate } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
@@ -21,7 +21,9 @@ const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf
 // 実効 shape は既定 responder の realized 3 件（STANDARD_FILES）で standard（issue #676）
 
 test('[blocked-done-preservation] BLOCKED → reimpl-blocked#1 DONE_WITH_CONCERNS: b=2 は発火せず、concerns と files が保持される', async () => {
+  const review = recordPrIterate();
   const { ctx, calls, logs } = makeDevFlowSandbox({
+    workflow: review.workflow,
     overrides: {
       'impl:serial:issue-1': {
         status: 'BLOCKED', task_id: 'issue-1', files: [], summary: '', concerns: [],
@@ -42,11 +44,11 @@ test('[blocked-done-preservation] BLOCKED → reimpl-blocked#1 DONE_WITH_CONCERN
   assert.deepEqual(rb.map((c) => c.label), ['reimpl-blocked#1:serial:issue-1'], `reimpl-blocked#1 の DONE 後に b=2 が発火した: ${rb.map((c) => c.label).join(', ')}`);
   assert.ok(!logs.some((m) => m.includes('回再実装しても')), 'DONE で解消したのに BLOCK_MAX 到達 log が出た');
 
-  // (b) concerns の Evaluate 伝搬
-  const ev = calls.find((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(ev, 'evaluator が起動していない');
-  assert.ok(ev.prompt.includes('issue-1-concern: null handling unverified'), `再実装の concerns が evaluator prompt に伝搬していない。prompt[:800]: ${ev.prompt.slice(0, 800)}`);
-  assert.ok(!ev.prompt.includes('approach_mismatch(issue-1)'), '解消済み BLOCKED が approach_mismatch concern として残っている');
+  // (b) concerns の review への伝搬
+  assert.ok(review.args() != null, 'nested pr-iterate が起動していない');
+  const concerns = review.concernTexts().join('\n');
+  assert.ok(concerns.includes('issue-1-concern: null handling unverified'), `再実装の concerns が review に伝搬していない: ${concerns.slice(0, 800)}`);
+  assert.ok(!concerns.includes('approach_mismatch(issue-1)'), '解消済み BLOCKED が approach_mismatch concern として残っている');
 
   // (c) 返却 files の宣言取り込み
   assert.ok(logs.some((l) => l.includes('宣言外変更なし')), `再実装の返却 files が宣言として取り込まれていない: ${logs.filter((l) => l.includes('宣言外')).join(' | ')}`);

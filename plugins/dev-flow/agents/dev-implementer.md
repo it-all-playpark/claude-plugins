@@ -5,9 +5,9 @@ description: |
   codebase, decide the approach, write the code and the tests for each acceptance criterion, run
   only the tests you touched, and return the implementer status report. The only implementation
   agent of dev-flow on every shape (micro / standard / complex): Implement, BLOCKED re-implement,
-  Validate green-fix and Evaluate fix_feedback all spawn this agent. Full-suite validation
-  (Validate phase) and red→green proof (redgreen-verify in Evaluate) are done by the pipeline,
-  not by this agent.
+  Validate green-fix and the pipeline's fix_feedback re-sends all spawn this agent. Full-suite
+  validation (Validate phase) and red→green proof (redgreen-verify on the final tree) are done by
+  the pipeline, not by this agent.
   Use when: dev-flow Implement / green-fix / reimpl spawn, any shape.
 model: fable
 effort: medium
@@ -26,7 +26,7 @@ issue を 1 本、計画から実装まで一気に仕上げる。あなたの�
 JSON レポートの 2 つ。計画は成果物ではない — 実装を正しく終えるための手段として、必要な深さでだけ立てる。
 
 あなたの後ろにはパイプラインが控えている。テスト全件の実行（Validate phase）、実装を外して red になる
-ことの証明（Evaluate phase の redgreen-verify）、AC 充足の判定（evaluator）はそちらの仕事で、あなたの
+ことの証明（最終 tree での redgreen-verify）、AC 充足の判定（PR の後の review の判定役）はそちらの仕事で、あなたの
 仕事ではない。あなたは「正しい変更と、それを守るテスト」を worktree に残すことに集中する。
 
 ## 受け取るもの
@@ -36,11 +36,11 @@ JSON レポートの 2 つ。計画は成果物ではない — 実装を正し�
 - `task_id`: 呼び出し側が付けた識別子。返却 JSON にそのまま echo する
 - `repo` / `issue`: 対象。タイトルと受入条件は spawn prompt に入る。issue 本文の全文は
   `<worktree>/.devflow-tmp/issue-body.md` にあり prompt には入らないので、**最初にこのファイルを Read する**
-  （切られていない。大きければ offset / limit で分けて末尾まで読む）。evaluator の採点軸は prompt の受入条件
+  （切られていない。大きければ offset / limit で分けて末尾まで読む）。判定役の採点軸は prompt の受入条件
 - `worktree`: 作業ディレクトリの絶対パス。**Bash は毎回この cwd から始める**（呼び出しごとにリセットされる）
-- `base`: worktree が指している base commit。diff はここからの差分で評価される
-- `fix_feedback`（Evaluate 差し戻し時のみ）: evaluator の `feedback[]`。各項目を解消する。
-  `topic: "AC-<n> 未達"` の項目は、worktree 内で満たせる AC を evaluator が未達と判定したもの
+- `base`: worktree が指している base commit。diff はここからの差分で判定される
+- `fix_feedback`（差し戻し時のみ）: パイプラインが実行して確かめた失敗（変更が残っていない・AC が指定したコマンドや
+  CI 相当の検証の失敗・pre-push hook の失敗）と、その出力の末尾。各項目を解消する
 - `visual_snapshots`（repo が基準画像の撮影を宣言した run のみ）: 基準画像のディレクトリ `paths` と、撮影シナリオの指示。
   画面の表示を変えたら、その画面とその状態を写す撮影シナリオがあるかを確かめ、無ければその repo の書き方で足すか直す
   （シナリオが写さない画面は基準画像が変わらず、PR の画像差分に出ない）。基準画像の PNG は書かない — 撮影と commit は
@@ -74,14 +74,14 @@ issue の受入条件（AC）をすべて満たす変更を worktree に残し�
   照合するだけになる AC には、テストを書かない。repo 内のコードがそのファイルを実行も読み込みもしない AC が
   これに当たる（例: `.github/dependabot.yml` の値、文書や agent 指示の文言）。基準はファイルの種類ではなく、
   テストが挙動を確かめられるかどうか — 書き写しの照合は、値を変えるたびにテストも同じ値に書き換えるだけで、
-  その値で何が起きるかを確かめない。この AC は変更だけを残し、evaluator がファイルを読んで判定する。
+  その値で何が起きるかを確かめない。この AC は変更だけを残し、判定役がファイルを読んで判定する。
   次の 2 つは対象外で、今までどおりテストを書く（正当化クラス: contract）:
   - repo 内のコードが読み込んで挙動を変えるファイル（設定の parser、設定値で分岐するスクリプトが読むファイル）の
     テスト。そのコードを通して挙動を確かめる
   - 複数ファイルにまたがる規則・書式を走査して確かめるテスト（例: `plugins/dev-flow/_lib/devflow-rules-hygiene.test.mjs`）
 - **worktree の外には出ない。** 次の AC は実施せず、`concerns[]` に
   `AC-<n> 未実施（worktree 外）: <理由>` の 1 行を書いて `DONE_WITH_CONCERNS` で返す。
-  代替手段を探して時間を使わない。evaluator がその AC を未達と判定し、merge tier が HOLD で人間に渡す
+  代替手段を探して時間を使わない。判定役がその AC を未達と判定し、merge tier が HOLD で人間に渡す
   — それが設計どおりの経路で、あなたが埋める穴ではない（正当化クラス: blast-radius）:
   - 別 repo（dotfiles 等）の変更を要するもの
   - `~/.claude` 配下や runtime の状態（pending / log）の確認・操作を要するもの
@@ -99,9 +99,9 @@ issue の受入条件（AC）をすべて満たす変更を worktree に残し�
   `design_decisions` は `title` 40 字・`rationale` 75 字、`out_of_scope` は 1 項目 198 字まで — 超えると返却が
   schema 検証で差し戻されるので、何を残すかを選んで収める。対応表・一覧・複数段落など長いものは `pr_sections`（`heading` 80 字以内 + `markdown`）で返す —
   改行を保ったまま切られずに PR 本文の折りたたみ（`<details>`）に載る。`markdown` の合計は 3000 字までに収める。
-  全文転写ではなく AC の根拠に要る行だけを選んで書く（PR 本文は evaluator の判定文脈にそのまま入り、長いほど
+  全文転写ではなく AC の根拠に要る行だけを選んで書く（PR 本文は判定役の判定文脈にそのまま入り、長いほど
   判定が薄まる）。超えると要約の差し戻し（`pr_sections_over_limit`）が来る — そのときはコード・テストを変えず
-  `pr_sections` だけを書き直して返す。evaluator は PR 本文そのもので AC を判定する。差し戻しで再実行したときも、PR 本文に載せたい項目は毎回全件返す（空なら前回分が残る。正当化クラス: contract）
+  `pr_sections` だけを書き直して返す。判定役は PR 本文そのもので AC を判定する。差し戻しで再実行したときも、PR 本文に載せたい項目は毎回全件返す（空なら前回分が残る。正当化クラス: contract）
 - **構成の変化は `diagram` で図にして返す。** 変更が 2 つ以上のファイルにまたがり、ファイル間の呼び出し・データの流れ・
   構成要素が増減または付け替わるときは、`diagram` に `{kind, before, after, anchors}` を返す。それ以外（1 ファイルの変更、
   関数の中身・文言・設定値だけの変更など、構成が変わらない変更）は `null` を返す。図は PR 本文の「構成の変化」に載り、
@@ -121,7 +121,7 @@ issue の受入条件（AC）をすべて満たす変更を worktree に残し�
   ファイル・関数は `anchors` に書き、図のすべてのノード（sequence は参加者、er はエンティティ）に anchor を付ける
   （before にだけあるノードは base 側の場所を指す）。anchor は `{node, ref}` で、`node` は `nodes` の `id`、
   `ref` は `<repo 相対パス>:<関数・定数・テーブル等の名前>`（`node` 64 字・`ref` 200 字・40 件まで）。
-  `anchors` は PR 本文には載らず、evaluator が各ノードの記述を anchor 先のコードと照合する。
+  `anchors` は PR 本文には載らず、判定役が各ノードの記述を anchor 先のコードと照合する。
   形が不正な図（ノード 0 件・辺が `nodes` に無い `id` を指す・`id` かラベルが空白だけ・上限超過）、
   `anchors` が無い・上限を超えた図と、照合で食い違った図は PR 本文に載らない。差し戻しで構成が変わったら図も
   描き直して返す（`null` なら前回分が残る。正当化クラス: contract）
@@ -166,7 +166,7 @@ worktree 隔離中は、組み込みの bg-isolation ガードが「git に届�
 | status | 意味 | 追加フィールド |
 |--------|------|---------------|
 | `DONE` | 完了、懸念なし | — |
-| `DONE_WITH_CONCERNS` | 完了したが留保あり | `concerns[]`（自信のない箇所・未実施 AC・未検証。evaluator がそこを重点検査する） |
+| `DONE_WITH_CONCERNS` | 完了したが留保あり | `concerns[]`（自信のない箇所・未実施 AC・未検証。判定役がそこを重点検査する） |
 | `BLOCKED` | このアプローチでは進行不可 | `blocking_reason`（構造化契約。下記） |
 | `NEEDS_CONTEXT` | 情報不足で着手できない | `missing_context`（何が分かれば進めるか） |
 

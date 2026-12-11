@@ -1,28 +1,28 @@
 // _lib/ac-actor.mjs
-// AC を actor（'agent' | 'human' | 'ci'）に決定論分類し、Evaluate の差し戻しと Merge tier の HOLD 理由を actor で
+// AC を actor（'agent' | 'human' | 'ci'）に決定論分類し、Merge tier の HOLD 理由を actor で
 // 分ける純関数群（issue #747）。
 //
 // actor の意味:
 //   - 'agent': 実装エージェントが worktree 内で満たせる AC（ローカル計測して PR 本文に書く、を含む）。
-//     evaluator が satisfied:false を返したら gate_policy に依らず dev-implementer へ差し戻す。
-//     差し戻し上限を使い切っても未達なら Merge tier は 'ac_agent_unsatisfied'（ループの取りこぼし）で HOLD。
+//     判定役が satisfied:false を返したら gate_policy に依らず Merge tier は 'ac_agent_unsatisfied'（実装の取りこぼし）で
+//     HOLD。未達は review の指摘として pr-iterate の fix に回る（fix で満たせば Final AC reconcile が最終 tree で確かめる）。
 //   - 'human': `（人手）` 表記・staging / 本番環境・外部サービスの操作・issue へのコメントを要する AC。
-//     エージェントは worktree の外に出ない（agents/dev-implementer.md）ので差し戻しても満たせない。
-//     未達は差し戻さず Merge tier の 'ac_human_pending'（人手 AC 待ち）へ回す。
+//     エージェントは worktree の外に出ない（agents/dev-implementer.md）ので run 内では満たせない。
+//     未達は Merge tier の 'ac_human_pending'（人手 AC 待ち）へ回す。
 //   - 'ci': sandbox 内で実行できない検証（E2E 等）を repo が CI の check で判定すると宣言した AC（issue #861）。
 //     repo の skill-config.json / .claude/skill-config.json の "dev-flow".ci_verify（{label, checks, commands,
 //     wait_ceiling_seconds}）の commands のどれかを inline code で書いた AC、または label に言及した AC。
-//     evaluator は判定せず、reimpl / Evaluate の差し戻しにも回さない。PR に label を付け、pr-iterate の LGTM 後に
+//     判定役は判定しない。PR に label を付け、pr-iterate の LGTM 後に
 //     checks の完了を待って、その結果で satisfied を決める。未完了は Merge tier の 'ac_ci_pending'。
 //     判定は repo が宣言した規則だけを使う（汎用の E2E 語の正規表現・Jev は使わない — 語彙の違う repo で
 //     誤判定を語の追加で直す方式は収束しないため）。
-// 判定できない AC は 'agent' に倒す。human への誤分類は差し戻しを失い未達のまま人間へ流れるが、agent への誤分類は
-// 差し戻しの上限（AGENT_AC_REIMPL_MAX）で止まり、HOLD 理由に取りこぼしとして残るため。
-// agent の AC でも、作り直しで埋まらない gap（isReimplUnfixableGap）は差し戻しの上限まで回さず人手 AC 待ちに数える
-// （unsatisfiedAcByActor）。evaluator が未達の理由を実行環境に届かない（unreachable_env:true）と返したものと、
-// evaluator が満たしたと判定したが red→green の実証が無い観測型 AC（proof_missing:true。非退行の AC のように変更前から
-// テストが green なら作り直しで red→green を作れない）がこれに当たる。差し戻しても AGENT_AC_REIMPL_MAX を使い切ってから
-// HOLD になるだけで、終端サマリーが「修正が必要」と人を誤った作業に向けるため。
+// 判定できない AC は 'agent' に倒す。human への誤分類は実装の未達を「人手で確かめる作業」として案内して見落とさせるが、
+// agent への誤分類は HOLD 理由に取りこぼしとして残るだけのため。
+// agent の AC でも、作り直しで埋まらない gap（isReimplUnfixableGap）は人手 AC 待ちに数える
+// （unsatisfiedAcByActor）。判定役が未達の理由を実行環境に届かない（unreachable_env:true）と返したものと、
+// 判定役が満たしたと判定したが red→green の実証が無い観測型 AC（proof_missing:true。非退行の AC のように変更前から
+// テストが green なら作り直しで red→green を作れない）がこれに当たる。agent の未達に数えると、
+// 終端サマリーが「修正が必要」と人を誤った作業に向けるため。
 //
 // inline code（`...`）は判定前に除く。AC 本文が `（人手）` 等の語を識別子として引用しているだけのものを
 // human にしないため。
@@ -31,7 +31,7 @@
 //   - 'external': repo 外（dotfiles・excludedCommands・settings.json・~/.claude・他 repo）の作業だけを書いた AC。
 //     worktree では満たせないので actor は 'human'。
 //   - 'mixed': repo 外の作業と repo 内の作業（テスト・README・rules・repo 内パス等）が 1 つの AC に混ざっている。
-//     agent 部分を満たしても AC 全体は未達のまま残り、human 部分は差し戻しても満たせない。analyze ゲートで
+//     agent 部分を満たしても AC 全体は未達のまま残り、human 部分は run 内で満たせない。analyze ゲートで
 //     needs_clarification にして repo 外の作業を human-task issue に切り出させる（mixedScopeAcReasons）。
 //     （人手）と明記して同じ issue に残させない — human の AC は run 内で満たせず、Final reconcile で必ず HOLD になる。
 //   - 'repo': それ以外。
@@ -42,25 +42,23 @@
 //     消す・repo 外を変えないと書いた AC を repo 外扱いにしないため
 //   - 対象 repo 自身が持つもの（対象 repo が dotfiles のときの dotfiles / excludedCommands / settings.json）
 // mixed の AC でも（人手）と明記されていれば external にする（人間が repo 外の作業として引き受けたと読む）。
-// 判定に迷う形は repo 側に倒す（agent への誤分類は AGENT_AC_REIMPL_MAX で止まる。上の actor の倒し方と同じ理由）。
+// 判定に迷う形は repo 側に倒す（上の actor の倒し方と同じ理由）。
 //
 // 観測型 AC（issue #844）: 実行して出力・記録を観測しないと確かめられない AC（「実 run の journal に記録される」
-// 「計測して比較する」等）。evaluator のコード読み（inspection）では確かめられないので actor は 'human'。
-// Evaluate / Final reconcile は test の red→green 実証で deterministic 昇格したときだけ checked にし、それ以外は
-// 差し戻さず ac_human_pending へ回す（merge 後の実 run・計測が要る AC は run 内で証跡を作れず、差し戻しても
-// AGENT_AC_REIMPL_MAX を使い切ってから HOLD になるだけのため）。
+// 「計測して比較する」等）。判定役のコード読み（inspection）では確かめられないので actor は 'human'。
+// Final reconcile は test の red→green 実証で deterministic 昇格したときだけ checked にし、それ以外は
+// ac_human_pending へ回す（merge 後の実 run・計測が要る AC は run 内で証跡を作れないため）。
 // 判定は analyze ゲートの分類 agent に一本化する（issue #1259）: 全 AC を AC の文面と issue のタイトルだけを読む
 // 分類 agent に 1 回で渡し、agent が null を返した・応答に無い・agent 自体が失敗した AC は true にする（resolveAcObservational）。
 // 正規表現の絞り込みや prerun の判定で候補を減らさないのは、絞り込みが取りこぼした観測型 AC が agent に回らず
-// 「観測型でない」で確定し、Evaluate のコード読みで達成扱いになるため（語の追加で取りこぼしを直す方式は語彙の違う repo で収束しない）。
-// 分類 agent に diff・evaluator の結果を渡さないのは、観測型の仕組みが evaluator のコード読みだけで達成扱いになるのを
+// 「観測型でない」で確定し、判定役のコード読みで達成扱いになるため（語の追加で取りこぼしを直す方式は語彙の違う repo で収束しない）。
+// 分類 agent に diff・判定役の結果を渡さないのは、観測型の仕組みが 判定役のコード読みだけで達成扱いになるのを
 // 止めるためのもので、実装や評価を見た判定にすると抜け道になるため（incentive-structural）。
 // 観測型でも、repo 内のテストファイル（TEST_FILE_PATH_RE に当たるパス）を inline code で名指しした AC は
 // actor 'agent' にする（issue #1147）。テストでの検証を AC 自体が指定しており、red→green の実証は worktree 内で作れる
-// 証跡なので、未達は差し戻せば満たせる。観測型の判定は true のまま変えない — 達成は red→green の deterministic 昇格
-// だけで、文面が増やせるのは差し戻しの回数（AGENT_AC_REIMPL_MAX で止まる）だけにするため。
-// evaluator が満たしたと判定して実証だけが無い（proof_missing）AC は、Evaluate が run 全体で 1 回だけ差し戻して
-// red→green のテストを足させ、それでも実証が無ければ人手 AC 待ちにする（作り直しで実証を作れない AC に上限まで spawn を使わない）。
+// 証跡なので、未達は実装の取りこぼしに数える。観測型の判定は true のまま変えない — 達成は red→green の deterministic 昇格
+// だけで、文面で達成の条件を緩められないようにするため。
+// 判定役が満たしたと判定して実証だけが無い（proof_missing）AC は人手 AC 待ちにする。
 // worktree で実行するコマンドを AC 自体が inline code で指定した観測型 AC（issue #1208）は、分類 agent がそのコマンド
 // と生成されるファイルを AC の inline code の候補の番号（verify_command_index / expect_path_indexes）で返し、freezeAcVerify が
 // その番号で AC の inline code から取り出した文字列を analyze ゲートで凍結する。workflow はそれを local-verify で sandbox 内で実行し、失敗は dev-implementer へ差し戻し、
@@ -75,8 +73,8 @@
 
 export const AC_ACTORS = ['agent', 'human', 'ci']
 
-// agent AC の未達だけを理由にした差し戻しの上限。standard shape（EVAL_PASSES=1）でもこの回数までは
-// evaluate を延長して差し戻す。incentive-structural — 満たせない AC で差し戻しが続くのを総回数で止める。
+// local-verify・AC コマンド（ac-verify）の失敗を理由にした差し戻しの上限（両方で 1 つの回数を共有する）。
+// incentive-structural — 満たせない AC で差し戻しが続くのを総回数で止める。
 export const AGENT_AC_REIMPL_MAX = 2
 
 const EXPLICIT_HUMAN_RE = /[（(]\s*人手\s*[)）]/
@@ -200,7 +198,7 @@ export function acVerifyCandidateIndexes(acceptanceCriteria, acObservational, op
   return out
 }
 
-// 分類 agent の prompt。材料は issue のタイトルと渡す AC の文面だけ（diff・evaluator の結果・implementer の報告・issue 本文は渡さない）。
+// 分類 agent の prompt。材料は issue のタイトルと渡す AC の文面だけ（diff・判定役の結果・implementer の報告・issue 本文は渡さない）。
 // indexes は全 AC の index（analyze ゲートは AC を絞り込まずに渡す）。
 // 検証コマンドと生成物のパスは、AC ごとに決定論で抜き出した inline code の候補（inline_codes。AC 本文に出てくる順・重複もそのまま）
 // から番号で選ばせる（agent に文字列を作らせない。freezeAcVerify がその番号で inlineCodesOf(ac) から取り出す）。
@@ -347,7 +345,7 @@ function namesTestFile(ac) {
 }
 
 // opts.observational は analyze ゲートで確定した AC の観測型判定（boolean）。true なら human — ただしテストファイルを
-// inline code で名指しした AC は agent（red→green の実証を worktree 内で作れるので差し戻す）。AC が指定したコマンド
+// inline code で名指しした AC は agent（red→green の実証を worktree 内で作れるので、未達は実装の取りこぼしに数える）。AC が指定したコマンド
 // （freezeAcVerify で凍結した verify_command）の有無では変えない（exit 0 は PR が書き換えうる出力のため。issue #1208）。
 // opts.ciVerify は repo の ci_verify 宣言（null / 省略は未設定 — 'ci' を返さない）。
 // （人手）・staging・本番等の明示は ci より優先する（CI の check では満たせない作業を書いた AC のため）。
@@ -398,12 +396,12 @@ function ciAcEvidence(ciVerify) {
   }
 }
 
-// ac_results の ci AC を CI の判定で置き換える（evaluator / final-ac-reconcile の判定は使わない）。
+// ac_results の ci AC を CI の判定で置き換える（判定役（review / final-ac-reconcile）の判定は使わない）。
 // ci AC の結果が無ければ足す。satisfied は ciVerify.status === 'passed' のときだけ true。非配列はそのまま返す。
 // ciVerify.source === 'local'（local-verify の結果）なら verified_by は 'local'、根拠は log_path と exit code。
-// ciVerify が null（CI の判定前 — Evaluate 時点）か status が 'pending' / 'not_run'（check が完了していない・待っていない）なら
+// ciVerify が null（CI の判定前）か status が 'pending' / 'not_run'（check が完了していない・待っていない）なら
 // ci_pending:true を付ける。satisfied:false は「未達」ではなく「まだ判定していない」で、PR 本文の表（pr-artifacts の acRows）は
-// これを ❌ ではなく未検証として出す。evaluator が返した gist（AC の要旨）だけは引き継ぐ（判定・根拠は CI のものに置き換える）。
+// これを ❌ ではなく未検証として出す。判定役が返した gist（AC の要旨）だけは引き継ぐ（判定・根拠は CI のものに置き換える）。
 export function applyCiAcResults(acResults, actors, ciVerify) {
   if (!Array.isArray(acResults)) return acResults
   const ci = ciAcIndexes(actors)
@@ -422,18 +420,9 @@ export function applyCiAcResults(acResults, actors, ciVerify) {
   return [...kept, ...ciResults].sort((a, b) => (Number.isInteger(a?.ac_index) ? a.ac_index : Infinity) - (Number.isInteger(b?.ac_index) ? b.ac_index : Infinity))
 }
 
-// ci AC のうち CI で未達（status !== 'passed'）の index。evaluator の ac_results の有無に依らず決まる。
+// ci AC のうち CI で未達（status !== 'passed'）の index。判定役の ac_results の有無に依らず決まる。
 export function unsatisfiedCiAcIndexes(actors, ciVerify) {
   return ciVerify?.status === 'passed' ? [] : ciAcIndexes(actors)
-}
-
-// evaluator feedback のうち ci AC に結び付けた（ac_index が ci AC の）項目を除く。ci AC は CI の check が判定するので、
-// evaluator の指摘を差し戻し・ledger の critical に入れない。非配列はそのまま返す。
-export function dropCiAcFeedback(feedback, actors) {
-  if (!Array.isArray(feedback)) return feedback
-  const ci = ciAcIndexes(actors)
-  if (!ci.length) return feedback
-  return feedback.filter((f) => !(f && Number.isInteger(f.ac_index) && ci.includes(f.ac_index)))
 }
 
 // ledger の AC-<n> item のうち、red→green 実証で deterministic 昇格して checked の AC の index（0 始まり）。
@@ -446,11 +435,10 @@ export function deterministicAcIndexes(ledgerItems) {
   return out
 }
 
-// evaluator / final-ac-reconcile の ac_results で、deterministic 昇格していない観測型 AC を satisfied:false に倒し
+// 判定役（review / final-ac-reconcile）の ac_results で、deterministic 昇格していない観測型 AC を satisfied:false に倒し
 // observational:true を付ける（inspection や red→green 不成立の satisfied:true を達成扱いにしない）。
 // satisfied:true を倒した AC にだけ proof_missing:true（実証不足）を付け、もともと satisfied:false の AC（未達）には付けない。
-// 倒した AC は isReimplUnfixableGap で人手 AC 待ちに数える。テストファイルを名指しした actor 'agent' の AC は、
-// Evaluate が run 全体で 1 回だけ差し戻す（evaluator が満たしたと判定した AC は、作り直しで red→green を作れるとは限らない）。
+// 倒した AC は isReimplUnfixableGap で人手 AC 待ちに数える（判定役が満たしたと判定した AC は、作り直しで red→green を作れるとは限らない）。
 // 非配列はそのまま返す。
 export function demoteUnprovenObservationalAc(acResults, observational, provenIndexes) {
   if (!Array.isArray(acResults)) return acResults
@@ -459,27 +447,16 @@ export function demoteUnprovenObservationalAc(acResults, observational, provenIn
   return acResults.map((r) => {
     if (!r || !Number.isInteger(r.ac_index) || obs[r.ac_index] !== true || proven.includes(r.ac_index)) return r
     if (r.satisfied !== true) return { ...r, observational: true }
-    const evidence = typeof r.evidence === 'string' && r.evidence.trim() ? `（evaluator: ${r.evidence.trim()}）` : ''
+    const evidence = typeof r.evidence === 'string' && r.evidence.trim() ? `（判定役: ${r.evidence.trim()}）` : ''
     return { ...r, satisfied: false, observational: true, proof_missing: true, evidence: `観測型 AC — test の red→green 実証が無く、実行しないと確かめられない${evidence}` }
   })
 }
 
-// 作り直し（dev-implementer への差し戻し）で埋まらない gap か。実行環境に届かない未達（unreachable_env:true）と、
-// evaluator が満たしたと判定して red→green の実証だけが無い観測型 AC（proof_missing:true）が当たる。
+// 実装の作り直しで埋まらない gap か。実行環境に届かない未達（unreachable_env:true）と、
+// 判定役が満たしたと判定して red→green の実証だけが無い観測型 AC（proof_missing:true）が当たる。
 // agent→human の付け替え（unsatisfiedAcByActor）はこの述語だけで決める。
 export function isReimplUnfixableGap(r) {
   return r != null && (r.unreachable_env === true || r.proof_missing === true)
-}
-
-// actor 'agent' で実証不足（proof_missing:true）の未達 AC の index（重複なし）。Evaluate が run 全体で 1 回だけ差し戻す対象。
-export function proofMissingAgentAcIndexes(acResults, actors) {
-  const list = Array.isArray(actors) ? actors : []
-  const out = []
-  for (const r of (Array.isArray(acResults) ? acResults : [])) {
-    if (!r || r.satisfied !== false || r.proof_missing !== true || !Number.isInteger(r.ac_index)) continue
-    if (list[r.ac_index] === 'agent' && !out.includes(r.ac_index)) out.push(r.ac_index)
-  }
-  return out
 }
 
 // analyze ゲートの理由行: repo 内外が混ざった AC ごとに 1 行。非空なら needs_clarification（source=analyze）で止める。
@@ -494,9 +471,9 @@ export function mixedScopeAcReasons(acceptanceCriteria, opts = {}) {
   return reasons
 }
 
-// evaluator / final-ac-reconcile の ac_results から satisfied:false の ac_index を actor 別に返す。
-// actors の範囲外の ac_index（evaluator の誤応答）は数えない。同じ index の重複は 1 件にする。
-// agent の AC で作り直しで埋まらない gap（isReimplUnfixableGap）は human に数える（上限まで差し戻さず人手 AC 待ちにする）。
+// 判定役（review / final-ac-reconcile）の ac_results から satisfied:false の ac_index を actor 別に返す。
+// actors の範囲外の ac_index（判定役の誤応答）は数えない。同じ index の重複は 1 件にする。
+// agent の AC で作り直しで埋まらない gap（isReimplUnfixableGap）は human に数える（人手 AC 待ちにする）。
 export function unsatisfiedAcByActor(acResults, actors) {
   const out = { agent: [], human: [], ci: [] }
   const list = Array.isArray(actors) ? actors : []
@@ -520,32 +497,5 @@ export function hasJudgedHumanAcGap(humanIndexes, acceptanceCriteria, opts = {})
   return (Array.isArray(humanIndexes) ? humanIndexes : []).some((i) => {
     const text = String(acs[i] ?? '').replace(INLINE_CODE_RE, ' ')
     return !HUMAN_AC_PATTERNS.some((re) => re.test(text)) && classifyAcScope(acs[i], opts) !== 'external'
-  })
-}
-
-// agent AC の未達を dev-implementer へ渡す fix_feedback 項目にする（evaluator feedback と同じ形）。
-// 「計測して PR 本文に書く」型の AC は、コードのコメントでは PR 本文に届かないので pr_notes / design_decisions で
-// 返すよう suggestion に明記する。実証不足（proof_missing:true）の AC は未達ではないので、red→green になるテストを
-// 足すよう伝える（作り直しで実証を作れない AC にテストを作り替えさせないため、そのまま返してよいことも書く）。
-export function agentAcFeedback(indexes, acceptanceCriteria, acResults) {
-  const acs = Array.isArray(acceptanceCriteria) ? acceptanceCriteria : []
-  const results = Array.isArray(acResults) ? acResults : []
-  return (Array.isArray(indexes) ? indexes : []).map((i) => {
-    const r = results.find((x) => x && x.ac_index === i)
-    const evidence = r && typeof r.evidence === 'string' && r.evidence.trim() ? r.evidence.trim() : '根拠なし'
-    if (r && r.proof_missing === true) {
-      return {
-        severity: 'major',
-        topic: `AC-${i + 1} 実証不足`,
-        description: `AC-${i + 1}「${String(acs[i] ?? '')}」は evaluator が満たしたと判定したが、test の red→green 実証が無い（${evidence}）`,
-        suggestion: 'AC が新しい挙動を求めるなら、実装を外すと落ちて実装で通るテスト（red→green）を足せ。変更前から green のテストで確かめる AC（非退行など）はテストを作り替えずそのまま返せ（人手 AC 待ちに回る）。この差し戻しは 1 回だけ',
-      }
-    }
-    return {
-      severity: 'major',
-      topic: `AC-${i + 1} 未達`,
-      description: `AC-${i + 1}「${String(acs[i] ?? '')}」を evaluator が satisfied:false と判定（${evidence}）`,
-      suggestion: 'worktree 内で満たせ。計測値・検証結果を PR 本文に書く AC は pr_notes、設計判断は design_decisions に入れて返せ（コードのコメントだけでは PR 本文に載らない）',
-    }
   })
 }

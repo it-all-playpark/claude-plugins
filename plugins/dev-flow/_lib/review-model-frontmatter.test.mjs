@@ -81,9 +81,10 @@ test('[review-model] (b) dev-flow.js: 全 scenario の evaluator call は opts �
   assert.ok(evaluator.length > 0, 'evaluator call が 1 件も観測されない');
   const withModel = evaluator.filter((c) => c.opts && 'model' in c.opts);
   assert.deepEqual(withModel.map((c) => `${c.scenario}:${c.label}=${c.model}`), [], 'evaluator call に model キーが残っている');
-  // 4 call site（eval#i / eval-green-fix / final-ac-reconcile / security-clearance-final）が観測範囲に含まれること
-  const labels = new Set(evaluator.map((c) => c.label.replace(/#\d+$/, '#i')));
-  for (const l of ['eval#i', 'eval-green-fix', 'final-ac-reconcile', 'security-clearance-final']) {
+  // 2 call site（final-ac-reconcile / security-clearance-final）が観測範囲に含まれ、それ以外の evaluator call が無いこと
+  const labels = new Set(evaluator.map((c) => c.label));
+  assert.deepEqual([...labels].sort(), ['final-ac-reconcile', 'security-clearance-final']);
+  for (const l of ['final-ac-reconcile', 'security-clearance-final']) {
     assert.ok(labels.has(l), `evaluator call site '${l}' が scenario 集合で観測されない（到達 scenario を追加する）`);
   }
 });
@@ -132,7 +133,8 @@ test('[review-model] (e) 各 workflow の evaluator / pr-reviewer の call site 
   // dev-flow の run は dev-flow.js と工程の workflow（dev-flow-evaluate.js / dev-flow-finalize.js）にまたがる
   const runSrc = `${devFlowSrc}\n${evaluateSrc}\n${finalizeSrc}`;
   const evaluatorHits = runSrc.split('\n').filter((l) => l.includes("agentType: 'evaluator'"));
-  assert.equal(evaluatorHits.length, 4, 'evaluator call site は 4 箇所のはず');
+  assert.equal(evaluatorHits.length, 2, 'evaluator call site は 2 箇所（final-ac-reconcile / security-clearance-final）のはず');
+  assert.ok(!`${devFlowSrc}\n${evaluateSrc}`.includes("agentType: 'evaluator'"), 'evaluator を起動するのは dev-flow-finalize.js だけのはず');
   // model override を持つ call は dev-implementer（IMPL_AGENT）の call 行だけ
   const modelHits = runSrc.split('\n').filter((l) => /\bagentType:\s*'/.test(l) && /\bmodel:/.test(l));
   assert.deepEqual(modelHits, [], 'dev-flow.js / dev-flow-evaluate.js / dev-flow-finalize.js: 文字列 agentType の call 行に model が残っている（model override は IMPL_AGENT の call 行に限る）');

@@ -14,7 +14,7 @@
 //   (X*) 撮影・commit・push の失敗は表示だけ（fail-open）。撮り直しの前に戻し、status は変えない
 //   (M)  最後の修正の push の後に上限で終わった run は撮り直さず、「最終の画面は撮り直せていない」と出す
 //   (B)  一覧は origin/<base> と head の merge-base から作る。PR を切った後に base 側だけで変わった基準画像は出さない（issue #1474）
-//   (D)  dev-flow は宣言と Evaluate が最後に撮影した tree を pr-iterate に渡し、作り直す PR 本文に最終の一覧を載せる
+//   (D)  dev-flow は宣言と Diff triage が最後に撮影した tree を pr-iterate に渡し、作り直す PR 本文に最終の一覧を載せる
 
 import { test, afterAll } from 'vitest';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makePrIterateSandbox, makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, ciCounts } from './test-helpers/vm-sandbox.mjs';
+import { makePrIterateSandbox, makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, ciCounts, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 import { VISUAL_SNAPSHOTS_STALE_NOTE, VISUAL_SNAPSHOTS_COMMIT_SUBJECT } from './visual-snapshots.mjs';
 import { PR_BODY_VISUAL_HEADING } from './pr-artifacts.mjs';
@@ -50,7 +50,7 @@ const declaration = (command = CAPTURE) => ({
 });
 
 // origin/main に src/x.ts と基準画像（どちらも v1）、PR の head branch feature/x は source を v2 にした commit を持つ worktree。
-// captured:true なら基準画像も v2（Evaluate が撮り直して PR に入れた）、false なら v1 のまま（撮影していない PR）。
+// captured:true なら基準画像も v2（Diff triage が撮り直して PR に入れた）、false なら v1 のまま（撮影していない PR）。
 // baseAhead:true なら、head branch を切った後に origin/main だけが別の基準画像 BASE_PNG を撮り直している（PR は base より遅れている）。
 function makeWorktree({ captured, baseAhead = false }) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'priterate-visual-')));
@@ -201,7 +201,7 @@ test('[priterate-visual-snapshots] (F) pr-fixer の修正の後: 次の review �
     }),
   });
   assert.equal(r.result.status, 'lgtm');
-  // round 1 は Evaluate が撮影した tree のままなので撮らない。round 2 の review の前にだけ撮り直す
+  // round 1 は Diff triage が撮影した tree のままなので撮らない。round 2 の review の前にだけ撮り直す
   assert.deepEqual(captureStarts(r.labels), ['visual-snapshots-start#1']);
   assert.deepEqual(snapshotCommits(r.labels), ['visual-snapshots-commit#2']);
   assert.ok(r.at('diff-hash-snapshot#1') < r.at('review#1'), r.labels.join(', '));
@@ -335,7 +335,7 @@ test('[priterate-visual-snapshots] (S) tree が最後に撮影した tree から
   assert.ok(r.logs.some((l) => l.includes('review#1 — tree が最後に撮影した tree と同じ（撮り直さない）')), r.logs.join('\n'));
   assert.equal(r.head(), r.headAtStart);
   assert.equal(r.result.fixes_applied, 0);
-  // 一覧は PR の差分（Evaluate が撮り直した PNG）から作る
+  // 一覧は PR の差分（Diff triage が撮り直した PNG）から作る
   assert.deepEqual(r.result.visual_snapshots, { changed: [PNG], notes: [] });
 
   // 修正が画面を変えなかった（撮影しても PNG が変わらない）round は、撮影はするが commit しない
@@ -499,14 +499,14 @@ test('[priterate-visual-snapshots] 引数: 不正な visual_snapshots / visual_s
 });
 
 // ---- (D) dev-flow からの nested 起動 ----
-// Evaluate の撮影が通った dev-flow の run（撮影の後の tree は EVAL_TREE、PR 作成時の一覧は tests/visual/home.png）
-const EVAL_TREE = 'e'.repeat(40);
+// Diff triage の撮影が通った dev-flow の run（撮影の後の tree は TRIAGE_TREE、PR 作成時の一覧は tests/visual/home.png）
+const TRIAGE_TREE = 'e'.repeat(40);
 const SCENARIO = DEV_FLOW_SCENARIOS['visual-snapshots'];
 const CAPTURED = {
   extra: SCENARIO.extra,
   overrides: {
     ...SCENARIO.overrides,
-    'visual-snapshots-wait#1.1': { ...SCENARIO.overrides['visual-snapshots-wait#1.1'], snapshot: { tree_before: 'd'.repeat(40), tree: EVAL_TREE, discarded: false, restored: null, outside: [], outside_count: 0 } },
+    'visual-snapshots-wait#1.1': { ...SCENARIO.overrides['visual-snapshots-wait#1.1'], snapshot: { tree_before: 'd'.repeat(40), tree: TRIAGE_TREE, discarded: false, restored: null, outside: [], outside_count: 0 } },
   },
 };
 const section = (body) => {
@@ -514,7 +514,7 @@ const section = (body) => {
   return start < 0 ? null : body.slice(start, body.indexOf('\n\n', start));
 };
 
-test('[priterate-visual-snapshots] (D) dev-flow は宣言と Evaluate が最後に撮影した tree を pr-iterate に渡し、作り直す PR 本文には pr-iterate が最終の head から作った一覧を載せる（PR 作成時の一覧は再掲しない）', async () => {
+test('[priterate-visual-snapshots] (D) dev-flow は宣言と Diff triage が最後に撮影した tree を pr-iterate に渡し、作り直す PR 本文には pr-iterate が最終の head から作った一覧を載せる（PR 作成時の一覧は再掲しない）', async () => {
   const iterateArgs = [];
   const finalList = { changed: ['tests/visual/after-fix.png'], notes: [VISUAL_SNAPSHOTS_STALE_NOTE] };
   const { ctx, calls } = makeDevFlowSandbox({
@@ -529,11 +529,11 @@ test('[priterate-visual-snapshots] (D) dev-flow は宣言と Evaluate が最後�
   assertNoCrash(error, 'dev-flow nested');
   assert.equal(error, null, `run が throw した: ${error?.message}`);
 
-  // 宣言は Setup で検証した値、tree は Evaluate の撮影の後の tree（local-verify の snapshot.tree）
+  // 宣言は Setup で検証した値、tree は Diff triage の撮影の後の tree（local-verify の snapshot.tree）
   assert.deepEqual(iterateArgs[0]?.visual_snapshots, CAPTURED.extra.args.setup.visual_snapshots);
-  assert.equal(iterateArgs[0]?.visual_snapshots_tree, EVAL_TREE);
+  assert.equal(iterateArgs[0]?.visual_snapshots_tree, TRIAGE_TREE);
 
-  // PR 作成時の本文は Evaluate の時点の一覧
+  // PR 作成時の本文は Diff triage の時点の一覧
   assert.ok(section(calls.find((c) => c.label === 'pr#1').prompt)?.includes('- `tests/visual/home.png`'));
   // pr-iterate の後に作り直す本文は最終の head の一覧と「撮り直せていない」の 1 行で、PR 作成時の一覧は載せない
   const sync = calls.find((c) => c.label === 'ac-checkbox-sync');
@@ -545,7 +545,7 @@ test('[priterate-visual-snapshots] (D) dev-flow は宣言と Evaluate が最後�
   assert.ok(!JSON.stringify(result.merge_tier_hold_reasons ?? []).includes('撮り直'), JSON.stringify(result.merge_tier_hold_reasons));
 }, TIMEOUT);
 
-test('[priterate-visual-snapshots] (D) 最後の撮影に失敗した・tree が tree OID の形でない Evaluate は tree を渡さない（pr-iterate の最初の review の前に撮り直す）', async () => {
+test('[priterate-visual-snapshots] (D) 最後の撮影に失敗した・tree が tree OID の形でない run は tree を渡さない（pr-iterate の最初の review の前に撮り直す）', async () => {
   const treeArg = async (wait) => {
     const iterateArgs = [];
     const { ctx } = makeDevFlowSandbox({
@@ -559,35 +559,35 @@ test('[priterate-visual-snapshots] (D) 最後の撮影に失敗した・tree が
     assert.deepEqual(iterateArgs[0]?.visual_snapshots, CAPTURED.extra.args.setup.visual_snapshots);
     return iterateArgs[0]?.visual_snapshots_tree;
   };
-  const snapshot = { tree_before: EVAL_TREE, tree: EVAL_TREE, discarded: true, restored: true, outside: [], outside_count: 0 };
+  const snapshot = { tree_before: TRIAGE_TREE, tree: TRIAGE_TREE, discarded: true, restored: true, outside: [], outside_count: 0 };
   assert.equal(await treeArg({ ok: false, status: 'failed', exit_code: 7, snapshot }), null);
   // 中継が tree OID でない値を返した run は null にする（pr-iterate を引数の検証で止めない）
   assert.equal(await treeArg({ ...CAPTURED.overrides['visual-snapshots-wait#1.1'], snapshot: { ...snapshot, discarded: false, restored: null, tree: 'AAA' } }), null);
 }, TIMEOUT);
 
-test('[priterate-visual-snapshots] (D) head が変わらなくても「画面の変化」の材料が PR 作成時と違えば（撮り直しの失敗）、PR 本文の「画面の変化」だけを最終の一覧に差し替える', async () => {
+test('[priterate-visual-snapshots] (D) head が変わらなくても「画面の変化」の材料が PR 作成時と違えば（撮り直しの失敗）、作り直す PR 本文の「画面の変化」は最終の一覧になる', async () => {
   const failed = '撮影のコマンドが exit 7 で失敗したため、この撮影の PNG は入れていない';
-  const runWith = async (iterate) => {
-    const { ctx, calls } = makeDevFlowSandbox({ workflow: async () => iterate, overrides: CAPTURED.overrides, extra: CAPTURED.extra });
+  const runWith = async (visualSnapshots) => {
+    const { ctx, calls } = makeDevFlowSandbox({
+      workflow: prIterateStub({ result: visualSnapshots === undefined ? {} : { visual_snapshots: visualSnapshots } }),
+      overrides: CAPTURED.overrides, extra: CAPTURED.extra,
+    });
     const { result, error } = await runWorkflowCapture(devFlowSrc, ctx);
     assertNoCrash(error, 'dev-flow nested');
     assert.equal(error, null, `run が throw した: ${error?.message}`);
-    return { result, calls, labels: calls.map((c) => c.label) };
+    const sync = calls.find((c) => c.label === 'ac-checkbox-sync');
+    assert.ok(sync, `PR 本文を作り直していない: ${calls.map((c) => c.label).join(', ')}`);
+    return { result, sync, created: calls.find((c) => c.label === 'pr#1').prompt, labels: calls.map((c) => c.label) };
   };
-  const stale = await runWith({ status: 'lgtm', iterations: 1, fixes_applied: 0, visual_snapshots: { changed: ['tests/visual/home.png'], notes: [failed, VISUAL_SNAPSHOTS_STALE_NOTE] } });
-  const sync = stale.calls.find((c) => c.label === 'visual-snapshots-body-sync');
-  assert.ok(sync, `PR 本文の「画面の変化」を差し替えていない: ${stale.labels.join(', ')}`);
-  assert.ok(section(sync.prompt)?.includes(`⚠️ ${failed}`) && section(sync.prompt).includes(`⚠️ ${VISUAL_SNAPSHOTS_STALE_NOTE}`), sync.prompt);
-  // fix は無いので、受入条件の結果は PR 作成時のまま（「修正後に未再評価」にしない）。Final reconcile も走らせない
-  assert.ok(!stale.labels.includes('ac-checkbox-sync') && !stale.labels.includes('test#final'), stale.labels.join(', '));
-  const prBody = stale.calls.find((c) => c.label === 'pr#1').prompt;
-  const bodyOf = (prompt) => prompt.slice(prompt.lastIndexOf('<<<PR_BODY_BEGIN>>>\n'), prompt.lastIndexOf('<<<PR_BODY_END>>>'));
-  assert.equal(bodyOf(sync.prompt).replace(section(sync.prompt), ''), bodyOf(prBody).replace(section(prBody), ''), '「画面の変化」以外が PR 作成時の本文と違う');
+  const stale = await runWith({ changed: ['tests/visual/home.png'], notes: [failed, VISUAL_SNAPSHOTS_STALE_NOTE] });
+  assert.ok(section(stale.sync.prompt)?.includes(`⚠️ ${failed}`) && section(stale.sync.prompt).includes(`⚠️ ${VISUAL_SNAPSHOTS_STALE_NOTE}`), stale.sync.prompt);
+  // fix は無いので Final reconcile のテストは走らせない
+  assert.ok(!stale.labels.includes('test#final'), stale.labels.join(', '));
 
-  // 一覧が PR 作成時と同じ run・pr-iterate を通らない run（返り値に visual_snapshots が無い）は本文を書き換えない
-  const same = await runWith({ status: 'lgtm', iterations: 1, fixes_applied: 0, visual_snapshots: { changed: ['tests/visual/home.png'], notes: [] } });
-  const none = await runWith({ status: 'lgtm', iterations: 1, fixes_applied: 0 });
-  for (const r of [same, none]) assert.ok(!r.labels.includes('visual-snapshots-body-sync') && !r.labels.includes('ac-checkbox-sync'), r.labels.join(', '));
+  // 一覧が PR 作成時と同じ run・pr-iterate が一覧を返さない run は、「画面の変化」を PR 作成時のまま残す
+  const same = await runWith({ changed: ['tests/visual/home.png'], notes: [] });
+  const none = await runWith(undefined);
+  for (const r of [same, none]) assert.equal(section(r.sync.prompt), section(r.created), '「画面の変化」が PR 作成時の本文と違う');
   // 表示だけ: merge tier・HOLD 理由は撮り直せた run と同じ
   assert.equal(stale.result.merge_tier, same.result.merge_tier);
   assert.equal(JSON.stringify(stale.result.merge_tier_hold_reasons ?? []), JSON.stringify(same.result.merge_tier_hold_reasons ?? []));

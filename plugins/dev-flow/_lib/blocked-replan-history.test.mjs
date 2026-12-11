@@ -4,9 +4,9 @@
 // planner agent を起動せず、blockSeen 累積の approach_mismatch findings（過去に BLOCKED になった
 // 全アプローチへの回帰禁止）を prompt に付けて dev-implementer を `reimpl-blocked#b` で再 spawn する:
 //   case1: BLOCKED ×2 → 3 回目 DONE — reimpl-blocked#2 prompt に R1 と R2 の両方（累積）が載り、
-//          BLOCK_MAX 到達 log は出ず、evaluator prompt に approach_mismatch concern は残らない
+//          BLOCK_MAX 到達 log は出ず、review に渡る concern に approach_mismatch は残らない
 //   case2: BLOCKED ×3（BLOCK_MAX=2 到達）— human review へ委譲（BLOCK_MAX log）し、未解消 BLOCKED は
-//          approach_mismatch concern として evaluator の focus_areas に渡る
+//          approach_mismatch concern として review への判定の依頼（judgement.concerns）に渡る
 //   case3: all DONE — reimpl-blocked は 0 回
 
 import { test } from 'vitest';
@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, recordPrIterate } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf8');
@@ -29,17 +29,17 @@ const blocked = (detail) => ({
 const done = { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts'], summary: 'ok', concerns: [] };
 
 async function run(overrides) {
-  const { ctx, calls, logs } = makeDevFlowSandbox({ overrides });
+  const review = recordPrIterate();
+  const { ctx, calls, logs } = makeDevFlowSandbox({ overrides, workflow: review.workflow });
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, 'blocked-replan-history');
-  return { calls, logs, result, error };
+  return { calls, logs, result, error, review };
 }
 
 const reimplBlocked = (calls) => calls.filter((c) => c.label.startsWith('reimpl-blocked#'));
-const evalPrompt = (calls) => calls.find((c) => c.agentType === 'dev-flow:evaluator')?.prompt ?? '';
 
 test('[blocked-replan-history] case1: BLOCKED ×2 → 3 回目 DONE — reimpl-blocked#2 prompt に R1+R2 が累積し、BLOCK_MAX 到達せず完走', async () => {
-  const { calls, logs, result, error } = await run({
+  const { calls, logs, result, error, review } = await run({
     'impl:serial:issue-1': blocked('R1: patch-api approach failed'),
     'reimpl-blocked#1:serial:issue-1': blocked('R2: hook approach failed'),
     'reimpl-blocked#2:serial:issue-1': done,
@@ -65,14 +65,15 @@ test('[blocked-replan-history] case1: BLOCKED ×2 → 3 回目 DONE — reimpl-b
   assert.ok(p2.includes('R2: hook approach failed'), `reimpl-blocked#2 prompt に R2 が無い。prompt[:600]: ${p2.slice(0, 600)}`);
   assert.equal((p2.match(/"dimension":"approach_mismatch"/g) ?? []).length, 2, 'reimpl-blocked#2 prompt の approach_mismatch findings は累積 2 件のはず');
 
-  // (c) 3 回目 DONE → BLOCK_MAX 到達 log 無し・evaluator に approach_mismatch concern 無し・PR まで完走
+  // (c) 3 回目 DONE → BLOCK_MAX 到達 log 無し・review に approach_mismatch concern 無し・PR まで完走
   assert.ok(!logs.some((m) => m.includes('回再実装しても')), `BLOCK_MAX 到達 log が出ている: ${logs.filter((m) => m.includes('BLOCKED')).join(' | ')}`);
-  assert.ok(!evalPrompt(calls).includes('approach_mismatch(issue-1)'), 'DONE で解消したのに evaluator prompt に approach_mismatch concern が残っている');
+  assert.ok(review.args() != null, 'nested pr-iterate が起動していない');
+  assert.ok(!review.concernTexts().join('\n').includes('approach_mismatch(issue-1)'), 'DONE で解消したのに review に渡る concern に approach_mismatch が残っている');
   assert.ok(result?.pr_url != null, `完走経路では result.pr_url が存在するべきだが ${JSON.stringify(result?.pr_url)}`);
 });
 
-test('[blocked-replan-history] case2: BLOCKED ×3 → BLOCK_MAX=2 到達で human review へ委譲、未解消 BLOCKED が evaluator focus_areas に渡る', async () => {
-  const { calls, logs, error } = await run({
+test('[blocked-replan-history] case2: BLOCKED ×3 → BLOCK_MAX=2 到達で human review へ委譲、未解消 BLOCKED が review への判定の依頼に渡る', async () => {
+  const { calls, logs, error, review } = await run({
     'impl:serial:issue-1': blocked('R1: patch-api approach failed'),
     'reimpl-blocked#1:serial:issue-1': blocked('R2: hook approach failed'),
     'reimpl-blocked#2:serial:issue-1': blocked('R3: rewrite approach failed'),
@@ -82,10 +83,10 @@ test('[blocked-replan-history] case2: BLOCKED ×3 → BLOCK_MAX=2 到達で huma
   const rb = reimplBlocked(calls);
   assert.equal(rb.length, 2, `BLOCK_MAX=2 で reimpl-blocked は 2 回のはず: ${rb.map((c) => c.label).join(', ')}`);
   assert.ok(logs.some((m) => m.includes('2 回再実装しても')), `BLOCK_MAX 到達 log が無い: ${logs.join(' | ')}`);
-  const ev = evalPrompt(calls);
-  assert.ok(ev.length > 0, 'evaluator が起動していない');
-  assert.ok(ev.includes('R3: rewrite approach failed'), `evaluator prompt に未解消 BLOCKED（R3）が focus_areas として渡っていない。prompt[:800]: ${ev.slice(0, 800)}`);
-  assert.ok(ev.includes('approach_mismatch(issue-1)'), 'evaluator prompt に approach_mismatch concern の接頭辞が無い');
+  assert.ok(review.args() != null, 'nested pr-iterate が起動していない');
+  const concerns = review.concernTexts().join('\n');
+  assert.ok(concerns.includes('R3: rewrite approach failed'), `review に渡る concern に未解消 BLOCKED（R3）が無い: ${concerns.slice(0, 800)}`);
+  assert.ok(concerns.includes('approach_mismatch(issue-1)'), 'review に渡る concern に approach_mismatch concern の接頭辞が無い');
 });
 
 test('[blocked-replan-history] case3: all DONE → reimpl-blocked 0 回・BLOCKED log 無し', async () => {

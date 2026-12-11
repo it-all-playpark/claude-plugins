@@ -45,7 +45,7 @@ paths:
 - danger-grep 失敗は fail-closed（全 SEC seed unchecked → HOLD）。決定論 gate の入力の失敗は fail-safe（安全側 floor・HOLD）、advisory 信号は fail-open（proxy ごとの割り当ては `exec-proxy.md`）。理由: 決定論 gate の入力不明を通過と同一視しない
 - analyze ゲート（Setup 末尾）は prerun の決定論 analyze（`analyze-issue --contract` + Jev）の検証とゲートのみ。spawn は引いたら `analyze-clarify#N`、通過後は全 AC を渡す `ac-observational#N` の 1 回ずつ（観測型は絞らずこれだけが判定）。LLM に issue を転写させない。AC 空・comment_conflicts / uncertain 非空は needs_clarification で終端（意味的矛盾の要否は決定論で決まらず、LLM が黙って片方を採ると訂正が反映されない）
 - empty-diff gate は fail-closed（cross-repo は人間ラベル opt-in + 決定論 dirty 検証が揃った場合のみ graceful 終端）
-- block_class は `approach_mismatch` / `guard_blocked` の閉じた enum。guard_blocked は replan ループから除外し evaluator focus へ直行
+- block_class は `approach_mismatch` / `guard_blocked` の閉じた enum。guard_blocked は replan ループから除外し判定役へ直行
 - isolation probe: `written:false` は fail-closed（throw）。probe 自体の失敗は fail-open。`bgIsolation:"none"` による guard 無効化は採らない（共有 checkout 汚染は blast-radius。設定緩和で sunset しない）
 - telemetry は Stop hook が `--telemetry-json` 一本で journal へ渡す。workflow が書くキーは telemetry.md の一覧に限る。読み手の無いキーを足さない — 読まれない値の計算・転記コードが残るため
 

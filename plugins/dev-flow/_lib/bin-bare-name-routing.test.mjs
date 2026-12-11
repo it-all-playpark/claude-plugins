@@ -17,6 +17,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { makeDevFlowSandbox, makePrIterateSandbox, runWorkflowCapture, assertNoCrash, mergeTierFacts } from './test-helpers/vm-sandbox.mjs';
+import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -99,18 +100,9 @@ test('[bin-bare-name-routing][AC1] _lib/*.mjs に skills 絶対パスが 0 箇�
 const devFlowSrc = readFileSync(join(workflowsDir, 'dev-flow.js'), 'utf8');
 const prIterateSrc = readFileSync(join(workflowsDir, 'pr-iterate.js'), 'utf8');
 
-const PASS_EVAL_TEST_AC = {
-  verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation',
-  ac_results: [
-    { ac_index: 0, satisfied: true, verified_by: 'test', evidence: 'ok', test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] },
-    { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-  ],
-  security_clearance: [], concern_resolutions: [],
-};
-
-// [label prefix, 期待 needle（展開済み）, scenario overrides]
+// [label prefix, 期待 needle（展開済み）, scenario overrides, nested pr-iterate の stub（省略時は既定）]
 const DEV_FLOW_CALL_SITES = [
-  ['diff-hash-eval', 'worktree-diff-hash /tmp/wt origin/main', {}],
+  ['diff-gate', 'worktree-diff-hash /tmp/wt origin/main', {}],
   ['danger-grep', 'diff-triage /tmp/wt origin/main', {}],
   ['security-scope', '\nsecurity-review-scope /tmp/wt origin/main --working-tree', {}],
   ['merge-tier-facts', '`merge-tier-facts --worktree /tmp/wt --base origin/main --pr 1 --issue 1`', {}],
@@ -123,7 +115,7 @@ const DEV_FLOW_CALL_SITES = [
     'pr#1': { pr_url: '', pr_number: 0, committed: true, failed_step: 'push', failure_reason: '', push_result: { status: 'failed', exit_code: 1, log: '/tmp/wt/.devflow-tmp/push-output.log', tail: 'x' } },
     'push-hook-start': { hook: 'passed', exit: 0, log: '' },
   }],
-  ['redgreen', "\nredgreen-verify start --state-dir /tmp/rg-state --commands /tmp/test-commands-Stub01/commands.json /tmp/wt 't.test.mjs' 'src/x.ts'", { 'eval#1': PASS_EVAL_TEST_AC, redgreen: { results: [{ index: 0, red: true, green: true }] } }],
+  ['redgreen-final', "\nredgreen-verify start --state-dir /tmp/rg-state --base origin/main --commands /tmp/test-commands-Stub01/commands.json /tmp/wt 't.test.mjs' 'src/x.ts'", DEV_FLOW_SCENARIOS.redgreen.overrides, DEV_FLOW_SCENARIOS.redgreen.workflow],
   ['cross-repo-artifacts', 'cross-repo-artifacts /tmp/wt ', {
     'diff-gate': { hash: 'EMPTY', empty: true },
     'issue-labels': { ok: true, labels: ['cross-repo'] },
@@ -133,11 +125,11 @@ const DEV_FLOW_CALL_SITES = [
 ];
 
 const runCache = new Map();
-async function callsFor(overrides) {
+async function callsFor(overrides, workflow) {
   // 値まで含めてキー化する（キー集合が同じで値だけ異なる scenario の誤共有を防ぐ。関数値は toString）
   const key = JSON.stringify(overrides, (_k, v) => (typeof v === 'function' ? v.toString() : v));
   if (!runCache.has(key)) {
-    const { ctx, calls } = makeDevFlowSandbox({ overrides });
+    const { ctx, calls } = makeDevFlowSandbox({ overrides, workflow });
     const { error } = await runWorkflowCapture(devFlowSrc, ctx);
     assertNoCrash(error, key);
     runCache.set(key, calls);
@@ -146,11 +138,11 @@ async function callsFor(overrides) {
 }
 
 let lastOverrides = {};
-for (const [labelPrefix, needle, overrides] of DEV_FLOW_CALL_SITES) {
+for (const [labelPrefix, needle, overrides, workflow] of DEV_FLOW_CALL_SITES) {
   if (overrides !== null) lastOverrides = overrides;
   const scenario = lastOverrides;
   test(`[bin-bare-name-routing][AC2] dev-flow.js の '${labelPrefix}' prompt が bare 名 '${needle}' を含む`, async () => {
-    const calls = await callsFor(scenario);
+    const calls = await callsFor(scenario, workflow);
     const hit = calls.filter((c) => c.label.startsWith(labelPrefix));
     assert.ok(hit.length >= 1, `label '${labelPrefix}' の call が観測されない（scenario の到達条件を見直す）`);
     assert.ok(hit.some((c) => c.prompt.includes(needle)), `'${labelPrefix}' の prompt に bare 名 call site '${needle}' が無い:\n${hit[0].prompt.slice(0, 600)}`);
@@ -161,7 +153,7 @@ test("[bin-bare-name-routing][AC2] dev-flow.js の journal handoff payload は j
   const runs = {
     success: {},
     failure: { 'diff-gate': { hash: 'H', empty: true }, 'diff-gate-retry': { hash: 'H', empty: true }, 'issue-labels': null },
-    abort: { 'eval#1': () => { throw new Error('injected'); } },
+    abort: { 'pr#1': null },
   };
   for (const [name, overrides] of Object.entries(runs)) {
     const { ctx, calls } = makeDevFlowSandbox({ overrides });

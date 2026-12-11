@@ -1,12 +1,12 @@
 // issue #614 AC3: triaged (表示専用フラグ) の有無で
-// isConvergedUnderPolicy / isLoopConvergedUnderPolicy / policyBlockingItems / policyAdvisoryItems /
+// isConvergedUnderPolicy / policyBlockingItems / policyAdvisoryItems /
 // gateLane / classifyMergeTier の返り値が一切変化しないことを pin する。
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { makeLedger, appendItem, triageItem } from './goal-ledger.mjs';
 import {
-  GATE_POLICIES, gateLane, isConvergedUnderPolicy, isLoopConvergedUnderPolicy,
+  GATE_POLICIES, gateLane, isConvergedUnderPolicy,
   policyBlockingItems, policyAdvisoryItems,
 } from './gate-policy.mjs';
 import { classifyMergeTier, partitionUncheckedBlocking } from './merge-tier.mjs';
@@ -30,7 +30,7 @@ function withTriage(ledger) {
   return l;
 }
 
-test('AC3: 全 gate_policy で isConvergedUnderPolicy / isLoopConvergedUnderPolicy / blocking・advisory件数 / gateLane が triaged の有無で不変', () => {
+test('AC3: 全 gate_policy で isConvergedUnderPolicy / blocking・advisory件数 / gateLane が triaged の有無で不変', () => {
   const plain = buildLedger();
   const triaged = withTriage(plain);
 
@@ -39,11 +39,6 @@ test('AC3: 全 gate_policy で isConvergedUnderPolicy / isLoopConvergedUnderPoli
       isConvergedUnderPolicy(triaged, policy),
       isConvergedUnderPolicy(plain, policy),
       `isConvergedUnderPolicy が policy=${policy} で不変であるべき`,
-    );
-    assert.equal(
-      isLoopConvergedUnderPolicy(triaged, policy),
-      isLoopConvergedUnderPolicy(plain, policy),
-      `isLoopConvergedUnderPolicy が policy=${policy} で不変であるべき`,
     );
     assert.equal(
       policyBlockingItems(triaged, policy).length,

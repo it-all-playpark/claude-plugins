@@ -3,7 +3,7 @@
 // start は wrapper が渡す args.setup.epoch（dev-flow-prerun の date +%s、deps install 前）、
 // setup_end は同じ prerun 応答の args.setup.epoch_end（deps install / detect-stack / analyze 段
 // 完了後、prerun.sh 末尾で採る）から給電する。end は Merge tier 末尾の post-summary 応答の
-// optional epoch から給電し、残り 6 mark（implement_end/validate_end/evaluate_end/pr_end/
+// optional epoch から給電し、残り 5 mark（implement_end/validate_end/pr_end/
 // iterate_end/final_end）は隣接する既存 exec-proxy / agent 応答の optional epoch フィールドから
 // recordClockMark へ給電される（fail-open — 給電元失敗は当該 mark null → 対応 duration キー欠落）。
 // epoch と epoch_end を分けているのは、deps install（npm ci 等で数分かかりうる）と prerun の
@@ -23,7 +23,6 @@ export const CLOCK_MARK_ORDER = [
   'setup_end',
   'implement_end',
   'validate_end',
-  'evaluate_end',
   'pr_end',
   'iterate_end',
   'final_end',
@@ -31,11 +30,11 @@ export const CLOCK_MARK_ORDER = [
 ];
 
 // phase キー → 終端 mark 名。setup_end は implement 区間の起点としてだけ使い、setup 自体の
-// duration は出さない（deps install 等の決定論処理は残差に留める）。
+// duration は出さない（deps install 等の決定論処理は残差に留める）。pr 区間は validate_end 起点で、
+// Diff triage（工程 dev-flow-evaluate-run）と PR 作成の両方を含む。
 export const CLOCK_PHASE_ENDS = [
   ['implement', 'implement_end'],
   ['validate', 'validate_end'],
-  ['evaluate', 'evaluate_end'],
   ['pr', 'pr_end'],
   ['iterate', 'iterate_end'],
   ['final', 'final_end'],

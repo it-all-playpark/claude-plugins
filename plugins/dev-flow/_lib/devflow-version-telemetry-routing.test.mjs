@@ -52,13 +52,24 @@ test('dev-flow.js 成功 run の journal-log prompt が eval_model_config / revi
 // empty-diff 失敗 run の model config / plugin_version / plugin_commit は
 // devflow-failure-telemetry-routing.test.mjs (3) の共有 run が必須キー表で検査する。
 
-test('dev-flow.js 評価できなかった run（eval#1 null）の journal-log-failure prompt が eval_model_config / review_model_config / plugin_version を含む', async () => {
-  const { ctx, calls } = makeDevFlowSandbox({ overrides: { 'eval#1': null } });
+// Diff triage の工程（dev-flow-evaluate-run）が throw した run。工程の中の agent の失敗は fail-closed / fail-open で畳まれて親に届かないので、
+// 工程そのものを落とす
+const EVALUATE_STAGE = 'dev-flow:dev-flow-evaluate-run';
+function failEvaluateStage(ctx) {
+  const chained = ctx.workflow;
+  ctx.workflow = async (name, wargs) => {
+    if (name === EVALUATE_STAGE) throw new Error('injected stage crash');
+    return chained(name, wargs);
+  };
+}
+
+test('dev-flow.js Diff triage の工程が落ちた run（evaluate_failed）の journal-log-failure prompt が eval_model_config / review_model_config / plugin_version を含む', async () => {
+  const { ctx, calls } = makeDevFlowSandbox();
+  failEvaluateStage(ctx);
   const { result, error } = await runWorkflowCapture(devFlowSrc, ctx, '.claude/workflows/dev-flow.js');
-  assert.equal(error, null, `eval#1 null は dev-flow-evaluate の throw として HOLD で終わるべき: ${error?.message}`);
-  assert.equal(result?.status, 'evaluate_failed', 'eval#1 null は need() で子が throw し、親が PR を作らず HOLD で終える（model fallback による再試行は無い）');
-  const evalCalls = calls.filter((c) => c.label === 'eval#1');
-  assert.equal(evalCalls.length, 1, 'eval#1 は 1 回だけ呼ばれる（null でも再試行しない）');
+  assert.equal(error, null, `工程の throw は HOLD で終わるべき: ${error?.message}`);
+  assert.equal(result?.status, 'evaluate_failed', '工程の throw は、親が PR を作らず HOLD で終える');
+  assert.ok(!calls.some((c) => c.label === 'pr#1'), 'PR は作らない');
   assertJournalSaveHasKeys(calls, 'dev-flow evaluate_failed', { evalModel: true });
 });
 
@@ -118,13 +129,14 @@ test('dev-flow.js 成功 run: args.setup.plugin_commit が journal entry と nes
 });
 
 // 失敗 run（empty-diff）の plugin_commit は devflow-failure-telemetry-routing.test.mjs (3) が検査する
-test('dev-flow.js abort run（pr#1 null）・評価できなかった run（eval#1 null）の journal entry にも plugin_commit が載る', async () => {
+test('dev-flow.js abort run（pr#1 null）・Diff triage の工程が落ちた run（evaluate_failed）の journal entry にも plugin_commit が載る', async () => {
   const abort = devFlowSandboxWithCommit({ plugin_commit: COMMIT }, { overrides: { 'pr#1': null } });
   const r2 = await runWorkflowCapture(devFlowSrc, abort.ctx, '.claude/workflows/dev-flow.js');
   assert.ok(r2.error, 'pr#1 null は need() で abort するべき');
   assertPluginCommit(abort.calls, COMMIT, 'dev-flow abort');
 
-  const evalFail = devFlowSandboxWithCommit({ plugin_commit: COMMIT }, { overrides: { 'eval#1': null } });
+  const evalFail = devFlowSandboxWithCommit({ plugin_commit: COMMIT });
+  failEvaluateStage(evalFail.ctx);
   const r3 = await runWorkflowCapture(devFlowSrc, evalFail.ctx, '.claude/workflows/dev-flow.js');
   assert.equal(r3.result?.status, 'evaluate_failed');
   assertPluginCommit(evalFail.calls, COMMIT, 'dev-flow evaluate_failed');

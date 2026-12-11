@@ -50,11 +50,9 @@ import {
   PR_BODY_DECISIONS_MAX,
   PR_SECTIONS_MAX_CHARS,
   PR_SECTION_HEADING_MAX,
-  PR_BODY_PLAN_KEYS,
   prSectionsTrimFeedback,
   prBodyLanguageFeedback,
   prBodyEvidenceInstr,
-  planWithoutPrBodyMaterial,
   prPushLogPath,
   PR_PUSH_LOG_NAME,
   PR_PUSH_TAIL_UNAVAILABLE,
@@ -485,20 +483,13 @@ test('[pr-artifacts] prBodyLanguageFeedback: 日本語を含まない 1 行要�
   assert.ok(fb[0].instruction.includes('behavior_changes / review_points / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'), fb[0].instruction);
 });
 
-test('[pr-artifacts] prBodyEvidenceInstr / planWithoutPrBodyMaterial: evaluator には本文テキストを渡し、plan の本文材料は外す', () => {
+test('[pr-artifacts] prBodyEvidenceInstr: 判定役には PR 本文のテキストを渡し、checkbox と結果の表を根拠にさせない', () => {
   const body = buildPrBody({ issue: 1, req: req(), plan: plan({ pr_notes: [{ section: 'measurement', text: 'RSS 380Mi' }] }), ledger: ledger(), testsurfHits: [], dangerHits: [] });
   const instr = prBodyEvidenceInstr(body);
   assert.ok(instr.includes(`<<<PR_BODY_PREVIEW_BEGIN>>>\n${body}<<<PR_BODY_PREVIEW_END>>>`), instr);
   assert.match(instr, /「PR 本文に書く」型の AC は、この本文テキスト/);
   assert.match(instr, /チェックボックス（- \[ \] \/ - \[x\]）は未確定であり、AC の充足・未達の根拠にするな/);
-  const p = plan({ pr_notes: [{ section: 'measurement', text: 'x' }], pr_sections: [{ heading: 'h', markdown: 'm' }], out_of_scope: ['o'], behavior_changes: ['b'], review_points: ['r'], diagram: { kind: 'flowchart', before: { nodes: [{ id: 'A', label: 'a' }], edges: [] }, after: { nodes: [{ id: 'A', label: 'a' }], edges: [] } } });
-  const stripped = planWithoutPrBodyMaterial(p);
-  for (const k of PR_BODY_PLAN_KEYS) assert.ok(!(k in stripped), `${k} が残っている`);
-  assert.equal(stripped.summary, p.summary);
-  assert.deepEqual(stripped.serial, p.serial);
-  assert.ok('pr_notes' in p, '入力 plan は変更しない');
-  assert.deepEqual(PR_BODY_PLAN_KEYS, ['architecture_decisions', 'pr_notes', 'pr_sections', 'out_of_scope', 'behavior_changes', 'review_points', 'diagram']);
-  assert.equal(planWithoutPrBodyMaterial(null), null);
+  assert.match(instr, /本文の「受入条件の結果」の表は未確定であり、AC の充足・未達の根拠にするな/);
 });
 
 // ---- issue #1366: 構成の変化の図（diagram）は evaluator の diagram_check で出し分ける ----
@@ -1579,7 +1570,7 @@ test('[pr-artifacts] dev-flow.js: IMPL schema は behavior_changes / review_poin
   for (const [v, err] of cases) assert.deepEqual(schemaErrors(schema, v), [err]);
 });
 
-test('[pr-artifacts] dev-flow.js / dev-flow-evaluate.js: IMPL schema の diagram は null か {kind, before, after, anchors?}（kind は enum、before / after は {nodes, edges} の object で中の不備は schema 違反にしない、anchors は任意で件数・長さの上限なし）', async () => {
+test('[pr-artifacts] dev-flow.js: IMPL schema の diagram は null か {kind, before, after, anchors?}（kind は enum、before / after は {nodes, edges} の object で中の不備は schema 違反にしない、anchors は任意で件数・長さの上限なし）', async () => {
   const { ctx, calls } = makeDevFlowSandbox();
   const { error } = await runWorkflowCapture(devFlowSrc, ctx);
   assertNoCrash(error, 'impl schema diagram');
@@ -1630,10 +1621,8 @@ test('[pr-artifacts] dev-flow.js / dev-flow-evaluate.js: IMPL schema の diagram
     ['flowchart LR', '$.diagram: type string'],
   ];
   for (const [diagram, err] of cases) assert.deepEqual(schemaErrors(schema, { ...ok, diagram }), [err]);
-  // dev-flow-evaluate.js（差し戻しの reimpl#N が使う）の IMPL も同じ宣言を持つ
   const block = (src) => src.match(/\n {4}diagram: \{\n[\s\S]*?\n {4}\},\n/)?.[0];
   assert.ok(block(devFlowSrc), 'dev-flow.js の IMPL schema に diagram が無い');
-  assert.equal(block(readFileSync(join(here, '..', '.claude', 'workflows', 'dev-flow-evaluate.js'), 'utf8')), block(devFlowSrc));
 });
 
 test('[pr-artifacts] agents/dev-implementer.md: diagram を返す条件（2 ファイル以上にまたがる構成の変化）と、それ以外は null を返す規則がある', () => {

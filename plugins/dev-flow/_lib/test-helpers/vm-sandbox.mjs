@@ -35,13 +35,16 @@
  *   - devFlowResponder(overrides?, {issue?}?): dev-flow.js 標準経路（shape 'standard'）の既定 responder
  *   - STANDARD_FILES / COMPLEX_FILES / MICRO_FILES: 実効 shape を realized file 数で倒すための files 一覧
  *     （danger-grep と dev-implementer の両 stub に同じ一覧を渡すと宣言外 0 件で shape だけが変わる）
- *   - shapeOverrides('micro'|'complex'): 上記を impl / reimpl#1..2 / danger-grep（+ micro は ci-check-lite）の
+ *   - shapeOverrides('micro'|'complex'): 上記を impl / danger-grep（+ micro は ci-check-lite）の
  *     override にまとめたもの。既定（override なし）は standard
  *   - PORCELAIN_BASELINE_DIGEST / porcelainBaselineResponse(digest?) / porcelainVerdictResponse(lines, baseline?, o?):
  *     pr-iterate の porcelain-verdict（fix-baseline#i / commit-ensure-status#i / worktree-dirty-check）の stdout と同形の応答
  *   - prIterateResponder(overrides?): pr-iterate.js 単体起動の既定 responder
  *   - makeDevFlowSandbox({overrides?, issue?, workflow?, extra?}?): devFlowResponder を使った
- *     makeRecordingSandbox の薄い wrapper
+ *     makeRecordingSandbox の薄い wrapper（workflow の既定は prIterateStub()）
+ *   - reviewJudgementStub(prArgs, o?) / prIterateStub({result?, judgement?}?): nested pr-iterate の stub が返す review の判定と、
+ *     それを載せた workflow() stub（既定は lgtm・fix 0 件・全 AC 達成の判定。judgement:null で判定なし）
+ *   - recordPrIterate(stub?): nested pr-iterate の stub を包み、渡った引数（review への判定の依頼を含む）を記録する
  *   - prIterateRounds({reviewer?, fix?, ci?, commitEnsure?}?): pr-iterate の round 系 call に呼び出し順で
  *     応答する関数（makePrIterateSandbox の rounds に渡す）
  *   - makePrIterateSandbox({overrides?, rounds?, args?, extra?}?): prIterateResponder を使った
@@ -114,6 +117,66 @@ export function chainStageWorkflows(stub, host) {
     const { result, error } = await runWorkflowCapture(readFileSync(join(WORKFLOWS_DIR, file), 'utf8'), ctx, `.claude/workflows/${file}`);
     if (error) throw error;
     return result;
+  };
+}
+
+// ============================================================
+// reviewJudgementStub / prIterateStub: nested pr-iterate の stub が返す review の判定
+// ============================================================
+
+/**
+ * nested pr-iterate の返り値に載る review の判定（iterate.judgement）を、pr-iterate に渡った args から組む。
+ * 既定は review#1 の判定で、その後 fix は入っていない（fixes_applied_at:0）: ci 以外の空でない全 AC を inspection で達成、
+ * security_focus の全クラスと testsurf_focus の全 pattern を cleared、concern・図・escalations は返さない。
+ * 項目は o で上書きする（fix の後の再判定は fixes_applied_at を最終の fixes_applied に合わせる）。
+ *
+ * @param {{acceptance_criteria?: unknown[], judgement?: Record<string, unknown>}} prArgs - workflow('dev-flow:pr-iterate-run') の引数
+ * @param {Record<string, unknown>} [o={}]
+ */
+export function reviewJudgementStub(prArgs, o = {}) {
+  const criteria = Array.isArray(prArgs?.acceptance_criteria) ? prArgs.acceptance_criteria : [];
+  const request = prArgs?.judgement ?? {};
+  const patterns = [...new Set((request.testsurf_focus ?? []).map((h) => h?.pattern ?? 'unknown'))];
+  return {
+    iteration: 1, head_sha: null, fixes_applied_at: 0,
+    ac_results: criteria.flatMap((text, i) => (request.ac_actors?.[i] === 'ci' || typeof text !== 'string' || text.trim() === ''
+      ? [] : [{ ac_index: i, gist: `AC-${i + 1} の要旨`, satisfied: true, verified_by: 'inspection', evidence: 'ok' }])),
+    security_clearance: (request.security_focus ?? []).map((cls) => ({ danger_class: cls, cleared: true, evidence: 'ok' })),
+    testsurf_clearance: patterns.map((pattern) => ({ pattern, cleared: true, evidence: 'ok' })),
+    concern_resolutions: [], diagram_check: null, escalations: [],
+    ...o,
+  };
+}
+
+/**
+ * nested pr-iterate の workflow() stub を返す。返り値は result（既定は lgtm・fix 0 件）に review の判定を足したもの。
+ * judgement に null を渡すと判定の無い返り値（lite 以外で判定が欠けた run）になり、object を渡すと reviewJudgementStub の上書きになる。
+ *
+ * @param {{result?: Record<string, unknown>, judgement?: Record<string, unknown>|null}} [o={}]
+ * @returns {(name: string, prArgs: object) => Promise<object>}
+ */
+export function prIterateStub({ result = {}, judgement = {} } = {}) {
+  return async (_name, prArgs) => ({
+    status: 'lgtm', iterations: 1, fixes_applied: 0,
+    ...result,
+    ...(judgement === null ? {} : { judgement: reviewJudgementStub(prArgs, judgement) }),
+  });
+}
+
+/**
+ * nested pr-iterate の stub を包み、渡った引数を記録する。workflow を makeDevFlowSandbox の workflow に渡して run した後、
+ * args() で最後に渡った引数（未起動なら null）、concernTexts() で review に渡った未解消 concern の本文を読む。
+ * 実装役の concern・Validate の監査・宣言外変更などは、判定の依頼（judgement.concerns）で review に届く。
+ *
+ * @param {(name: string, prArgs: object) => Promise<object>} [stub=prIterateStub()]
+ * @returns {{workflow: (name: string, prArgs: object) => Promise<object>, args: () => object|null, concernTexts: () => string[]}}
+ */
+export function recordPrIterate(stub = prIterateStub()) {
+  let last = null;
+  return {
+    workflow: async (name, prArgs) => { last = prArgs; return stub(name, prArgs); },
+    args: () => last,
+    concernTexts: () => (last?.judgement?.concerns ?? []).map((c) => String(c.text)),
   };
 }
 
@@ -249,7 +312,7 @@ export function makeRecordingSandbox(responder, extraSandbox = {}, { calls = [] 
     // control fns（既定で呼び出しを logs/phases に記録する。extraSandbox で上書き可）
     phase: (t) => { phases.push(String(t)); },
     log: (m) => { logs.push(String(m)); },
-    workflow: async () => ({ status: 'lgtm', iterations: 1, fixes_applied: 0 }),
+    workflow: prIterateStub(),
     args: devFlowArgs(1),
     // agent stub
     agent,
@@ -385,13 +448,13 @@ export function ciCounts(status) {
 // ============================================================
 
 /**
- * merge-tier-facts の応答 {diffhash, risk, changed, pr, head_tree, checks, closes, epoch} を返す。
+ * merge-tier-facts の応答 {diffhash, risk, changed, pr, checks, closes, epoch} を返す。
  * 各サブ結果は {ok:true, value} で、引数で個別に上書きできる。null を渡したサブ結果は
  * {ok:false, value:null, error} になる（当該サブ結果だけ失敗させる）。closes は PR body の
  * `Closes #<issue>` 有無（既定 true。false で欠落、null で取得失敗）。
  *
  * @param {{hash?: string, risk?: object|null, files?: string[]|null, pr?: object|null,
- *          tree?: string|null, checks?: object[]|null, closes?: boolean|null, epoch?: number}} [o]
+ *          checks?: object[]|null, closes?: boolean|null, epoch?: number}} [o]
  */
 export function mergeTierFacts(o = {}) {
   const sub = (v, err) => (v === null ? { ok: false, value: null, error: err } : { ok: true, value: v });
@@ -399,7 +462,6 @@ export function mergeTierFacts(o = {}) {
   const risk = 'risk' in o ? o.risk : { ok: true, hits: [] };
   const files = 'files' in o ? o.files : ['src/x.ts'];
   const pr = 'pr' in o ? o.pr : { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: 'a'.repeat(40) };
-  const tree = 'tree' in o ? o.tree : 'AAA';
   const checks = 'checks' in o ? o.checks : null;
   const closes = 'closes' in o ? o.closes : true;
   return {
@@ -407,7 +469,6 @@ export function mergeTierFacts(o = {}) {
     risk: sub(risk, 'stub: risk unavailable'),
     changed: sub(files === null ? null : { files }, 'stub: changed unavailable'),
     pr: sub(pr, 'stub: pr unavailable'),
-    head_tree: sub(tree === null ? null : { tree }, 'stub: head_tree unavailable'),
     checks: sub(checks === null ? null : { checks }, 'stub: no checks'),
     closes: sub(closes === null ? null : { present: closes }, 'stub: closes unavailable'),
     epoch: o.epoch ?? 2000,
@@ -450,7 +511,7 @@ export const MICRO_FILES = ['src/x.ts'];
 
 /**
  * 実効 shape を realized file 数で倒す override 集合を返す。
- * dev-implementer（impl / reimpl#1 / reimpl#2）の申告 files と danger-grep の files を同じ一覧にし、
+ * dev-implementer（impl）の申告 files と danger-grep の files を同じ一覧にし、
  * 宣言外 0 件のまま shape だけを変える。micro は lite route の ci-check-lite 応答も含む。
  *
  * @param {'micro'|'complex'} shape
@@ -461,8 +522,6 @@ export function shapeOverrides(shape, { issue = 1 } = {}) {
   const impl = { status: 'DONE', task_id: `issue-${issue}`, files: [...files], summary: 's', concerns: [] };
   return {
     [`impl:serial:issue-${issue}`]: impl,
-    [`reimpl#1:serial:issue-${issue}`]: impl,
-    [`reimpl#2:serial:issue-${issue}`]: impl,
     'danger-grep': { risk: { ok: true, hits: [] }, files: [...files], diffhash: { hash: 'AAA', empty: false } },
     ...(shape === 'micro' ? { 'ci-check-lite': { status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [], waited_seconds: 0, poll_attempts: 0 } } : {}),
   };
@@ -507,7 +566,7 @@ export function devFlowResponder(overrides = {}, { issue = 1 } = {}) {
     // Validate の各回の pre-commit hook（commit-hook#<iter>）。既定は hook の無い repo（何も実行せず成功扱い）
     if (label.startsWith('commit-hook#')) return { hook: 'none', exit: null, tail: '', log: '' };
     // 実効 shape は realized diff の file 数だけで決まる（issue #676）。既定の 3 件 + AC 2 件 + type=fix →
-    // 'standard'（Evaluate 1 pass・full route）。micro / complex に倒したい test は files を override する。
+    // 'standard'（full route）。micro / complex に倒したい test は files を override する。
     if (label === 'danger-grep') {
       return { risk: { ok: true, hits: [] }, files: [...STANDARD_FILES], diffhash: { hash: 'AAA', empty: false } };
     }
@@ -519,15 +578,15 @@ export function devFlowResponder(overrides = {}, { issue = 1 } = {}) {
     // diffhash は既定で danger-grep（Diff triage）と同一ハッシュ 'AAA'（Diff triage 結果の再利用が発火）。
     // 不一致・失敗にしたいテストは override で個別に上書きする（mergeTierFacts() helper 参照）。
     if (label === 'merge-tier-facts') return mergeTierFacts();
+    // evaluator の call site は final-ac-reconcile（review の判定を使えない run の最終 tree の AC 判定）と
+    // security-clearance-final（Merge tier で新しく hit した危険クラスの解除）。既定は AC 2 件を inspection で達成・解除なし。
     if (agentType === 'dev-flow:evaluator') {
       return {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [],
-        feedback_level: 'implementation',
         ac_results: [
-          { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+          { ac_index: 0, gist: 'AC-1 の要旨', satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+          { ac_index: 1, gist: 'AC-2 の要旨', satisfied: true, verified_by: 'inspection', evidence: 'ok' },
         ],
-        security_clearance: [], concern_resolutions: [],
+        security_clearance: [],
       };
     }
     if (label.startsWith('diff-gate') || label.startsWith('diff-hash')) return { hash: 'AAA', empty: false };
@@ -685,7 +744,7 @@ function defaultPrIterateResponse(overrides, rounds, prHeadNow) {
  */
 export function makeDevFlowSandbox({ overrides = {}, issue = 1, workflow, extra = {} } = {}) {
   return makeRecordingSandbox(devFlowResponder(overrides, { issue }), {
-    workflow: workflow ?? (async () => ({ status: 'lgtm', iterations: 1, fixes_applied: 0 })),
+    workflow: workflow ?? prIterateStub(),
     args: devFlowArgs(issue),
     ...extra,
   });

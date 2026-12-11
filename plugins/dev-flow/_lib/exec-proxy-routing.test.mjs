@@ -49,8 +49,6 @@ const EXPECTED_DEV_FLOW = {
   'danger-grep': RO,
   // 敵対的 security review の対象判定（security-review-scope。読み取りのみ — 一時 index と worktree の外の一時ディレクトリ）
   'security-scope': RO,
-  'diff-hash-eval': RO,
-  'diff-hash-pr': RO,
   // local-verify を実行した tree / 最終 tree の diff hash（issue #863。exit 0 を最終 tree と突き合わせる）
   'diff-hash-local-verify#*': RO,
   'diff-hash-local-verify-final': RO,
@@ -63,10 +61,7 @@ const EXPECTED_DEV_FLOW = {
   'diff-hash-push-hook': RO,
   'merge-tier-facts': RO,
   'changed-files-final': RO,
-  'tree-diff-numstat': RO,
-  // post-eval green-fix 再評価（diff-triage / green-fix 差分の numstat）と Final reconcile の fix 差分 numstat
-  'green-fix-classify': RO,
-  'green-fix-numstat': RO,
+  // Final reconcile の fix 差分 numstat
   'fix-diff-numstat': RO,
   'issue-labels': RO,
   'cross-repo-artifacts': RO,
@@ -92,11 +87,11 @@ const EXPECTED_DEV_FLOW = {
   'visual-snapshots-start#*': RW,
   'visual-snapshots-wait#*': RW,
   'visual-snapshots-stop#*': RW,
-  // red→green の実証（issue #1226。redgreen は start の spawn）。テストを実行するので sandbox 内で動かす
+  // red→green の実証（issue #1226。redgreen-final は start の spawn）。テストを実行するので sandbox 内で動かす
   'rg-state-dir': RW,
-  'redgreen': RW,
-  'redgreen-wait#*': RW,
-  'redgreen-stop': RW,
+  'redgreen-final': RW,
+  'redgreen-final-wait#*': RW,
+  'redgreen-final-stop': RW,
   'reconcile-sync': RW,
   'journal-log': RW,
   'journal-log-failure': RW,
@@ -248,11 +243,11 @@ test('[exec-proxy-routing] dev-flow.js: local-verify は bare 名 `local-verify 
 test('[exec-proxy-routing] dev-flow.js: redgreen-verify は bare 名 `redgreen-verify state-dir|start|wait|stop` で dev-runner-haiku から起動する', async () => {
   const calls = await runDevFlowScenario('redgreen-stop');
   const rg = calls.filter((c) => c.label === 'rg-state-dir' || c.label.startsWith('redgreen'));
-  assert.deepEqual(rg.map((c) => c.label), ['rg-state-dir', 'redgreen', 'redgreen-wait#1', 'redgreen-stop']);
+  assert.deepEqual(rg.map((c) => c.label), ['rg-state-dir', 'redgreen-final', 'redgreen-final-wait#1', 'redgreen-final-stop']);
   const stateDir = '/tmp/rg-state';
   const forms = [
     '\nredgreen-verify state-dir',
-    `\nredgreen-verify start --state-dir ${stateDir} --commands /tmp/test-commands-Stub01/commands.json /tmp/wt 't.test.mjs' 'src/x.ts'`,
+    `\nredgreen-verify start --state-dir ${stateDir} --base origin/main --commands /tmp/test-commands-Stub01/commands.json /tmp/wt 't.test.mjs' 'src/x.ts'`,
     `\nredgreen-verify wait --state-dir ${stateDir} --wait-sec 450`,
     `\nredgreen-verify stop --state-dir ${stateDir}`,
   ];

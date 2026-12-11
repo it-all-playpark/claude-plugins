@@ -1,6 +1,6 @@
 # i dev-flow Pipeline Atlas
 
-GitHub issue から LGTM までを 8 phase で駆動する `dev-flow` の実処理を図で示す。
+GitHub issue から LGTM までを 7 phase で駆動する `dev-flow` の実処理を図で示す。
 すべて実装ソース（`plugins/dev-flow/.claude/workflows/dev-flow.js` /
 `plugins/dev-flow/.claude/workflows/dev-flow-evaluate.js` /
 `plugins/dev-flow/.claude/workflows/dev-flow-finalize.js` /
@@ -28,13 +28,15 @@ GitHub issue から LGTM までを 8 phase で駆動する `dev-flow` の実処�
 wrapper skill が worktree へ `EnterWorktree` で入り（無ければ Claude Code が作る）、その中で `dev-flow-prerun` が
 作業ブランチへ付け替えた上で、dynamic workflow `dev-flow-run` を起動する。phase 遷移とループは workflow script が JS で保持し、中間 state は外部 JSON ではなく
 script 変数と `workflow()` の引数・返り値に持つ。`dev-flow.js` が持つ phase・起動する工程の workflow と新しい処理の
-置き場所は [`.claude/rules/dev-flow.md`](../.claude/rules/dev-flow.md) に従う。4〜5（Evaluate 後の Validate と green-fix の再評価を含む）は
-`workflow('dev-flow:dev-flow-evaluate-run')`（`dev-flow-evaluate.js`）が持ち、親はその返り値の state で 6 に進む。
-pr-iterate の後の 7〜8 と終端サマリーの投稿は `workflow('dev-flow:dev-flow-finalize-run')`（`dev-flow-finalize.js`）が持ち、
-その返り値が dev-flow の返り値になる。評価ループの状態は `dev-flow-evaluate` の中だけで持ち、親は途中経過で判定しない。
-Validate と共有する実装 spawn・test ⇄ green-fix ループは `_lib/implement-loop.mjs` を両方の workflow に inline する。
+置き場所は [`.claude/rules/dev-flow.md`](../.claude/rules/dev-flow.md) に従う。4（Diff triage）は
+`workflow('dev-flow:dev-flow-evaluate-run')`（`dev-flow-evaluate.js`）が持ち、親はその返り値の state で 5 に進む。
+pr-iterate の後の 6〜7 と終端サマリーの投稿は `workflow('dev-flow:dev-flow-finalize-run')`（`dev-flow-finalize.js`）が持ち、
+その返り値が dev-flow の返り値になる。
 
-まず概観を示し、続いて 8 phase を 1 phase 1 節で展開する。
+受入条件・危険クラス・concern の判定は PR の後の review（pr-iterate の `pr-reviewer`）が持つ。review が見つけた未達と指摘は
+同じ pr-iterate の fix に回り、PR の前に実装へ差し戻すループは持たない。判定の結果は Final reconcile が ledger と PR 本文に反映する。
+
+まず概観を示し、続いて 7 phase を 1 phase 1 節で展開する。
 
 ### 1.1 概観
 
@@ -46,10 +48,9 @@ flowchart TD
     S --> I["2. Implement"]
     I --> V["3. Validate"]
     V --> SF["4. Diff triage"]
-    SF --> E["5. Evaluate"]
-    E --> R["6. PR"]
-    R --> FR["7. Final reconcile"]
-    FR --> MT["8. Merge tier"]
+    SF --> R["5. PR"]
+    R --> FR["6. Final reconcile"]
+    FR --> MT["7. Merge tier"]
     MT --> HU["merge は常に人間"]
 
     S -.->|"fail-closed"| AB["throw / workflow abort"]
@@ -57,7 +58,7 @@ flowchart TD
     S -.->|"analyze ゲート（Setup 末尾）:<br/>prerun analyze 失敗 / AC 空 /<br/>comment 矛盾 / Jev 未確定"| NC["needs_clarification<br/>worktree は保持"]
     I -.->|"NEEDS_CONTEXT"| NC
     SF -.->|"risk 欠落・実行不能"| FC["fail-closed<br/>merge tier HOLD 強制"]
-    E -.->|"dev-flow-evaluate-run の throw /<br/>返り値の形が不正"| EH["HOLD・PR は作らない<br/>(評価できなかった。handoff は親が 1 回)"]
+    SF -.->|"dev-flow-evaluate-run の throw /<br/>返り値の形が不正"| EH["HOLD・PR は作らない<br/>(handoff は親が 1 回)"]
 ```
 
 破線は正常系から外れる経路。`needs_clarification` は worktree を保持したまま返るので、
@@ -178,10 +179,10 @@ flowchart TD
 format / lint はこの phase の責務外で、test の結果だけを見る。
 `GREEN_MAX` 到達時は red のまま次へ進むが、未解消の状態は merge tier が HOLD で受け止める。
 
-4〜5 は `dev-flow-evaluate-run` の中で走る。親は Validate までの state と実装 spawn に足す注記を引数で渡し
+4 は `dev-flow-evaluate-run` の中で走る。親は Validate までの state を引数で渡し
 （`_lib/stage-contract.mjs` の `EVALUATE_ARGS_SPEC`。子は形が違えば throw）、子の返り値（`EVALUATE_RESULT_SPEC`）を確かめてから
-PR へ進む。子の throw・形の不正な返り値は評価を通ったものとして扱わず、PR を作らずに HOLD で終える
-（返り値の `status: evaluate_failed` と log に評価できなかったことを出し、journal handoff は親が 1 回だけ行う）。
+PR へ進む。子の throw・形の不正な返り値は Diff triage を通ったものとして扱わず、PR を作らずに HOLD で終える
+（返り値の `status: evaluate_failed` と log に出し、journal handoff は親が 1 回だけ行う）。
 
 ### 1.5 Diff triage
 
@@ -190,9 +191,10 @@ flowchart TD
     IN["test green"] --> C1["diff-triage.sh<br/>統合 exec-proxy・1 呼び出し"]
     C1 --> C2["ephemeral・宣言外を count から除外"]
     C2 --> C3["classifyShape(req, realizedCount, lineStats)<br/>EFFECTIVE_SHAPE 確定"]
-    C3 --> C5{"micro かつ<br/>evalForced=false ?"}
-    C5 -->|no| OUT["Evaluate へ<br/>standard=1 パス / complex・強制条件のある micro=EVAL_MAX"]
-    C5 -->|yes| ONE["Evaluate へ<br/>1 パス（lite route の候補）"]
+    C3 --> C4["判定役が確かめる項目を ledger に積む<br/>SEC / TESTSURF seed・concern"]
+    C4 --> C5{"micro かつ<br/>evalForced=false ?"}
+    C5 -->|no| OUT["PR へ<br/>フル経路（pr-iterate）"]
+    C5 -->|yes| ONE["PR へ<br/>lite route の候補"]
 
     C1 -.->|"risk 欠落・実行不能"| FC["fail-closed<br/>SEC 全 unchecked → HOLD"]
 ```
@@ -201,83 +203,76 @@ flowchart TD
 diffhash / lines（ファイルごとの追加・削除行数。untracked は `wc -l`）を 1 回で返す。フィールドごとに失敗セマンティクスが分かれており、**risk の欠落だけは
 fail-closed** で SEC seed を全 unchecked にして merge tier を HOLD へ倒す（軸A invariant）。
 
-Evaluate は全 shape で走る。`evalForced`（Evaluate の強制条件）が true になる条件は次のいずれか。micro は
-`evalForced` が true だと差し戻しループを回し、lite route に入らない。
+`evalForced`（フル経路の強制条件）が true になる条件は次のいずれか。micro は `evalForced` が true だと lite route に
+入らず、PR の後に pr-iterate（review ⇄ fix と security review）を通る。
 
 - danger-grep hit / test-weakening 検出 / plan 宣言外の変更
 - green-fix が発生した / dev-implementer が null を返して task を落とした
 
-### 1.6 Evaluate
+この phase は判定をしない。判定役（PR の後の review）が確かめる項目を ledger に積むだけで、積んだ項目は nested pr-iterate の
+引数 `judgement`（AC ごとの actor・観測型・危険クラス・test-weakening の検出・concern）で review に渡る。危険クラスと
+test-weakening の seed を解除できるのは、ここで判定役に渡したものだけ（fail-closed の seed は判定が何を返しても解除しない）。
+宣言 `visual_snapshots` のある run は、この phase が基準画像を撮り直す。
+
+### 1.6 PR
 
 ```mermaid
 flowchart TD
-    IN["Diff triage 完了"] --> E1["evaluator<br/>standard・強制条件の無い micro=1 パス / それ以外=EVAL_MAX"]
-    E1 --> E2{"verdict"}
-    E2 -->|"fail: design"| E3["dev-implementer へ fix_feedback 付きで再 spawn（reimpl#i）<br/>DESIGN_REPLAN_MAX で cap"]
-    E3 --> E1
-    E2 -->|"fail: impl"| E4["同じく reimpl#i<br/>未解消 critical を最優先"]
-    E4 --> E1
-    E2 -->|pass| A0{"agent AC が satisfied:false ?"}
-    A0 -->|"yes（AGENT_AC_REIMPL_MAX まで。standard も延長）"| E5["reimpl#i（fix_feedback に AC-n 未達）"]
-    E5 --> E1
-    A0 -->|"no / 上限到達"| P0{"reimpl#i が 1 回以上 ?"}
-    P0 -->|no| OUT["PR へ"]
-    P0 -->|yes| P1["test#post-eval-i（フルテスト 1 回）<br/>red → green-fix#post-eval-i / GREEN_MAX"]
-    P1 --> OUT
-```
-
-standard は 1 パスのみで差し戻さない。未解消の critical は merge tier の HOLD が担保する。
-例外は agent AC（`_lib/ac-actor.mjs` が `（人手）`・staging・本番・外部サービス・issue へのコメント以外と分類した AC）の
-未達で、AC の ledger item は既定 gate_policy では advisory のため ledger 収束では拾えない。shape と gate_policy に依らず
-`AGENT_AC_REIMPL_MAX` 回まで差し戻して再評価し、それでも未達なら merge tier の `ac_agent_unsatisfied`（取りこぼし）で
-HOLD にする。human AC の未達は差し戻さず `ac_human_pending`（人手 AC 待ち）で HOLD にする。
-reimpl が 1 回以上走った run だけ、PR 前にフルテストを再実行する（Evaluate 内は AC ごとの redgreen-verify しか
-走らず、reimpl が AC 対象外のテストを壊しても Validate では捕まらないため）。red は Validate と同じ green-fix
-ループ（`tests:'error'` は green-fix しない）。ここでの green-fix は evaluator が再評価しないので、
-Evaluate 時点から tree が変わったことによる `eval_staleness=hash_mismatch` の HOLD（差分ファイル一覧つき）で
-テスト弱体化の監査を人間に委ねる。reimpl 0 回の run は spawn しない。
-
-### 1.7 PR
-
-```mermaid
-flowchart TD
-    IN["Evaluate 完了"] --> R1["diff-hash 比較<br/>不一致なら stale-eval"]
-    R1 --> R2["pr-artifacts で commit message / PR body 確定<br/>haiku が verbatim 転写 + git commit / push / gh pr create"]
+    IN["Diff triage 完了"] --> R2["pr-artifacts で commit message / PR body 確定<br/>（受入条件は全件「未検証」）<br/>haiku が verbatim 転写 + git commit / push / gh pr create"]
     R2 --> R4{"LITE ?<br/>micro かつ evalForced=false<br/>かつ danger clean<br/>かつ ci の AC なし<br/>かつ security review 対象外"}
     R4 -->|yes| LITE["lite route<br/>pr-reviewer 1-pass → ci-check"]
-    R4 -->|no| FULL["workflow: pr-iterate"]
+    R4 -->|no| FULL["workflow: pr-iterate<br/>full review が判定も返す"]
     LITE -->|"clean かつ CI green"| OUT["Final reconcile へ"]
     LITE -->|"blocking finding<br/>CI 非 green"| FULL
     FULL --> OUT
 ```
 
-nested 起動する `pr-iterate` には issue の acceptance criteria と
+nested 起動する `pr-iterate` には issue の acceptance criteria と、判定の依頼（`judgement`: AC ごとの actor・観測型、
+Diff triage が検出した危険クラスと test-weakening、未解消の concern、構成の変化の図）と、
 nested context（cwd / head_ref / repo / epoch）と、security review を回す CLI の opt-in（`security_reviewer`）を渡す。
+full review（round 1 と、critical を直した後の取り直し）は指摘に加えて判定（AC ごとの結果・seed の解除・concern の解消・
+図の照合・人間が決める論点）を返し、pr-iterate の返り値の `judgement` で親に戻る。PR 作成時の本文は受入条件を全件「未検証」で
+作り、Final reconcile が判定の結果で作り直す。lite route の 1-pass review は判定を返さない。
 対象判定は渡さない（pr-iterate が自分で取る）。Diff triage は merge-base と作業ツリーの diff を `security-review-scope --working-tree`
 で判定し、全ファイルが決定論の許可リスト（指示ファイルでない文書・テスト）に当たる run だけが対象外 — lite route に
 入れるのもこの run だけ。
 
-### 1.8 Final reconcile
+### 1.7 Final reconcile
 
 ```mermaid
 flowchart TD
-    IN["pr-iterate 終端"] --> F0{"fixes_applied が 1 以上 ?"}
-    F0 -->|no| FSKIP["skipped<br/>Validate red なら落ちたファイルだけ 1 回再実行<br/>(flake 候補の開示のみ。HOLD は外さない)"]
+    IN["pr-iterate 終端"] --> J0["review の判定を ledger へ<br/>SEC / TESTSURF seed の解除・concern の解消・<br/>人間が決める論点（escalate）"]
+    J0 --> F0{"fixes_applied が 1 以上 ?"}
+    F0 -->|no| FSKIP["tree は Validate のまま<br/>Validate red なら落ちたファイルだけ 1 回再実行<br/>(flake 候補の開示のみ。HOLD は外さない)"]
     F0 -->|yes| F1["worktree を PR 最終 HEAD へ ff-sync"]
     F1 --> F2["test suite 再実行<br/>red なら落ちたファイルだけ 1 回再実行<br/>(flake 候補の開示のみ。HOLD は外さない)"]
     F2 --> F3["changed-files-final で<br/>宣言外を再判定"]
-    F3 --> F4["final AC reconcile"]
-    FSKIP --> OUT["Merge tier へ"]
-    F4 --> OUT
+    FSKIP --> A0{"review の判定が<br/>fix の後のもので全 AC そろう ?"}
+    F3 --> A0
+    A0 -->|yes| A1["review の判定を最終 tree の判定に使う"]
+    A0 -->|"no（fix が入った・lite route・判定が欠けた）<br/>かつ最終 tree のテストが green"| A2["final-ac-reconcile（evaluator）"]
+    A0 -->|"no かつテストが red / 取れない"| A3["最終 tree の判定なし<br/>fix の前の判定があれば未達の内訳にだけ使う"]
+    A1 --> RG["redgreen-final<br/>test で確かめた AC を最終 tree で red→green 実証"]
+    A2 --> RG
+    RG --> SY["PR 本文を判定の結果で作り直す（ac-checkbox-sync）"]
+    A3 --> SY
+    SY --> OUT["Merge tier へ"]
 ```
+
+受入条件の判定の出どころは返り値の `ac_judged_by`（`review` / `final` / `stale` / `null`）に残る。review の判定を
+最終 tree の判定に使うのは、判定の後に fix が入っておらず、ci 以外の全 AC に根拠つきの結果が 1 件ずつある run だけ
+（`_lib/review-judgement.mjs` の `reviewJudgementAcSource`）。agent AC（`_lib/ac-actor.mjs` が `（人手）`・staging・本番・
+外部サービス・issue へのコメント以外と分類した AC）の未達は merge tier の `ac_agent_unsatisfied`、human AC の未達は
+`ac_human_pending`（人手 AC 待ち）で HOLD にする。観測型 AC と test で確かめたと返した AC は、最終 tree で red→green を
+実証できたときだけ達成として扱う。
 
 `changed-files-final` の結果は Merge tier へ持ち越され、同一 tree に対する再実行を skip する。
 
-### 1.9 Merge tier
+### 1.8 Merge tier
 
 ```mermaid
 flowchart TD
-    IN["Final reconcile 完了"] --> M0["merge-tier-facts<br/>(diff-hash / danger-grep / changed-files /<br/>gh pr view / head tree / gh pr checks を 1 spawn)"]
+    IN["Final reconcile 完了"] --> M0["merge-tier-facts<br/>(diff-hash / danger-grep / changed-files /<br/>gh pr view / gh pr checks を 1 spawn)"]
     M0 --> M1["danger 再 reconcile<br/>one-shot security clearance"]
     M1 --> M2["classifyMergeTier"]
     M2 --> M3["終端サマリを PR へ投稿"]
@@ -303,7 +298,7 @@ realized diff のファイル数（ephemeral・宣言外を除外した数）・
 した場合は例外なく complex へ落ちる安全弁が効く。floor を通過した run だけ、行数が全ファイル分取れていれば
 差分の中身で下げ方向に補正する（docs と対応本番ありのテストを数えない / 削除主体なら 1 段下げ / complex は
 追加 100 行超のときだけ。テストだけの run は補正しない）。micro の LITE 経路に対する意味的リスクの安全網は
-Evaluate の強制条件（danger-grep / testsurf / green-fix / dropped task / 宣言外変更 / UI 接触）が担う。
+フル経路の強制条件（danger-grep / testsurf / green-fix / dropped task / 宣言外変更）が担う。
 
 ```mermaid
 flowchart TD
@@ -329,13 +324,11 @@ flowchart TD
     CX --> ES
 ```
 
-### 3 tier の経路差
+### shape による経路の差
 
-| shape | Implement | Evaluate | merge tier |
-| --- | --- | --- | --- |
-| `micro` | Setup 末尾の analyze ゲート直後に issue から単一 task の plan を合成（`implement#synth-plan`）→ Implement で `dev-implementer` を 1 spawn | 1 パスのみ（standard と同じ）。強制条件（danger-grep hit 等。`evalForced`）があれば差し戻し loop（`EVAL_MAX` 上限） | `REVIEW` / `HOLD` |
-| `standard` | 同上 | 1 パスのみ。差し戻しなし。未解消 critical は merge tier HOLD で担保。agent AC の未達だけは `AGENT_AC_REIMPL_MAX` 回まで延長して差し戻す | `REVIEW` / `HOLD` |
-| `complex` | 同上 | 差し戻し loop（`EVAL_MAX` 上限、design 差し戻しは `DESIGN_REPLAN_MAX` まで。差し戻し先は同じ `dev-implementer`） | `REVIEW` / `HOLD` |
+Implement は全 shape で同じ（Setup 末尾の analyze ゲート直後に issue から単一 task の plan を合成し
+（`implement#synth-plan`）、`dev-implementer` を 1 spawn）。PR の前の工程にも shape による差は無く、merge tier は
+どの shape でも `REVIEW` / `HOLD`。shape が変えるのは PR phase の経路だけ。
 
 micro のうち `evalForced=false` かつ danger clean かつ ci の AC（`ci_verify` の check で判定する AC。
 `CI_AC_INDEXES`）を持たず、敵対的 security review の対象外（merge-base 基準の diff が許可リストだけ）のものだけが
@@ -362,6 +355,12 @@ GitHub の PR の base / head の sha で取り、引数では受け取らない
 今の head と一致したときだけ LGTM にする。critical / major は fix に回し（同じ指摘の反復は stuck）、worktree の外を
 指す指摘・diff を取れない・review が結果を返さない・head 不一致は `security_unresolved` で終端する。終端サマリーには
 指摘の件数だけを載せる。
+
+dev-flow からの nested 起動で `args.judgement` を受けた run は、full review（round 1 と、critical を直した後の取り直し）が
+指摘に加えて判定を返す（単体起動は判定を求めない。fix delta の round は取り直さない）。agent AC を未達と判定したのに
+critical / major の指摘が無い review には、未達を major の指摘として足して fix に回す。human AC の未達と、実行環境に
+届かない未達（`unreachable_env`）は fix に回さない。正確性ではなく人間が決める論点（`escalations`）も fix に回さず、
+dev-flow が HOLD にする。
 
 ```mermaid
 flowchart TD
@@ -442,7 +441,7 @@ flowchart TD
 | `danger_unresolved` | danger-grep hit 未解消 | |
 | `breaking_structured` | `breaking_change=true`（構造化判定） | keyword 単独 hit は不採用 |
 | `escalate` | ESCALATE-TO-HUMAN 項目あり | |
-| `ac_agent_unsatisfied` | agent AC が差し戻し上限後も未達（取りこぼし） | |
+| `ac_agent_unsatisfied` | agent AC が review ⇄ fix を抜けても未達（取りこぼし）。local-verify・AC コマンドが差し戻し上限後も失敗した run を含む | |
 | `ac_human_pending` | 人手 AC 待ち（worktree 外作業・実行環境に届かない検証を要する AC が未達） | |
 | `ac_ci_pending` | ci の AC が pr-iterate の LGTM 後の待ちで success にならない（CI 判定待ち） | |
 | `merge_facts_dropped` | merge-tier-facts の応答から danger-grep の結果（`risk.value`）が落ちた | danger-grep 自体は実行済みの可能性あり。security 未検証として扱う |
@@ -455,7 +454,6 @@ flowchart TD
 | `test_runner_changed` | Validate か Final reconcile の test#final の `run-tests` が `changed_runners`（中身が base と違う・base に無い `tests/run-*.sh`）を返した | gate_policy に依らず人間確認。reason にパスを載せる。opt-out を持たない |
 | `final_ac_unavailable` | Final AC reconcile 判定不能 | |
 | `iterate_non_lgtm` | pr-iterate が `lgtm` 以外で終端 | |
-| `hash_mismatch` | `eval_staleness = hash_mismatch` | 評価済み tree と merge 対象 tree の乖離 |
 | `testsurf_uncleared` | test-weakening 未クリア | |
 | `mergeable_conflicting` | base branch と conflict（`CONFLICTING` / `DIRTY`） | `UNKNOWN` は fail-open |
 | `pr_closes_missing` | PR body に `Closes #<issue>` 行が無く、本文の再投入も失敗 | 決定論再チェックで解消しうる |
@@ -471,7 +469,6 @@ flowchart TD
 | AC 未達 | `acceptance_criteria` が `satisfied:false` |
 | Final AC reconcile 判定不能 | agent null / schema 不一致 / evidence 不足 |
 | pr-iterate 非 LGTM 終端 | review ⇄ fix loop が LGTM 未到達 |
-| `eval_staleness = hash_mismatch` | 評価済み tree と merge 対象 tree の乖離 |
 | base branch conflict | `mergeStateStatus=DIRTY` / `mergeable=CONFLICTING` |
 | danger-grep 実行不能 | security 未検証のまま出荷しない fail-closed |
 | 敵対的 security review 未 clear | 信頼境界をまたぎうる変更を critical / major が残ったまま出荷しない。対象判定できない入力は対象 |
@@ -479,8 +476,6 @@ flowchart TD
 `mergeable` が `UNKNOWN` の場合や proxy 失敗は fail-open で、definitive な `CONFLICTING` / `DIRTY` の
 ときだけ HOLD する。breaking の keyword scan 単独ヒットは HOLD 理由に採用せず、構造化判定
 `breaking_change=true` と組み合わさったときだけ blocking になる（単独ヒットは可視化のみ）。
-evaluator が `verdict=fail` のまま PR へ進んだ run も同じ扱いで、開示行だけが reasons に入り
-tier は動かない。
 
 ---
 
@@ -492,12 +487,9 @@ tier は動かない。
 
 | 定数 | 値 | 効く場所 |
 | --- | --- | --- |
-| `EVAL_MAX` | 10 | complex の evaluate 差し戻しループ |
-| `EVAL_STUCK` | 2 | 同一 topic 反復での design churn 打ち切り |
-| `DESIGN_REPLAN_MAX` | 2 | design 差し戻し（replan + reimpl）の hard cap |
-| `GREEN_MAX` | 3 | Validate と Evaluate 差し戻し後の PR 前再テストの test green 差し戻し |
+| `GREEN_MAX` | 3 | Validate の test green 差し戻し |
 | `BLOCK_MAX` | 2 | BLOCKED 由来の再計画 |
-| `AGENT_AC_REIMPL_MAX` | 2 | agent AC の未達を理由にした evaluate 差し戻し（standard も延長） |
+| `AGENT_AC_REIMPL_MAX` | 2 | Validate の local-verify・AC コマンドの失敗を理由にした差し戻し（両者で共有） |
 | `REVIEW_STUCK` | 2 | pr-iterate の同一 topic 反復での stuck 判定 |
 | `CI_WAIT_CEILING_SECONDS` | 300 | pr-iterate の CI pending 待ち（script 側 check-ci --wait ループ）の nominal 総待機上限（秒）の既定値。prerun が base branch の CI 所要時間から決めた `args.ci_wait_ceiling_seconds`（300〜900）があればそちらを使う |
 
@@ -513,9 +505,9 @@ pr-iterate の `MAX`（review ⇄ fix 反復、既定 10）は `args.max_iterati
 
 | agent | 役割 | model / effort |
 | --- | --- | --- |
-| `dev-implementer` | plan+impl 統合実装（全 shape の唯一の実装 agent。Implement・BLOCKED 再実装・green-fix・evaluator 差し戻しを担う） | opus / high |
-| `evaluator` | 実装品質ゲート | opus / medium |
-| `pr-reviewer` | PR レビュー | opus / high |
+| `dev-implementer` | plan+impl 統合実装（全 shape の唯一の実装 agent。Implement・BLOCKED 再実装・green-fix・Validate と PR phase の差し戻しを担う） | opus / high |
+| `evaluator` | 最終 tree の判定（`final-ac-reconcile`: review の判定を使えない run の受入条件 / `security-clearance-final`: Merge tier の danger 再 reconcile） | opus / medium |
+| `pr-reviewer` | PR レビューと、dev-flow から頼まれた判定（受入条件・seed の解除・concern・図の照合・人間が決める論点） | opus / high |
 | `security-reviewer` | 敵対的 security review（LGTM の前。PR 全 diff を worktree の外で読み取り専用に読む） | opus / high |
 | `pr-fixer` | pr-iterate の fix（`fix#i` / `fix#i-retry`。maxTurns 100） | opus / medium |
 | `dev-runner` | Setup 末尾の analyze ゲート後の `analyze-clarify#N`（missing_context 生成。ゲートが引いたときだけ）と `ac-observational#N`（全 AC の観測型の分類。ゲート通過後に毎 run 1 回） | sonnet / high |

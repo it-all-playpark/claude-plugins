@@ -1,15 +1,14 @@
-// repo が "dev-flow".visual_snapshots を宣言した run で、dev-flow-evaluate が Evaluate の各評価の前に基準画像を撮り直す経路を
+// repo が "dev-flow".visual_snapshots を宣言した run で、dev-flow-evaluate が PR を作る前に基準画像を撮り直す経路を
 // VM 実行で pin する（issue #1410）。
 //
 // worktree は一時の git repo で、撮影に関わる exec-proxy（worktree-diff-hash / local-verify start・wait・stop / PNG の一覧の
 // git merge-base・git diff）は prompt の最終行のコマンドをその repo に対して実際に実行する。宣言コマンドは stub の shell コマンド
 // （src/x.ts の中身を基準画像に写す — source が変わったときだけ PNG が変わる）、pg-broker は LOCAL_VERIFY_PG_BROKER の stub。
 // 実装（dev-implementer）の変更は、stub が repo のファイルを書き換えて表す。それ以外の proxy は既定の応答のまま。
-//   (C)  宣言のある run は eval#1 の前に撮影し、PNG は評価される tree に入る。PR 直前の diff hash の照合は一致する
-//   (R)  評価の差し戻しで tree が変わったら次の評価の前に撮り直す (S) 変わらなければ撮らない
+//   (C)  宣言のある run は PR を作る前に撮影し、PNG は PR に入る tree に入る。宣言と撮影した tree は nested pr-iterate に渡る
 //   (N)  宣言の無い run は撮らない
-//   (O)  コマンドが paths の外を書き換えたら、それも PNG も評価される tree と PR に入れず、理由を「画面の変化」に出す
-//   (F*) コマンドの失敗（exit 非 0・timeout・DB を確保できない）は表示だけ。PNG を入れず、評価と PR は続け、merge tier は変えない
+//   (O)  コマンドが paths の外を書き換えたら、それも PNG も PR に入れず、理由を「画面の変化」に出す
+//   (F*) コマンドの失敗（exit 非 0・timeout・DB を確保できない）は表示だけ。PNG を入れず、PR は続け、merge tier は変えない
 //   (B)  一覧は origin/<base> と HEAD の merge-base から作る。分岐後に base 側だけで変わった基準画像は出さない（issue #1474）
 //   (G)  shape の判定の glob（_lib/diff-triage.mjs）と、撮影の後始末・PNG の一覧が使う git の pathspec が同じファイルに一致する
 
@@ -20,7 +19,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 import { withoutVisualSnapshotPngs } from './diff-triage.mjs';
 import { PR_BODY_VISUAL_HEADING } from './pr-artifacts.mjs';
 import { VISUAL_SNAPSHOTS_UNRESTORED_NOTE, visualSnapshotsOutcome, visualSnapshotsReport } from './visual-snapshots.mjs';
@@ -66,14 +65,15 @@ const declaration = (command = CAPTURE, o = {}) => ({
   command, db: { engine: 'postgres', version: '17' }, env: 'E2E_EXTERNAL_DATABASE_URL', timeout_seconds: 60, paths: ['tests/visual'], ...o,
 });
 
-// AC-1（agent の AC）を未達と返す eval（差し戻しを 1 回起こす）
-const EVAL_AC1_UNSATISFIED = {
-  verdict: 'fail', total: 50, threshold: 80, feedback: [], feedback_level: 'implementation',
-  ac_results: [{ ac_index: 0, satisfied: false, verified_by: 'inspection', evidence: '未実装' }, { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' }],
-  security_clearance: [], concern_resolutions: [],
+// AC-1（agent の AC）を未達と返す review の判定（撮影の成否と別の HOLD 理由を持つ run）
+const REVIEW_AC1_UNSATISFIED = {
+  ac_results: [
+    { ac_index: 0, gist: 'AC-1 の要旨', satisfied: false, verified_by: 'inspection', evidence: '未実装' },
+    { ac_index: 1, gist: 'AC-2 の要旨', satisfied: true, verified_by: 'inspection', evidence: 'ok' },
+  ],
 };
 
-async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, setup = () => {} } = {}) {
+async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, setup = () => {}, judgement = {} } = {}) {
   const fx = makeWorktree();
   const { wt } = fx;
   // Implement: 実装が source を書き換えた（未コミット）
@@ -97,7 +97,13 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   };
   const trees = {};
   const tree = (key) => (call) => { const out = execJson(call); (trees[key] ??= []).push(out.hash); return out; };
-  const real = { 'diff-hash-eval': tree('eval'), 'diff-hash-pr': tree('pr'), 'visual-snapshots-merge-base': execLines, 'visual-snapshots-list': execLines };
+  // PR に入る tree（phase PR の git add -A が stage するもの）: PR 作成の proxy が呼ばれた時点の worktree の tree を実際に取る
+  const prCreate = () => {
+    const r = spawnSync('worktree-diff-hash', [wt, 'origin/main'], { encoding: 'utf8', env: procEnv, timeout: TIMEOUT });
+    (trees.pr ??= []).push(JSON.parse(r.stdout.trim().split('\n').at(-1)).hash);
+    return { pr_url: 'http://x', pr_number: 1, committed: true };
+  };
+  const real = { 'pr#1': prCreate, 'visual-snapshots-merge-base': execLines, 'visual-snapshots-list': execLines };
   for (let n = 1; n <= 4; n++) {
     real[`diff-hash-snapshot#${n}`] = tree('before');
     real[`diff-hash-snapshot-after#${n}`] = tree('after');
@@ -105,8 +111,12 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
     real[`visual-snapshots-stop#${n}`] = execJson;
     for (let k = 1; k <= 3; k++) real[`visual-snapshots-wait#${n}.${k}`] = execJson;
   }
+  // nested pr-iterate に渡った引数（宣言と、基準画像を最後に撮影できた tree）
+  const stub = prIterateStub({ judgement });
+  let prArgs = null;
   const { ctx, calls, logs } = makeDevFlowSandbox({
     overrides: { ...real, ...overrides },
+    workflow: async (name, wargs) => { prArgs = wargs; return stub(name, wargs); },
     extra: { args: devFlowArgs(1, { worktree: wt, ...(visualSnapshots ? { visual_snapshots: visualSnapshots } : {}) }) },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
@@ -115,10 +125,10 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   const labels = calls.map((c) => c.label);
   const at = (label) => labels.indexOf(label);
   const prBody = calls.find((c) => c.label === 'pr#1')?.prompt ?? '';
-  // PR に入る tree（phase PR の git add -A が stage するもの）= PR 直前の worktree の tree と origin/main の差分
+  // PR に入る tree と origin/main の差分
   const prTree = trees.pr?.at(-1) ?? null;
   const prFiles = prTree ? git(wt, 'diff', '--name-only', 'origin/main', prTree).split('\n').filter(Boolean) : null;
-  return { ...fx, result, calls, logs, labels, at, trees, prBody, prTree, prFiles };
+  return { ...fx, result, calls, logs, labels, at, trees, prBody, prTree, prFiles, prArgs };
 }
 
 const captureStarts = (labels) => labels.filter((l) => l.startsWith('visual-snapshots-start#'));
@@ -128,61 +138,31 @@ const visualSection = (prBody) => {
 };
 const holdCodes = (result) => JSON.stringify(result.merge_tier_hold_reasons ?? []);
 
-test('[visual-snapshots-routing] (C) 宣言のある run は eval#1 の前に撮影し、変わった PNG は評価される tree に入る。PR 直前の diff hash の照合は一致し HOLD にならない', async () => {
+test('[visual-snapshots-routing] (C) 宣言のある run は PR を作る前に撮影し、変わった PNG は PR に入る tree に入る。宣言と撮影した tree は nested pr-iterate に渡る', async () => {
   const r = await run();
   assert.deepEqual(captureStarts(r.labels), ['visual-snapshots-start#1']);
-  // tree を取る → 撮影（start → wait → stop）→ 評価の diff hash → eval#1 の順
-  assert.ok(r.at('diff-hash-snapshot#1') < r.at('visual-snapshots-start#1') && r.at('visual-snapshots-stop#1') < r.at('diff-hash-eval') && r.at('diff-hash-eval') < r.at('eval#1'), r.labels.join(', '));
+  // tree を取る → 撮影（start → wait → stop）→ PR 作成の順。判定役（evaluator）は PR の前に起動しない
+  assert.ok(r.at('diff-hash-snapshot#1') < r.at('visual-snapshots-start#1') && r.at('visual-snapshots-stop#1') < r.at('pr#1'), r.labels.join(', '));
+  assert.ok(!r.calls.some((c) => c.agentType === 'dev-flow:evaluator'), r.labels.join(', '));
   // start には Setup で検証した宣言を渡し、head の worktree で実行する
   const start = r.calls.find((c) => c.label === 'visual-snapshots-start#1');
   assert.ok(start.prompt.split('\n').at(-1).startsWith(`local-verify start --worktree '${r.wt}' --state-dir '${r.wt}/.devflow-tmp/visual-snapshots' `), start.prompt);
   assert.equal(start.agentType, 'dev-flow:dev-runner-haiku');
 
-  // 撮影が書き換えた PNG は worktree に残り、評価された tree（撮影前の tree とは別）に入っている
+  // 撮影が書き換えた PNG は worktree に残り、PR に入る tree（撮影前の tree とは別）に入っている
   assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v2\n');
-  assert.notEqual(r.trees.eval[0], r.trees.before[0], '評価される tree が撮影前の tree のまま');
-  assert.deepEqual(git(r.wt, 'diff', '--name-only', r.trees.before[0], r.trees.eval[0]).split('\n'), ['tests/visual/home.png']);
-
-  // Evaluate と PR の間の diff hash の照合はそのまま成り立つ
-  assert.equal(r.prTree, r.trees.eval.at(-1), 'PR 直前の tree が評価された tree と一致しない');
-  assert.equal(r.result.eval_staleness, 'none');
-  assert.ok(!holdCodes(r.result).includes('hash_mismatch'), holdCodes(r.result));
+  assert.notEqual(r.prTree, r.trees.before[0], 'PR に入る tree が撮影前の tree のまま');
+  assert.deepEqual(git(r.wt, 'diff', '--name-only', r.trees.before[0], r.prTree).split('\n'), ['tests/visual/home.png']);
   assert.deepEqual(r.prFiles, ['src/x.ts', 'tests/visual/home.png']);
 
-  // evaluator には、paths の下の PNG がパイプラインの撮り直した基準画像であることを伝える（宣言外変更として指摘させない）
-  assert.ok(r.calls.find((c) => c.label === 'eval#1').prompt.includes('visual_snapshots: realized diff のうち ["tests/visual"] の下の PNG は、パイプラインが評価の前に撮影コマンドで撮り直した基準画像'), 'eval#1 の prompt に注記が無い');
+  // 宣言と、基準画像を撮影できた tree（= PR に入る tree）は nested pr-iterate に渡る。review への注記（paths の下の PNG は
+  // パイプラインが撮った基準画像）と、fix の後の撮り直しは pr-iterate が持つ（priterate-visual-snapshots-routing.test.mjs）
+  assert.deepEqual(JSON.parse(JSON.stringify(r.prArgs.visual_snapshots.paths)), ['tests/visual']);
+  assert.equal(r.prArgs.visual_snapshots_tree, r.prTree, 'pr-iterate に渡した撮影済みの tree が PR に入る tree と違う');
 
   // PR 本文の「画面の変化」に PR の差分で変わった PNG を出す
   assert.ok(visualSection(r.prBody)?.includes('- `tests/visual/home.png`'), r.prBody);
   assert.ok(!visualSection(r.prBody).includes('⚠️'), visualSection(r.prBody));
-}, TIMEOUT);
-
-test('[visual-snapshots-routing] (R) 評価の差し戻しで tree が変わったら、次の評価の前に撮り直す（PNG は差し戻し後の source を写す）', async () => {
-  let wt = null;
-  const r = await run({
-    setup: (fx) => { wt = fx.wt; },
-    overrides: {
-      'eval#1': EVAL_AC1_UNSATISFIED,
-      // 差し戻しの実装が source を書き換える
-      'reimpl#1:serial:issue-1': () => { writeFileSync(join(wt, 'src/x.ts'), 'screen v3\n'); return { status: 'DONE', task_id: 'issue-1', files: ['src/x.ts', 'src/y.ts', 'src/z.ts'], summary: 's', concerns: [] }; },
-    },
-  });
-  assert.deepEqual(captureStarts(r.labels), ['visual-snapshots-start#1', 'visual-snapshots-start#2']);
-  assert.ok(r.at('eval#1') < r.at('reimpl#1:serial:issue-1') && r.at('reimpl#1:serial:issue-1') < r.at('visual-snapshots-start#2') && r.at('visual-snapshots-stop#2') < r.at('eval#2'), r.labels.join(', '));
-  assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v3\n');
-  assert.equal(r.prTree, r.trees.eval.at(-1));
-  assert.equal(r.result.eval_staleness, 'none');
-  assert.deepEqual(r.prFiles, ['src/x.ts', 'tests/visual/home.png']);
-}, TIMEOUT);
-
-test('[visual-snapshots-routing] (S) 評価の差し戻しで tree が変わらなければ撮り直さない', async () => {
-  const r = await run({ overrides: { 'eval#1': EVAL_AC1_UNSATISFIED } });
-  assert.ok(r.labels.includes('reimpl#1:serial:issue-1') && r.labels.includes('eval#2'), r.labels.join(', '));
-  // eval#2 の前にも tree は取るが、最後に撮影した tree と同じなので撮らない
-  assert.ok(r.labels.includes('diff-hash-snapshot#2'), r.labels.join(', '));
-  assert.equal(r.trees.before[1], r.trees.eval[0], '撮影後に tree が変わっている');
-  assert.deepEqual(captureStarts(r.labels), ['visual-snapshots-start#1']);
-  assert.ok(r.logs.some((l) => l.includes('eval#2 — tree が最後に撮影した tree と同じ（撮り直さない）')), r.logs.join('\n'));
 }, TIMEOUT);
 
 test('[visual-snapshots-routing] (N) 宣言の無い run は撮らない（tree も取らず、「画面の変化」も出さない）', async () => {
@@ -190,7 +170,8 @@ test('[visual-snapshots-routing] (N) 宣言の無い run は撮らない（tree 
   assert.deepEqual(r.labels.filter((l) => l.startsWith('visual-snapshots-') || l.startsWith('diff-hash-snapshot')), []);
   assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v1\n');
   assert.equal(visualSection(r.prBody), null);
-  assert.ok(!r.calls.find((c) => c.label === 'eval#1').prompt.includes('visual_snapshots'));
+  assert.equal(r.prArgs.visual_snapshots ?? null, null);
+  assert.equal(r.prArgs.visual_snapshots_tree ?? null, null);
 }, TIMEOUT);
 
 // 撮影の成否で merge tier・HOLD 理由が変わらないことを、同じ run の「撮影が通った」結果と比べて確かめる
@@ -199,7 +180,7 @@ async function baseline() {
   return { merge_tier: r.result.merge_tier, hold: holdCodes(r.result) };
 }
 
-test('[visual-snapshots-routing] (O) コマンドが paths の外のファイルを書き換えたら、それも PNG も評価される tree と PR に入れず、変わったパスを添えた理由を「画面の変化」に出す', async () => {
+test('[visual-snapshots-routing] (O) コマンドが paths の外のファイルを書き換えたら、それも PNG も PR に入れず、変わったパスを添えた理由を「画面の変化」に出す', async () => {
   const r = await run({ visualSnapshots: declaration(`${CAPTURE} && echo injected >> src/x.ts && echo y > extra.txt && echo n > tests/visual/notes.md`) });
   assert.deepEqual(captureStarts(r.labels), ['visual-snapshots-start#1']);
 
@@ -207,60 +188,58 @@ test('[visual-snapshots-routing] (O) コマンドが paths の外のファイル
   assert.equal(read(r.wt, 'src/x.ts'), 'screen v2\n');
   assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v1\n');
   assert.ok(!existsSync(join(r.wt, 'extra.txt')) && !existsSync(join(r.wt, 'tests/visual/notes.md')));
-  // 評価される tree と PR に入る tree は撮影前の tree のまま
-  assert.equal(r.trees.eval[0], r.trees.before[0]);
+  // PR に入る tree は撮影前の tree のまま
   assert.equal(r.prTree, r.trees.before[0]);
   assert.deepEqual(r.prFiles, ['src/x.ts']);
-  assert.equal(r.result.eval_staleness, 'none');
 
-  // 評価と PR は続け、理由を「画面の変化」に出す
-  assert.ok(r.labels.includes('eval#1') && r.labels.includes('pr#1'), r.labels.join(', '));
+  // PR は続け、理由を「画面の変化」に出す
+  assert.ok(r.labels.includes('pr#1'), r.labels.join(', '));
   const section = visualSection(r.prBody);
   assert.ok(section?.includes('⚠️ 撮影のコマンドが paths の下の PNG 以外を変えたため、この撮影の結果をすべて捨てた: '), r.prBody);
   for (const p of ['src/x.ts', 'extra.txt', 'tests/visual/notes.md']) assert.ok(section.includes(p), `${p} が理由に無い: ${section}`);
   assert.ok(!section.includes('- `tests/visual/home.png`') && !section.includes(VISUAL_SNAPSHOTS_UNRESTORED_NOTE), section);
-  // 同じ tree では評価のたびに撮り直さない・merge tier は撮影が通った run と同じ
+  // merge tier は撮影が通った run と同じ
   assert.deepEqual({ merge_tier: r.result.merge_tier, hold: holdCodes(r.result) }, await baseline());
 }, TIMEOUT);
 
-test('[visual-snapshots-routing] (F1) コマンドが exit 非 0 → その撮影の PNG は入れず、評価と PR は続ける。理由を「画面の変化」に 1 行出し、merge tier・HOLD 理由は変えない', async () => {
-  const r = await run({ visualSnapshots: declaration(`${CAPTURE}; exit 7`), overrides: { 'eval#1': EVAL_AC1_UNSATISFIED } });
+test('[visual-snapshots-routing] (F1) コマンドが exit 非 0 → その撮影の PNG は入れず、PR は続ける。理由を「画面の変化」に 1 行出し、merge tier・HOLD 理由は変えない', async () => {
+  const r = await run({ visualSnapshots: declaration(`${CAPTURE}; exit 7`), judgement: REVIEW_AC1_UNSATISFIED });
   assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v1\n');
-  assert.equal(r.trees.eval[0], r.trees.before[0]);
+  assert.equal(r.prTree, r.trees.before[0]);
   assert.deepEqual(r.prFiles, ['src/x.ts']);
-  assert.ok(r.labels.includes('eval#1') && r.labels.includes('eval#2') && r.labels.includes('pr#1'), r.labels.join(', '));
-  // 失敗した tree は変わらないので、次の評価の前に同じコマンドを繰り返さない
+  assert.ok(r.labels.includes('pr#1'), r.labels.join(', '));
   assert.deepEqual(captureStarts(r.labels), ['visual-snapshots-start#1']);
   const notes = visualSection(r.prBody)?.split('\n').filter((l) => l.startsWith('⚠️'));
   assert.deepEqual(notes, ['⚠️ 撮影のコマンドが exit 7 で失敗したため、この撮影の PNG は入れていない'], r.prBody);
-  // 差し戻しにも使わない（差し戻しは eval#1 の AC 未達の 1 回だけ）
-  assert.equal(r.labels.filter((l) => /^reimpl/.test(l)).length, 1, r.labels.join(', '));
-  const ok = await run({ overrides: { 'eval#1': EVAL_AC1_UNSATISFIED } });
+  // 実装役の再 spawn にも使わない
+  assert.equal(r.labels.filter((l) => /^reimpl/.test(l)).length, 0, r.labels.join(', '));
+  const ok = await run({ judgement: REVIEW_AC1_UNSATISFIED });
+  assert.ok(holdCodes(ok.result).includes('ac_agent_unsatisfied'), holdCodes(ok.result));
   assert.deepEqual({ merge_tier: r.result.merge_tier, hold: holdCodes(r.result) }, { merge_tier: ok.result.merge_tier, hold: holdCodes(ok.result) });
 }, TIMEOUT);
 
-test('[visual-snapshots-routing] (F2) コマンドが上限時間を超えた → 止めて PNG は入れず、評価と PR は続ける', async () => {
+test('[visual-snapshots-routing] (F2) コマンドが上限時間を超えた → 止めて PNG は入れず、PR は続ける', async () => {
   const r = await run({ visualSnapshots: declaration(`${CAPTURE}; sleep 300`, { timeout_seconds: 1 }) });
   assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v1\n');
   assert.deepEqual(r.prFiles, ['src/x.ts']);
-  assert.ok(r.labels.includes('eval#1') && r.labels.includes('pr#1'), r.labels.join(', '));
+  assert.ok(r.labels.includes('pr#1'), r.labels.join(', '));
   assert.ok(visualSection(r.prBody)?.includes('⚠️ 撮影のコマンドが上限時間（1 秒）を超えて止められたため、この撮影の PNG は入れていない'), r.prBody);
   assert.deepEqual({ merge_tier: r.result.merge_tier, hold: holdCodes(r.result) }, await baseline());
 }, TIMEOUT);
 
-test('[visual-snapshots-routing] (F3) 使い捨て DB を確保できない → コマンドを実行せず、評価と PR は続ける', async () => {
+test('[visual-snapshots-routing] (F3) 使い捨て DB を確保できない → コマンドを実行せず、PR は続ける', async () => {
   const r = await run({ env: { STUB_BROKER_DOWN: '1' } });
   assert.equal(read(r.wt, 'tests/visual/home.png'), 'screen v1\n');
   assert.deepEqual(r.prFiles, ['src/x.ts']);
-  assert.ok(r.labels.includes('eval#1') && r.labels.includes('pr#1'), r.labels.join(', '));
+  assert.ok(r.labels.includes('pr#1'), r.labels.join(', '));
   assert.ok(visualSection(r.prBody)?.includes('⚠️ 使い捨ての DB を確保できなかったため撮影できなかった（pg-broker: cannot reach broker.sock）'), r.prBody);
   assert.deepEqual({ merge_tier: r.result.merge_tier, hold: holdCodes(r.result) }, await baseline());
 }, TIMEOUT);
 
-test('[visual-snapshots-routing] (F4) proxy の応答が無い・戻し切れていない撮影は、その旨を理由に足す（評価と PR は続ける）', async () => {
+test('[visual-snapshots-routing] (F4) proxy の応答が無い・戻し切れていない撮影は、その旨を理由に足す（PR は続ける）', async () => {
   // local-verify の応答が取れない（null）。worktree は撮影前のまま
   const lost = await run({ overrides: { 'visual-snapshots-start#1': null } });
-  assert.ok(lost.labels.includes('visual-snapshots-stop#1') && lost.labels.includes('eval#1') && lost.labels.includes('pr#1'), lost.labels.join(', '));
+  assert.ok(lost.labels.includes('visual-snapshots-stop#1') && lost.labels.includes('pr#1'), lost.labels.join(', '));
   assert.ok(visualSection(lost.prBody)?.includes('⚠️ 撮影の結果を取得できなかったため、この撮影の PNG は入れていない'), lost.prBody);
   // 終了後の tree を取り直して撮影前と比べ、同じなら「戻し切れていない」とは書かない
   assert.deepEqual(lost.trees.after, [lost.trees.before[0]]);
@@ -268,7 +247,7 @@ test('[visual-snapshots-routing] (F4) proxy の応答が無い・戻し切れて
   // 取り直した tree が撮影前と違えば、戻し切れていない旨を足す
   const dirty = await run({ overrides: { 'visual-snapshots-start#1': null, 'diff-hash-snapshot-after#1': { hash: 'f'.repeat(40), empty: false } } });
   assert.ok(visualSection(dirty.prBody)?.includes(`この撮影の PNG は入れていない（proxy の応答が無い・形が不正）${VISUAL_SNAPSHOTS_UNRESTORED_NOTE}`), dirty.prBody);
-  assert.ok(dirty.labels.includes('eval#1') && dirty.labels.includes('pr#1'), dirty.labels.join(', '));
+  assert.ok(dirty.labels.includes('pr#1'), dirty.labels.join(', '));
 
   // 判定の純関数: 結果を捨てたのに戻せなかった（restored:false）は restored を返し、呼び出し側が注記を足す
   const failed = { ok: false, status: 'failed', exit_code: 1, snapshot: { tree_before: 'A', tree: 'B', discarded: true, restored: false, outside: [], outside_count: 0 } };
@@ -303,11 +282,11 @@ test('[visual-snapshots-routing] (B) 一覧は origin/<base> と HEAD の merge-
   assert.ok(none.labels.includes('pr#1'), none.labels.join(', '));
   assert.equal(visualSection(none.prBody), null, none.prBody);
   assert.ok(!none.prBody.includes(BASE_PNG), none.prBody);
-  // 差分の起点は分岐点（origin/main の先頭ではない）。一覧のコマンドは起点の sha と評価された tree の二点差分
+  // 差分の起点は分岐点（origin/main の先頭ではない）。一覧のコマンドは起点の sha と PR に入る tree の二点差分
   assert.notEqual(forkPoint, git(none.wt, 'rev-parse', 'origin/main'));
   assert.ok(none.at('visual-snapshots-merge-base') >= 0 && none.at('visual-snapshots-merge-base') < none.at('visual-snapshots-list'), none.labels.join(', '));
   const list = none.calls.find((c) => c.label === 'visual-snapshots-list');
-  assert.ok(list.prompt.split('\n').at(-1).includes(` ${forkPoint} ${none.trees.eval.at(-1)} -- `), list.prompt);
+  assert.ok(list.prompt.split('\n').at(-1).includes(` ${forkPoint} ${none.prTree} -- `), list.prompt);
   for (const label of ['visual-snapshots-merge-base', 'visual-snapshots-list']) assert.equal(none.calls.find((c) => c.label === label).agentType, 'dev-flow:dev-runner-haiku-ro', label);
 
   // PR 側で基準画像を変えた run は、base が分岐後に進んでいてもその PNG だけが並ぶ
@@ -317,7 +296,7 @@ test('[visual-snapshots-routing] (B) 一覧は origin/<base> と HEAD の merge-
   assert.ok(section?.includes('- `tests/visual/home.png`'), own.prBody);
   assert.ok(!section.includes(BASE_PNG) && !section.includes('⚠️'), section);
 
-  // 起点が取れない run は一覧を取らず、その旨を出して評価と PR を続ける（fail-open）
+  // 起点が取れない run は一覧を取らず、その旨を出して PR を続ける（fail-open）
   const lost = await run({ setup: advanceBase, overrides: { 'visual-snapshots-merge-base': { ok: false, error: 'fatal: Not a valid object name' } } });
   assert.ok(lost.labels.includes('pr#1') && !lost.labels.includes('visual-snapshots-list'), lost.labels.join(', '));
   assert.ok(visualSection(lost.prBody)?.includes('⚠️ 変わった基準画像の一覧を取得できなかった（Files changed で確かめる）'), lost.prBody);

@@ -1,6 +1,6 @@
 // implement-loop: dev-implementer の spawn（Implement・各差し戻し）と test ⇄ green-fix ループ（runValidateLoop）の canonical。
-// dev-flow.js（Implement / Validate / local-verify / AC コマンド）と dev-flow-evaluate.js（Evaluate の差し戻しと post-eval
-// 再テスト）が同じ prompt・break 条件・計上で動くよう、ここだけに置いて両方へ inline する（工程ごとに書き分けない）。
+// dev-flow.js の各工程（Implement / Validate / local-verify / AC コマンド）が同じ prompt・break 条件・計上で動くよう、
+// ここだけに置く（工程ごとに書き分けない）。
 //
 // INLINE COPY POLICY: workflow から参照される最上位宣言だけが tools/sync-inlines.mjs --write で inline 生成される。
 // 直接 workflow 側を編集しない。一致は _lib/workflow-inlines.sync.test.mjs が検証する。
@@ -11,11 +11,11 @@
 
 export const IMPL_AGENT = 'dev-implementer'
 // 既定 model は agents/dev-implementer.md の frontmatter（impl_model_config はそのリテラル、review-model-frontmatter.test.mjs が pin）。
-// GREEN_FIX_MODEL: green-fix は implementer と同じ推論を要さず、green-fix > 0 の run は Evaluate のテスト弱体化監査が強制される。
+// GREEN_FIX_MODEL: green-fix は implementer と同じ推論を要さず、green-fix > 0 の run はフル経路になり、判定役の concern にテスト弱体化監査が入る。
 export const GREEN_FIX_MODEL = 'sonnet'
 export const GREEN_MAX = 3   // test green までの実装差し戻し上限
 
-// 決定論 proxy が隣接しない境界（implement_end / evaluate_end / pr_end 等）は prompt 末尾にこの 1 文を注入して epoch を
+// 決定論 proxy が隣接しない境界（implement_end / pr_end 等）は prompt 末尾にこの 1 文を注入して epoch を
 // 返させる（fail-open — 取得失敗は mark null になるだけで、判断・schema required に影響しない）。
 export const EPOCH_INSTRUCTION = '作業完了後、最後に Bash で `date +%s` を 1 回実行し、出力の整数を epoch フィールドとして返せ。取得に失敗した場合は epoch を省略してよい（本来の作業・判定には一切影響させるな）。\n'
 
@@ -129,7 +129,7 @@ export const IMPL = {
   },
 }
 // failed_files: runValidateLoop が「base でも落ちる既存の失敗」を green 要件から外す材料（省略時は全失敗が green-fix 対象）。
-// scripts[].log は同じ tree を判定する eval#N / final-ac-reconcile に渡し、実行済みのテストを evaluator に再実行させない。
+// scripts[].log は同じ tree を判定する final-ac-reconcile に渡し、実行済みのテストを evaluator に再実行させない。
 // changed_runners（base と違う・base に無い tests/run-*.sh）は Merge tier が test_runner_changed の HOLD に使う。
 export const GREEN = {
   type: 'object', required: ['tests', 'green'],
@@ -158,7 +158,7 @@ export const TREE_DIFF_LINES = {
 }
 
 // ---- Implement 経路（全 shape で dev-implementer 一本）: issue から単一 task の plan を合成し、1 spawn する。
-// 合成 plan（isImplPlan）以外は Implement / Evaluate で受理しない（明示 error）。
+// 合成 plan（isImplPlan）以外は Implement 以降で受理しない（明示 error）。
 export function synthesizeImplPlan(req, issue) {
   const title = String(req?.issue_title ?? `Issue #${issue}`)
   return {
@@ -228,8 +228,8 @@ export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, 
       + `task_id: ${t.id}（返却 JSON の task_id にそのまま echo せよ）\n`
       + `repo: ${repo ?? '(unknown)'} / issue: #${issue} ${String(req?.issue_title ?? '')} / worktree: ${wt} / base: ${base}\n`
       + `最初に ${wt}/${ISSUE_BODY_FILE} を Read せよ。issue 本文の全文で、この prompt には載せていない（大きければ offset / limit で分けて末尾まで読め）。\n`
-      + `acceptance_criteria（evaluator はこの AC を採点軸にする。全 AC を満たし、各 AC を守るテストを残せ）:\n${JSON.stringify(req?.acceptance_criteria ?? [])}\n`
-      + (fixFeedback ? `fix_feedback（Evaluate 差し戻し。各項目を解消）:\n${JSON.stringify(fixFeedback)}\n` : '')
+      + `acceptance_criteria（PR の後の判定役はこの AC を採点軸にする。全 AC を満たし、各 AC を守るテストを残せ）:\n${JSON.stringify(req?.acceptance_criteria ?? [])}\n`
+      + (fixFeedback ? `fix_feedback（差し戻し。各項目を解消）:\n${JSON.stringify(fixFeedback)}\n` : '')
       + (blocked
           ? `前回実装が BLOCKED になった。別アプローチで計画を立て直して実装せよ。\n`
             + (blocked.done.length
@@ -260,7 +260,7 @@ export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, 
   }
 
   // pr_sections の合計が PR_SECTIONS_MAX_CHARS を超えたら builder で切らず dev-implementer に要約を 1 回差し戻す（PR 本文は
-  // 判定文脈に入るので短く保つ）。Evaluate より前に呼ぶ。差し戻し後も超過なら載せる（Closes 欠落は pr_closes_missing が拾う）。
+  // 判定文脈に入るので短く保つ）。PR を作る前に呼ぶ。差し戻し後も超過なら載せる（Closes 欠落は pr_closes_missing が拾う）。
   async function trimPrSectionsIfOver(req, plan, tag) {
     const feedback = prSectionsTrimFeedback(plan)
     if (!feedback) return plan
@@ -282,7 +282,7 @@ export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, 
     return next
   }
 
-  // test ⇄ green-fix ループ（上限 GREEN_MAX）。Validate・empty-diff retry・local-verify / AC コマンドの差し戻し後・post-eval が
+  // test ⇄ green-fix ループ（上限 GREEN_MAX）。Validate・empty-diff retry・local-verify / AC コマンドの差し戻し後が
   // prompt・break 条件・計上を共有する。tests:'error' / 'no_tests' は green-fix せず break、GREEN_MAX 到達は red のまま返す。tests:'failed' の
   // うち base でも同じく落ちる既存の失敗（triageBaseFailures）は green 要件から外し、そのファイルは触らないよう prompt で伝える。
   // 各回は test の前に pre-commit hook を回す（formatter の書き換えをその回の test が見るため）。exit 非 0 はその回を green に
@@ -359,8 +359,6 @@ export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, 
       v = raw
       if (kind === 'retry') {
         log(`validate(after empty-diff retry) iteration ${i}: tests=${v.tests} green=${v.green}`)
-      } else if (kind === 'post-eval') {
-        log(`validate(after Evaluate reimpl) iteration ${i}: tests=${v.tests} green=${v.green}`)
       } else {
         log(`validate iteration ${i}: tests=${v.tests} green=${v.green}`)
       }
@@ -398,11 +396,9 @@ export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, 
       if (hookFail) v = { ...v, green: false }
       if (i === GREEN_MAX) {
         if (kind === 'retry') {
-          log(`⚠️ empty-diff gate 後の再 validate: ${GREEN_MAX} 回試行しても test green にならず — Evaluate へ（human review 想定）`)
-        } else if (kind === 'post-eval') {
-          log(`⚠️ Evaluate 差し戻し後の再 validate: ${GREEN_MAX} 回試行しても test green にならず — PR へ（human review 想定）`)
+          log(`⚠️ empty-diff gate 後の再 validate: ${GREEN_MAX} 回試行しても test green にならず — red のまま PR へ進む（human review 想定）`)
         } else {
-          log(`⚠️ ${GREEN_MAX} 回試行しても test green にならず — Evaluate へ（human review 想定）`)
+          log(`⚠️ ${GREEN_MAX} 回試行しても test green にならず — red のまま PR へ進む（human review 想定）`)
         }
         break
       }

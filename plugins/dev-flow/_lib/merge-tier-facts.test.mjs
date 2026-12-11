@@ -7,7 +7,7 @@ import { classifyCiChecks } from './merge-tier.mjs';
 import { runCheckCiWithRollup, runMergeTierFactsWithRollup } from './test-helpers/check-ci-gh-stub.mjs';
 import {
   parseMergeTierFacts, isWellFormedRiskFact, isRiskValueDropped, MERGE_FACTS_RISK_DROPPED_ERROR, mergeTierFactsTopLevelKeys,
-  mergeTierFactsPrompt, mergeDiffHashError, parseClosesFact, prClosesStatusOf,
+  mergeTierFactsPrompt, parseClosesFact, prClosesStatusOf,
   closesReinjectPrompt, closesReinjectStatus, CLOSES_REINJECT,
 } from './merge-tier-facts.mjs';
 import { PR_CLOSES_STATUS_VALUES } from './pr-artifacts.mjs';
@@ -21,21 +21,19 @@ function fullFacts() {
     risk: { ok: true, value: { ok: true, hits: [{ file: 'a.js', class: 'exec-sink', severity: 'critical' }] } },
     changed: { ok: true, value: { files: ['src/x.ts', 'docs/a.md'] } },
     pr: { ok: true, value: { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: SHA } },
-    head_tree: { ok: true, value: { tree: TREE } },
     checks: { ok: true, value: { checks: [{ name: 'build', bucket: 'pass' }] } },
     closes: { ok: true, value: { present: true } },
     epoch: 2,
   };
 }
 
-// (1) 全サブ結果正常 → 旧 6 spawn の個別形へそのまま写る
-test('全サブ結果正常 → 各フィールドが旧 spawn の形で素通し', () => {
+// (1) 全サブ結果正常 → 呼び出し側が読む形へそのまま写る
+test('全サブ結果正常 → 各フィールドが素通し', () => {
   const r = parseMergeTierFacts(fullFacts());
   assert.equal(r.mergeDiffHash, TREE);
   assert.deepEqual(r.risk, { ok: true, hits: [{ file: 'a.js', class: 'exec-sink', severity: 'critical' }] });
   assert.deepEqual(r.changedFiles, ['src/x.ts', 'docs/a.md']);
   assert.deepEqual(r.prMeta, { ok: true, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: SHA });
-  assert.equal(r.headTreeOid, TREE);
   assert.deepEqual(r.checks, { ok: true, checks: [{ name: 'build', bucket: 'pass' }] });
   assert.equal(r.closes, 'present');
 });
@@ -50,7 +48,6 @@ test('null 入力 → risk fail-closed (hits=[])、他フィールドは null / 
   assert.equal(r.changedFiles, null);
   assert.equal(r.prMeta.ok, false);
   assert.equal(typeof r.prMeta.error, 'string');
-  assert.equal(r.headTreeOid, null);
   assert.equal(r.checks.ok, false);
   assert.equal(r.closes, 'unknown');
   assert.equal(isWellFormedRiskFact(null), false);
@@ -63,11 +60,10 @@ const BREAKERS = {
   risk: { ok: false, value: null, error: 'no valid JSON' },
   changed: { ok: false, value: null, error: 'git diff failed' },
   pr: { ok: false, value: null, error: 'gh pr view failed' },
-  head_tree: { ok: false, value: null, error: 'skipped: pr headRefOid unavailable' },
   checks: { ok: false, value: null, error: 'gh pr checks failed' },
   closes: { ok: false, value: null, error: 'closes data not provided' },
 };
-const FIELD_OF = { diffhash: 'mergeDiffHash', risk: 'risk', changed: 'changedFiles', pr: 'prMeta', head_tree: 'headTreeOid', checks: 'checks', closes: 'closes' };
+const FIELD_OF = { diffhash: 'mergeDiffHash', risk: 'risk', changed: 'changedFiles', pr: 'prMeta', checks: 'checks', closes: 'closes' };
 
 for (const [key, broken] of Object.entries(BREAKERS)) {
   test(`${key} だけ ok:false → ${FIELD_OF[key]} だけ既定値に倒れ、他フィールドは正常値のまま`, () => {
@@ -86,7 +82,6 @@ for (const [key, broken] of Object.entries(BREAKERS)) {
         break;
       case 'changed': assert.equal(r.changedFiles, null); break;
       case 'pr': assert.deepEqual(r.prMeta, { ok: false, error: 'gh pr view failed' }); break;
-      case 'head_tree': assert.equal(r.headTreeOid, null); break;
       case 'checks': assert.deepEqual(r.checks, { ok: false, error: 'gh pr checks failed' }); break;
       case 'closes': assert.equal(r.closes, 'unknown'); break;
       default: assert.fail('unreachable');
@@ -124,14 +119,6 @@ test('pr.value のフィールド欠落 → null に正規化（ok:true 維持�
   assert.deepEqual(r.prMeta, { ok: true, mergeable: 'UNKNOWN', mergeStateStatus: null, headRefOid: null });
 });
 
-// (8) head_tree: 空 / 非 string の tree → null。前後空白は trim（旧 head-tree-oid spawn と同じ受理条件）
-test('head_tree.value.tree が空 / 非 string → null、空白付きは trim して採用', () => {
-  assert.equal(parseMergeTierFacts({ ...fullFacts(), head_tree: { ok: true, value: { tree: '' } } }).headTreeOid, null);
-  assert.equal(parseMergeTierFacts({ ...fullFacts(), head_tree: { ok: true, value: { tree: '   ' } } }).headTreeOid, null);
-  assert.equal(parseMergeTierFacts({ ...fullFacts(), head_tree: { ok: true, value: { tree: 42 } } }).headTreeOid, null);
-  assert.equal(parseMergeTierFacts({ ...fullFacts(), head_tree: { ok: true, value: { tree: ` ${TREE}\n` } } }).headTreeOid, TREE);
-});
-
 // (9) diffhash: hash 非 string / 空文字 → null
 test('diffhash.value.hash が string でない / 空 → null', () => {
   assert.equal(parseMergeTierFacts({ ...fullFacts(), diffhash: { ok: true, value: { hash: 123, empty: false } } }).mergeDiffHash, null);
@@ -139,15 +126,6 @@ test('diffhash.value.hash が string でない / 空 → null', () => {
 });
 
 // (9b) issue #790: mergeDiffHash=null の原因（diffhash.error。script が stderr 先頭を添える）を返す
-test('mergeDiffHashError: diffhash ok:false → error をそのまま、hash 採用時・error 欠落・facts null は null', () => {
-  const err = 'worktree-diff-hash.sh failed (exit 128): fatal: Unable to create index.lock';
-  assert.equal(mergeDiffHashError({ ...fullFacts(), diffhash: { ok: false, value: null, error: err } }), err);
-  assert.equal(mergeDiffHashError(fullFacts()), null);
-  assert.equal(mergeDiffHashError({ ...fullFacts(), diffhash: { ok: false, value: null } }), null);
-  assert.equal(mergeDiffHashError(null), null);
-});
-
-// (10) error 欠落の ok:false → fallback メッセージ
 test('ok:false かつ error 欠落 → fallback の error 文字列', () => {
   const r = parseMergeTierFacts({ ...fullFacts(), risk: { ok: false }, pr: { ok: false }, checks: { ok: false } });
   assert.match(r.risk.error, /fail-closed/);
@@ -158,7 +136,7 @@ test('ok:false かつ error 欠落 → fallback の error 文字列', () => {
 // (10b) issue #746: haiku 転記で value が落ちた応答（実測形）→ risk は fail-closed のまま、error は
 // 「転記欠落」と識別でき、danger-grep 実行不能（スクリプト側の ok:false / 応答欠落）とは区別される
 test('risk.ok:true で value 欠落 → isRiskValueDropped=true、error は転記欠落専用文言', () => {
-  const dropped = { changed: { ok: true }, checks: { ok: true }, diffhash: { ok: true }, head_tree: { ok: true }, pr: { ok: true }, risk: { ok: true }, epoch: 1 };
+  const dropped = { changed: { ok: true }, checks: { ok: true }, diffhash: { ok: true }, pr: { ok: true }, risk: { ok: true }, epoch: 1 };
   assert.equal(isRiskValueDropped(dropped), true);
   const r = parseMergeTierFacts(dropped);
   assert.deepEqual(r.risk, { ok: false, hits: [], error: MERGE_FACTS_RISK_DROPPED_ERROR });

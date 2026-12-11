@@ -1,5 +1,5 @@
 // final-item-resolutions-routing: VM sandbox routing test for dev-flow の Final AC reconcile
-// item_resolutions 配線（issue #658）。evaluator（eval#1）が escalate feedback を返し、pr-iterate
+// item_resolutions 配線（issue #658）。full review の判定が人間の判断に返す事項（escalations）を返し、pr-iterate
 // が fix を適用して LGTM 終端し、Final AC reconcile が fix 後の最終 PR tree で当該 ESCALATE item を
 // resolved と再評価したとき、その結果が checked/merge tier を変えず（軸A 不変 — ESCALATE は HOLD の
 // まま）、終端サマリーの「現状」欄にのみ反映されることを実証する。
@@ -23,7 +23,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeRecordingSandbox, devFlowArgs, assertNoCrash, runWorkflowCapture, devFlowResponder } from './test-helpers/vm-sandbox.mjs';
+import { makeRecordingSandbox, devFlowArgs, assertNoCrash, runWorkflowCapture, devFlowResponder, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -31,24 +31,17 @@ const devFlowPath = join(repoRoot, '.claude/workflows/dev-flow.js');
 const devFlowSrc = readFileSync(devFlowPath, 'utf8');
 
 const ESCALATE_TOPIC = 'base image floating tag';
-const ESCALATE_FEEDBACK = {
-  severity: 'major',
-  topic: ESCALATE_TOPIC,
-  description: 'Dockerfile base image が浮動タグに変更された',
-  dimension: 'infra',
-  escalate: true,
-  escalate_reason: 'blast-radius',
-};
+// full review の判定が返す escalations（Final reconcile が ledger に escalate 付きの ESC-<n>-<topic> として積む）
+const ESCALATION = { topic: ESCALATE_TOPIC, reason: 'blast-radius', description: 'Dockerfile base image が浮動タグに変更された' };
 
-// final-ac-reconcile の prompt から「final 再評価対象 item 一覧」JSON 内の EVAL- id を取り出す。
-function extractEvalItemId(prompt) {
-  const m = prompt.match(/"id":"(EVAL-[^"]+)"/);
+// final-ac-reconcile の prompt から「final 再評価対象 item 一覧」JSON 内の ESC- id を取り出す。
+function extractEscalateItemId(prompt) {
+  const m = prompt.match(/"id":"(ESC-[^"]+)"/);
   return m ? m[1] : null;
 }
 
 // ============================================================
 // responder factory: _lib/final-ac-reconcile-routing.test.mjs の createResponder パターンを踏襲。
-// evaluator（eval#1）が escalate feedback を返す既定応答を持つ。
 // ============================================================
 function createResponder(overrides = {}) {
   return function ({ label, agentType, prompt }) {
@@ -60,20 +53,8 @@ function createResponder(overrides = {}) {
     // Diff triage の敵対的 security review の対象判定（issue #1063）: この test の関心外なので対象外を返す
     if (label === 'security-scope') return { ok: true, target: false, reasons: [] };
     if (label.startsWith('danger-grep')) return { ok: true, hits: [] };
-    if (agentType === 'dev-flow:evaluator' && label === 'eval#1') {
-      return {
-        verdict: 'pass', total: 100, threshold: 80,
-        feedback: [ESCALATE_FEEDBACK],
-        feedback_level: 'implementation',
-        ac_results: [
-          { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-        ],
-        security_clearance: [], concern_resolutions: [],
-      };
-    }
     if (label === 'final-ac-reconcile') {
-      const id = extractEvalItemId(prompt);
+      const id = extractEscalateItemId(prompt);
       return {
         ac_results: [
           { ac_index: 0, satisfied: true, evidence: 'e0', verified_by: 'inspection' },
@@ -90,9 +71,10 @@ function createResponder(overrides = {}) {
   };
 }
 
-function makeSandbox({ overrides = {}, fixesApplied = 0 } = {}) {
+// escalate: full review の判定が escalations を返すか（既定は返す）
+function makeSandbox({ overrides = {}, fixesApplied = 0, escalate = true } = {}) {
   return makeRecordingSandbox(createResponder(overrides), {
-    workflow: async () => ({ status: 'lgtm', iterations: 2, fixes_applied: fixesApplied }),
+    workflow: prIterateStub({ result: { iterations: 2, fixes_applied: fixesApplied }, judgement: escalate ? { escalations: [ESCALATION] } : {} }),
     args: devFlowArgs('658'),
   });
 }
@@ -164,20 +146,7 @@ test("[final-item-resolutions] (d) item_resolutions 無し → post-summary body
 // ============================================================
 
 test("[final-item-resolutions] (e) escalate なし + fixes=0 → final-ac-reconcile 不発 + 結論行/あなたがやること + merge_tier REVIEW", async () => {
-  const { ctx, calls } = makeSandbox({
-    fixesApplied: 0,
-    overrides: {
-      'eval#1': {
-        verdict: 'pass', total: 100, threshold: 80, feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [
-          { ac_index: 0, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-          { ac_index: 1, satisfied: true, verified_by: 'inspection', evidence: 'ok' },
-        ],
-        security_clearance: [], concern_resolutions: [],
-      },
-    },
-  });
+  const { ctx, calls } = makeSandbox({ fixesApplied: 0, escalate: false });
   const { result, error } = await runWorkflowCapture(devFlowSrc, ctx);
   assertNoCrash(error, 'e');
   assert.ok(result !== null, '(e) workflow は return object を返すべきだが null だった');
@@ -204,7 +173,7 @@ test('[final-item-resolutions] (f) item_resolutions 未知 id → crash せず f
           { ac_index: 0, satisfied: true, evidence: 'e0', verified_by: 'inspection' },
           { ac_index: 1, satisfied: true, evidence: 'e1', verified_by: 'inspection' },
         ],
-        item_resolutions: [{ id: 'EVAL-999-nonexistent', resolution: 'resolved', evidence: 'bogus' }],
+        item_resolutions: [{ id: 'ESC-999-nonexistent', resolution: 'resolved', evidence: 'bogus' }],
       },
     },
   });

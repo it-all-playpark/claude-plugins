@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, runWorkflowCapture, devFlowResponder, makeWorkflowContext } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, runWorkflowCapture, devFlowResponder, makeWorkflowContext, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -115,29 +115,22 @@ function makeCountingSandbox(opts) {
       return { status: 'DONE', task_id: 't', files: [], summary: '', concerns: [] };
     }
 
-    // Evaluate
-    if (agentType === 'dev-flow:evaluator') {
-      return {
-        verdict: 'pass',
-        total: 100,
-        threshold: 80,
-        feedback: [],
-        feedback_level: 'implementation',
-        ac_results: [],
-        security_clearance: [],
-      };
-    }
-
     return devFlowResponder({ 'commit-hook#1': null, 'commit-hook#2': null, 'commit-hook#retry-1': null, 'commit-hook#retry-2': null, 'commit-hook#retry-3': null, 'isolation-probe': null, 'journal-log': null, 'merge-tier-facts': null, 'post-summary': null, 'security-scope': null })({ label, agentType, prompt });
   };
 
+  // nested pr-iterate に渡った引数（green-fix の監査と concerns は judgement.concerns で review に届く）
+  const captured = { prArgs: null };
+  const stub = prIterateStub();
   const ctx = makeWorkflowContext({
     agent: agentStub,
-    workflow: async () => ({ status: 'LGTM' }),
+    workflow: async (name, wargs) => { captured.prArgs = wargs; return stub(name, wargs); },
     args: devFlowArgs('1'),
   });
-  return { ctx, calls };
+  return { ctx, calls, captured };
 }
+
+/** review に渡る concerns の本文（`judgement.concerns[].text`）。 */
+const concernTexts = (captured) => (captured.prArgs?.judgement?.concerns ?? []).map((c) => String(c.text));
 
 // ============================================================
 // (1) crash guard — ReferenceError/SyntaxError で fail
@@ -204,53 +197,52 @@ test('[validate-unify] (3) プロンプト同一 pin: test#1 と test#retry-1 �
 
 // ============================================================
 // (4) concerns 伝搬同一 pin（gateEmpty:true で両経路発火）
-//   - eval#1 の prompt に 'GF_CONCERN_MARKER' が含まれること
-//   - 本経路 + retry 経路の green-fix concerns が evaluator focus_areas へ到達
+//   - review に渡る concerns（pr-iterate の引数 judgement.concerns）に 'GF_CONCERN_MARKER' が含まれること
+//   - 本経路 + retry 経路の green-fix concerns が判定する側へ到達
 // ============================================================
 
-test('[validate-unify] (4) concerns 伝搬同一 pin: eval#1 の prompt に GF_CONCERN_MARKER が含まれること（本経路+retry 経路 green-fix concerns → evaluator）', async () => {
+test('[validate-unify] (4) concerns 伝搬同一 pin: review に渡る concerns に GF_CONCERN_MARKER が含まれること（本経路+retry 経路 green-fix concerns → review）', async () => {
   const src = readFileSync(devFlowPath, 'utf8');
-  const { ctx, calls } = makeCountingSandbox({ gateEmpty: true });
+  const { ctx, calls, captured } = makeCountingSandbox({ gateEmpty: true });
   const { error } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
     assert.fail(`dev-flow.js が sandbox でクラッシュ: ${error.name}: ${error.message}`);
   }
 
-  const eval1 = calls.find((c) => c.label === 'eval#1');
   assert.ok(
-    eval1 != null,
-    `label === 'eval#1' の call が見つからない (全 labels: ${calls.map((c) => c.label).join(', ')})`,
+    captured.prArgs != null,
+    `nested pr-iterate が起動していない (全 labels: ${calls.map((c) => c.label).join(', ')})`,
   );
+  const texts = concernTexts(captured);
   assert.ok(
-    eval1.prompt.includes('GF_CONCERN_MARKER'),
-    `eval#1 の prompt に 'GF_CONCERN_MARKER' が含まれていない。`
-    + `\nprompt（先頭600字）:\n${eval1.prompt.slice(0, 600)}`,
+    texts.some((t) => t.includes('GF_CONCERN_MARKER')),
+    `review に渡る concerns に 'GF_CONCERN_MARKER' が含まれていない。\nconcerns:\n${texts.join('\n').slice(0, 600)}`,
   );
 });
 
 // ============================================================
 // (5) green-fix データ echo 注入 pin（gateEmpty:true で両経路発火）
-//   - eval#1 の prompt に 'src/foo.test.ts'（green-fix stub の files）が含まれること
+//   - review に渡る concerns に 'src/foo.test.ts'（green-fix stub の files）が含まれること
 //   （pushGreenFixAudit が両経路分を注入。「テスト弱体化」focus 語・「申告された根拠」の日本語
 //    文言 pin は言い回し変更で落ちるため撤去した — issue #636 AC-1）
 // ============================================================
 
-test('[validate-unify] (5) green-fix データ echo 注入 pin: eval#1 の prompt に src/foo.test.ts が含まれること', async () => {
+test('[validate-unify] (5) green-fix データ echo 注入 pin: review に渡る concerns に src/foo.test.ts が含まれること', async () => {
   const src = readFileSync(devFlowPath, 'utf8');
-  const { ctx, calls } = makeCountingSandbox({ gateEmpty: true });
+  const { ctx, calls, captured } = makeCountingSandbox({ gateEmpty: true });
   const { error } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) {
     assert.fail(`dev-flow.js が sandbox でクラッシュ: ${error.name}: ${error.message}`);
   }
 
-  const eval1 = calls.find((c) => c.label === 'eval#1');
   assert.ok(
-    eval1 != null,
-    `label === 'eval#1' の call が見つからない (全 labels: ${calls.map((c) => c.label).join(', ')})`,
+    captured.prArgs != null,
+    `nested pr-iterate が起動していない (全 labels: ${calls.map((c) => c.label).join(', ')})`,
   );
+  const texts = concernTexts(captured);
   assert.ok(
-    eval1.prompt.includes('src/foo.test.ts'),
-    `eval#1 の prompt に 'src/foo.test.ts' が含まれていない。\nprompt（先頭600字）:\n${eval1.prompt.slice(0, 600)}`,
+    texts.some((t) => t.includes('src/foo.test.ts')),
+    `review に渡る concerns に 'src/foo.test.ts' が含まれていない。\nconcerns:\n${texts.join('\n').slice(0, 600)}`,
   );
 });
 
@@ -349,8 +341,8 @@ test('[validate-unify] (8) throw→red 継続 pin: 本経路 test の throw で 
     + `\n全 labels: ${calls.map((c) => c.label).join(', ')}`,
   );
   assert.ok(
-    calls.some((c) => c.label === 'eval#1'),
-    `(8) label === 'eval#1' の call が見つからない（Validate を抜けて Evaluate へ未到達）。`
+    calls.some((c) => c.label === 'danger-grep'),
+    `(8) label === 'danger-grep' の call が見つからない（Validate を抜けて Diff triage へ未到達）。`
     + `\n全 labels: ${calls.map((c) => c.label).join(', ')}`,
   );
 });

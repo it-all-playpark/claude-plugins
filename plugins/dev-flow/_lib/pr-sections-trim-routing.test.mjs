@@ -1,6 +1,6 @@
 // _lib/pr-sections-trim-routing.test.mjs
 // pr_sections の markdown 合計が PR_SECTIONS_MAX_CHARS を超えた run の経路を VM 実行で pin する（issue #815 / #928）。
-//   (a) Evaluate より前に dev-implementer へ要約を 1 回だけ差し戻し、なお超過なら builder は切らずに PR 本文へ載せる
+//   (a) Diff triage より前に dev-implementer へ要約を 1 回だけ差し戻し、なお超過なら builder は切らずに PR 本文へ載せる
 //   (b) 差し戻しで implementer が要約した pr_sections が前回分を置き換える
 
 import { test } from 'vitest';
@@ -30,12 +30,12 @@ async function run(overrides) {
   return { calls, prPrompt };
 }
 
-test('[pr-sections-trim] (a) pr_sections の合計が上限を超えたら Evaluate より前に implementer へ要約を 1 回差し戻し、なお超過なら切らずに載せる', async () => {
+test('[pr-sections-trim] (a) pr_sections の合計が上限を超えたら Diff triage より前に implementer へ要約を 1 回差し戻し、なお超過なら切らずに載せる', async () => {
   const { prPrompt, calls } = await run({ 'impl:serial:issue-1': impl({ pr_sections: OVER }) });
   const trim = calls.filter((c) => c.label === 'sections-trim:serial:issue-1');
   assert.equal(trim.length, 1, `要約の差し戻しは 1 回だけ: ${calls.map((c) => c.label).join(', ')}`);
   assert.ok(trim[0].prompt.includes('"pr_sections_over_limit":{"total_chars":' + (PR_SECTIONS_MAX_CHARS + 100)), trim[0].prompt);
-  assert.ok(calls.findIndex((c) => c.label === 'sections-trim:serial:issue-1') < calls.findIndex((c) => c.label.startsWith('eval')), 'Evaluate より前に差し戻す');
+  assert.ok(calls.findIndex((c) => c.label === 'sections-trim:serial:issue-1') < calls.findIndex((c) => c.label === 'danger-grep'), 'Diff triage より前に差し戻す');
   assert.equal((prPrompt.match(new RegExp(HALF, 'g')) ?? []).length, 2, '差し戻し後も超過なら pr_sections は切らずに本文へ載る');
 });
 

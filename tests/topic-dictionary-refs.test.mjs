@@ -65,10 +65,10 @@ test('辞書本文に必須 problem-class が全て含まれる', () => {
   );
 });
 
-// (3b) plan-reviewer / parallel 分解 / planSeen は存在しないため、検出元・problem-class・stuck カウンタに現れない
-test('辞書本文に plan-reviewer と parallel 分解由来の problem-class と planSeen が含まれない', () => {
+// (3b) plan-reviewer / parallel 分解 / planSeen / PR 前の評価の指摘（evalSeen）は存在しないため、検出元・problem-class・stuck カウンタに現れない
+test('辞書本文に plan-reviewer と parallel 分解由来の problem-class と planSeen・evalSeen が含まれない', () => {
   const content = readFileSync(DICT_PATH, 'utf-8');
-  const stale = ['plan-reviewer', 'file-conflict-in-parallel', 'dependency-contradiction', 'planSeen'].filter((s) =>
+  const stale = ['plan-reviewer', 'file-conflict-in-parallel', 'dependency-contradiction', 'planSeen', 'evalSeen', '| evaluator'].filter((s) =>
     content.includes(s),
   );
   assert.deepEqual(stale, [], `辞書に撤去済みの検出元 / problem-class が残っている: ${stale.join(', ')}`);
@@ -78,7 +78,6 @@ test('辞書本文に plan-reviewer と parallel 分解由来の problem-class �
 // 注: この subtest 群は後続 task (F2/F3/F4) 完了まで red になる設計
 const DICT_REF = '${CLAUDE_PLUGIN_ROOT}/_shared/references/stuck-topic-dictionary.md';
 const AGENTS = [
-  'plugins/dev-flow/.claude/agents/evaluator.md',
   'plugins/dev-flow/.claude/agents/pr-reviewer.md',
 ];
 

@@ -45,7 +45,7 @@ test('[validate-base-failing] (a) diff と無関係で base でも同じよう�
   const labels = labelsOf(calls);
   assert.equal(greenFixes(calls).length, 0, `green-fix は起動されないはず (labels: ${labels.join(', ')})`);
   assert.ok(!labels.includes('test#2'), `ENV だけの失敗で test#2 を回してはならない (labels: ${labels.join(', ')})`);
-  assert.ok(labels.includes('eval#1'), 'Evaluate へ進むはず');
+  assert.ok(labels.includes('danger-grep') && labels.includes('pr#1'), 'Diff triage と PR へ進むはず');
 
   const diffCall = calls.find((c) => c.label === 'validate-diff#1');
   assert.equal(diffCall.agentType, 'dev-flow:dev-runner-haiku-ro', 'diff 一覧は read-only proxy');

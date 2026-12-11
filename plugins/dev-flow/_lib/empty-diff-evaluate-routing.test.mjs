@@ -1,8 +1,9 @@
-// empty-diff gate と diff-hash 乖離検出の VM sandbox routing テスト（issue #215）。
-// _lib/realized-shape-routing.test.mjs と同型の makeCountingSandbox / runWorkflowCapture パターン。
+// empty-diff gate と、pr-iterate の終了状態ごとの受入条件の判定の出どころ（ac_judged_by）・merge tier の VM sandbox routing テスト
+// （issue #215）。_lib/realized-shape-routing.test.mjs と同型の makeCountingSandbox / runWorkflowCapture パターン。
 //
-// stub に label==='diff-gate' / 'diff-gate-retry' / 'diff-hash-eval' / 'diff-hash-pr' の分岐を追加し
-// テストごとに可変の {hash, empty} を返す。
+// stub に label==='diff-gate' / 'diff-gate-retry' の分岐を追加しテストごとに可変の {hash, empty} を返す。
+// 受入条件の判定は nested pr-iterate の full review が返す（既定は全 AC 達成）。review の判定の後に fix が入った run は
+// final-ac-reconcile（evaluator）が最終 tree で判定する。
 //
 // 実効 shape は realized diff の file 数で決まる（issue #676）: 既定の realized 3 件（REALIZED_FILES）+
 // AC 2 件 + issue_type:'fix' で standard になる。micro ケースは realizedFiles を 1 件にする。
@@ -12,7 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { devFlowArgs, runWorkflowCapture, devFlowResponder, makeWorkflowContext } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, runWorkflowCapture, devFlowResponder, makeWorkflowContext, prIterateStub } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
@@ -26,8 +27,6 @@ function makeCountingSandbox(diffHashConfig) {
   const {
     gateEmpty = false,
     retryEmpty = false,
-    evalHash = 'H',
-    prHash = 'H',
     iterateResult = { status: 'lgtm', iterations: 1, fixes_applied: 0 },
     realizedFiles = REALIZED_FILES,
     reconcileSync = null,
@@ -40,22 +39,23 @@ function makeCountingSandbox(diffHashConfig) {
 
     if (label === 'diff-gate') return { hash: gateEmpty ? 'EMPTY' : 'H', empty: gateEmpty };
     if (label === 'diff-gate-retry') return { hash: retryEmpty ? 'EMPTY' : 'H', empty: retryEmpty };
-    if (label === 'diff-hash-eval') return { hash: evalHash, empty: false };
-    if (label === 'diff-hash-pr') return { hash: prHash, empty: false };
     // Diff triage の敵対的 security review の対象判定（issue #1063）: この test の関心外なので対象外を返す
     if (label === 'security-scope') return { ok: true, target: false, reasons: [] };
     // label 'danger-grep'（issue #544 統合呼び出し）: risk/files を 1 応答で返す。
     if (label === 'danger-grep') return { risk: { ok: true, hits: [] }, files: [...realizedFiles], diffhash: null };
     if (label === 'reconcile-sync' && reconcileSync) return reconcileSync;
     if (label.startsWith('test')) return { tests: 'passed', green: true, summary: '' };
-    if (agentType === 'dev-flow:evaluator') return { verdict: 'pass', total: 100, threshold: 80, feedback: [], feedback_level: 'implementation', ac_results: [], security_clearance: [] };
+    // evaluator は Final reconcile の final-ac-reconcile だけ（review の判定の後に fix が入った run）
+    if (agentType === 'dev-flow:evaluator') {
+      return { ac_results: [0, 1].map((i) => ({ ac_index: i, gist: `AC-${i + 1} の要旨`, satisfied: true, verified_by: 'inspection', evidence: 'ok' })), item_resolutions: [] };
+    }
     if (agentType === 'dev-flow:dev-implementer') return { status: 'DONE', task_id: 'issue-1', files: [...realizedFiles], summary: '', concerns: [] };
     return devFlowResponder({ 'commit-hook#1': null, 'commit-hook#retry-1': null, 'isolation-probe': null, 'journal-log-failure': null, 'post-summary': null })({ label, agentType, prompt });
   };
 
   const ctx = makeWorkflowContext({
     agent: agentStub,
-    workflow: async () => iterateResult, args: devFlowArgs('1'),
+    workflow: prIterateStub({ result: iterateResult }), args: devFlowArgs('1'),
   });
   return { ctx, calls };
 }
@@ -99,40 +99,17 @@ test('[empty-diff] (C) diff-gate empty:true / diff-gate-retry empty:true → thr
   assert.strictEqual(evaluatorCalls.length, 0, `(C) evaluator は 0 件のはずだが ${evaluatorCalls.length} 件（fail-fast であること）`);
 });
 
-// (D) eval hash AAA != PR hash BBB → eval_staleness==='hash_mismatch' かつ post-summary に stale 警告
-test('[empty-diff] (D) eval hash AAA != PR hash BBB → eval_staleness===hash_mismatch かつ post-summary に stale 警告', async () => {
-  const { ctx, calls } = makeCountingSandbox({ gateEmpty: false, evalHash: 'AAA', prHash: 'BBB' });
-  const { error, result: returned } = await runWorkflowCapture(src, ctx);
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
-  if (error) assert.fail(`(D) 想定外エラー: ${error.message}`);
-  assert.ok(returned !== null, '(D) return object を返すべき');
-  assert.strictEqual(returned?.eval_staleness, 'hash_mismatch', `(D) eval hash 不一致なら eval_staleness==='hash_mismatch' のはずだが ${JSON.stringify(returned?.eval_staleness)}`);
-  assert.strictEqual(returned?.merge_tier, 'HOLD', `(D) eval hash 不一致なら merge_tier==='HOLD' のはずだが ${JSON.stringify(returned?.merge_tier)}`);
-  const post = calls.find((c) => c.label === 'post-summary');
-  assert.ok(post !== undefined, '(D) post-summary の agent 呼び出しが存在すべき');
-});
-
-// (E) 両 hash 'AAA' 一致 → eval_staleness==='none'・post-summary に stale 警告なし（誤検知なし）
-test('[empty-diff] (E) eval hash AAA == PR hash AAA → eval_staleness===none・post-summary に stale 警告なし', async () => {
-  const { ctx } = makeCountingSandbox({ gateEmpty: false, evalHash: 'AAA', prHash: 'AAA' });
-  const { error, result: returned } = await runWorkflowCapture(src, ctx);
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
-  if (error) assert.fail(`(E) 想定外エラー: ${error.message}`);
-  assert.ok(returned !== null, '(E) return object を返すべき');
-  assert.strictEqual(returned?.eval_staleness, 'none', `(E) hash 一致なら eval_staleness==='none' のはずだが ${JSON.stringify(returned?.eval_staleness)}`);
-});
-
-// (F) diff-gate empty:true / diff-gate-retry empty:false → test#retry >= 1・evaluator が呼ばれること（issue #219）
-test('[empty-diff] (F) empty-diff gate retry 後に validate 再実行 → test#retry >= 1 かつ evaluator が呼ばれること', async () => {
+// (F) diff-gate empty:true / diff-gate-retry empty:false → test#retry >= 1・Diff triage と PR へ進むこと（issue #219）
+test('[empty-diff] (F) empty-diff gate retry 後に validate 再実行 → test#retry >= 1 かつ Diff triage と PR へ進むこと', async () => {
   const { ctx, calls } = makeCountingSandbox({ gateEmpty: true, retryEmpty: false });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
   // test#retry-N が呼ばれて validate が再実行されること（issue #219 fix 3）
   const retryTestCalls = calls.filter((c) => c.label.startsWith('test#retry'));
   assert.ok(retryTestCalls.length >= 1, `(F) test#retry >= 1 件のはずだが ${retryTestCalls.length} 件（validate 再実行確認）`);
-  // evaluator も通常通り呼ばれること
-  const evaluatorCalls = calls.filter((c) => c.agentType === 'dev-flow:evaluator');
-  assert.ok(evaluatorCalls.length >= 1, `(F) evaluator >= 1 件のはずだが ${evaluatorCalls.length} 件（evaluate phase が実行されること）`);
+  // Diff triage と PR も通常通り進むこと
+  assert.ok(calls.some((c) => c.label === 'danger-grep' && c.phase === 'Diff triage'), '(F) retry 後に Diff triage が実行されること');
+  assert.ok(calls.some((c) => c.label === 'pr#1'), '(F) retry 後に PR を作ること');
   if (error) assert.fail(`(F) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(F) return object を返すべき');
 });
@@ -157,36 +134,39 @@ test('[empty-diff] (G) retry 後に danger-grep が reimpl-empty-diff より後�
   );
 });
 
-// (H) 両 hash 一致 + fixes_applied=2 → eval_staleness==='iterate_fixed' かつ post-summary に情報行あり（⚠️ は出ない）
-// pr-iterate fix 適用由来の stale 検出ピン（issue #233/#288、AC-1: ℹ️ 格下げピン）
-test('[empty-diff] (H) 両 hash 一致 + fixes_applied=2 → eval_staleness===iterate_fixed + ℹ️ 情報行あり・⚠️ stale 警告なし', async () => {
+// (H) lgtm + fixes_applied=2 → review の判定は古いので final-ac-reconcile が最終 tree で判定し（ac_judged_by==='final'）、
+// 終端サマリーに fix 適用の情報行が出る（⚠️ の stale 警告は出ない。issue #233/#288）
+test('[empty-diff] (H) lgtm + fixes_applied=2 → ac_judged_by===final + ℹ️ 情報行あり・⚠️ stale 警告なし', async () => {
   const { ctx, calls } = makeCountingSandbox({
-    gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
     iterateResult: { status: 'lgtm', iterations: 3, fixes_applied: 2 },
+    reconcileSync: { ok: true, head: 'a'.repeat(40) },
   });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
   if (error) assert.fail(`(H) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(H) return object を返すべき');
-  assert.strictEqual(returned?.eval_staleness, 'iterate_fixed', `(H) fixes_applied=2 なら eval_staleness==='iterate_fixed' のはずだが ${JSON.stringify(returned?.eval_staleness)}`);
-  assert.ok(calls.some((c) => c.label === 'post-summary'), '(H) post-summary の agent 呼び出しが存在すべき');
+  assert.strictEqual(returned?.ac_judged_by, 'final', `(H) fixes_applied=2 なら ac_judged_by==='final' のはずだが ${JSON.stringify(returned?.ac_judged_by)}`);
+  assert.strictEqual(calls.filter((c) => c.label === 'final-ac-reconcile').length, 1, '(H) final-ac-reconcile が 1 回走る');
+  const post = calls.find((c) => c.label === 'post-summary');
+  assert.ok(post !== undefined, '(H) post-summary の agent 呼び出しが存在すべき');
+  assert.ok(post.prompt.includes('> ℹ️ **pr-iterate が 2 件の fix を適用して LGTM 終端**'), `(H) fix 適用の情報行が無い: ${post.prompt}`);
+  assert.ok(post.prompt.includes('AC は最終 tree で再検証済み'), post.prompt);
+  assert.ok(!post.prompt.includes('⚠️ AC 判定は stale'), '(H) 最終 tree で判定した run に stale 警告を出さない');
 });
 
-// (I) 両 hash 一致 + status='stuck' → eval_staleness==='iterate_incomplete'（status !== 'lgtm' 側の分岐、AC-3）
-test('[empty-diff] (I) 両 hash 一致 + status=stuck → eval_staleness===iterate_incomplete（status !== lgtm 由来）+ stale 警告あり', async () => {
+// (I) status='stuck' + fix あり + 最終 tree を同期できない → 最終 tree の判定は無く、fix の前の review の判定を stale として出す
+test('[empty-diff] (I) status=stuck + fix あり + 最終 tree の判定なし → ac_judged_by===stale + stale 警告あり・HOLD', async () => {
   const { ctx, calls } = makeCountingSandbox({
-    gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
     iterateResult: { status: 'stuck', iterations: 5, fixes_applied: 3 },
   });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
   if (error) assert.fail(`(I) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(I) return object を返すべき');
-  assert.strictEqual(returned?.eval_staleness, 'iterate_incomplete', `(I) status=stuck なら eval_staleness==='iterate_incomplete' のはずだが ${JSON.stringify(returned?.eval_staleness)}`);
+  assert.strictEqual(returned?.ac_judged_by, 'stale', `(I) 最終 tree の判定が無ければ ac_judged_by==='stale' のはずだが ${JSON.stringify(returned?.ac_judged_by)}`);
+  assert.strictEqual(returned?.merge_tier, 'HOLD');
+  assert.strictEqual(calls.filter((c) => c.label === 'final-ac-reconcile').length, 0, '(I) 最終 tree を同期できない run で final-ac-reconcile を起動しない');
+  assert.ok(calls.find((c) => c.label === 'post-summary')?.prompt.includes('⚠️ AC 判定は stale'), '(I) stale 警告が無い');
   const journalCall = calls.find((c) => c.label === 'journal-log');
   assert.ok(journalCall !== undefined, '(I) journal-log の agent 呼び出しが存在すべき');
   assert.ok(journalCall?.prompt?.includes('"iterate_status":"stuck"'), `(I) journal-log prompt に "iterate_status":"stuck" を含むべきだが: ${journalCall?.prompt?.slice(0, 500)}`);
@@ -213,45 +193,23 @@ test('[empty-diff] (K) retry 経路の test#retry / green-fix#retry call の pha
   }
 });
 
-// (J) 両 hash 一致 + status=lgtm + fixes_applied=0 → eval_staleness==='none'（誤検知なし）
-test('[empty-diff] (J) 両 hash 一致 + status=lgtm + fixes_applied=0 → eval_staleness===none（誤検知なし）', async () => {
-  const { ctx } = makeCountingSandbox({
-    gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
-    iterateResult: { status: 'lgtm', iterations: 1, fixes_applied: 0 },
-  });
+// (J) status=lgtm + fixes_applied=0 → review の判定が最終 tree の判定（ac_judged_by==='review'）。evaluator は起動しない
+test('[empty-diff] (J) status=lgtm + fixes_applied=0 → ac_judged_by===review・evaluator 0 件', async () => {
+  const { ctx, calls } = makeCountingSandbox({ iterateResult: { status: 'lgtm', iterations: 1, fixes_applied: 0 } });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
   if (error) assert.fail(`(J) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(J) return object を返すべき');
-  assert.strictEqual(returned?.eval_staleness, 'none', `(J) status=lgtm + fixes_applied=0 なら eval_staleness==='none' のはずだが ${JSON.stringify(returned?.eval_staleness)}`);
+  assert.strictEqual(returned?.ac_judged_by, 'review', `(J) fix が無ければ ac_judged_by==='review' のはずだが ${JSON.stringify(returned?.ac_judged_by)}`);
+  assert.strictEqual(calls.filter((c) => c.agentType === 'dev-flow:evaluator').length, 0, '(J) review の判定が新しい run は evaluator を起動しない');
+  assert.ok(!calls.find((c) => c.label === 'post-summary')?.prompt.includes('⚠️ AC 判定は stale'), '(J) stale 警告を出さない');
 });
 
-// (L) 経路A(hash 不一致) + 経路B(iterate fix あり) 同時発生 → hash_mismatch が優先される（AC-2 precedence ピン）
-test('[empty-diff] (L) hash 不一致 + iterate fix 同時発生 → eval_staleness===hash_mismatch が優先（iterate_fixed 情報行は出ない）', async () => {
-  const { ctx, calls } = makeCountingSandbox({
-    gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'BBB',
-    iterateResult: { status: 'lgtm', iterations: 3, fixes_applied: 2 },
-  });
-  const { error, result: returned } = await runWorkflowCapture(src, ctx);
-  if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
-  if (error) assert.fail(`(L) 想定外エラー: ${error.message}`);
-  assert.ok(returned !== null, '(L) return object を返すべき');
-  assert.strictEqual(returned?.eval_staleness, 'hash_mismatch', `(L) hash 不一致 + iterate fix 同時発生でも hash_mismatch が優先されるはずだが ${JSON.stringify(returned?.eval_staleness)}`);
-  assert.strictEqual(returned?.merge_tier, 'HOLD', `(L) hash_mismatch が優先されるなら merge_tier==='HOLD' のはずだが ${JSON.stringify(returned?.merge_tier)}`);
-  assert.ok(calls.some((c) => c.label === 'post-summary'), '(L) post-summary の agent 呼び出しが存在すべき');
-});
-
-// (M) micro でも Evaluate は走るので、iterate fix があれば eval staleness を判定し Final AC reconcile を起動する
-test('[empty-diff] (M) micro + iterate fix あり → eval_staleness===iterate_fixed・final-ac-reconcile が走る', async () => {
+// (M) micro でも受入条件は判定するので、iterate fix があれば Final AC reconcile を起動する
+test('[empty-diff] (M) micro + iterate fix あり → ac_judged_by===final・final-ac-reconcile が走る', async () => {
   // realized 1 件 → micro
   const { ctx, calls } = makeCountingSandbox({
     gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
     iterateResult: { status: 'lgtm', iterations: 2, fixes_applied: 2 },
     realizedFiles: ['docs/a.md'],
     reconcileSync: { ok: true, head: 'a'.repeat(40) },
@@ -261,7 +219,7 @@ test('[empty-diff] (M) micro + iterate fix あり → eval_staleness===iterate_f
   if (error) assert.fail(`(M) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(M) return object を返すべき');
   assert.strictEqual(returned?.shape, 'micro');
-  assert.strictEqual(returned?.eval_staleness, 'iterate_fixed', `(M) micro でも iterate fix があれば eval_staleness==='iterate_fixed' のはずだが ${JSON.stringify(returned?.eval_staleness)}`);
+  assert.strictEqual(returned?.ac_judged_by, 'final', `(M) micro でも iterate fix があれば ac_judged_by==='final' のはずだが ${JSON.stringify(returned?.ac_judged_by)}`);
   assert.strictEqual(calls.filter((c) => c.label === 'final-ac-reconcile').length, 1, '(M) micro でも fix 適用時は Final AC reconcile が 1 回走る');
 });
 
@@ -269,8 +227,6 @@ test('[empty-diff] (M) micro + iterate fix あり → eval_staleness===iterate_f
 test('[empty-diff] (P-1) iterate status=max_reached → merge_tier===HOLD かつ journal-log prompt が "iterate_status":"max_reached" を含む', async () => {
   const { ctx, calls } = makeCountingSandbox({
     gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
     iterateResult: { status: 'max_reached', iterations: 10, fixes_applied: 2 },
   });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
@@ -283,22 +239,20 @@ test('[empty-diff] (P-1) iterate status=max_reached → merge_tier===HOLD かつ
   assert.ok(journalCall?.prompt?.includes('"iterate_status":"max_reached"'), `(P-1) journal-log prompt に "iterate_status":"max_reached" を含むべきだが: ${journalCall?.prompt?.slice(0, 500)}`);
 });
 
-test('[empty-diff] (P-2) status=lgtm + fixes_applied=0 + hash 一致 → merge_tier===REVIEW', async () => {
+test('[empty-diff] (P-2) status=lgtm + fixes_applied=0 → merge_tier===REVIEW', async () => {
   const { ctx } = makeCountingSandbox({
     gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
     iterateResult: { status: 'lgtm', iterations: 1, fixes_applied: 0 },
   });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
   if (error && (error.name === 'ReferenceError' || error.name === 'SyntaxError')) assert.fail(`dev-flow.js crash: ${error.name}: ${error.message}`);
   if (error) assert.fail(`(P-2) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(P-2) return object を返すべき');
-  assert.strictEqual(returned?.merge_tier, 'REVIEW', `(P-2) status=lgtm + hash 一致なら merge_tier==='REVIEW' のはずだが ${JSON.stringify(returned?.merge_tier)}`);
+  assert.strictEqual(returned?.merge_tier, 'REVIEW', `(P-2) status=lgtm + fix なしなら merge_tier==='REVIEW' のはずだが ${JSON.stringify(returned?.merge_tier)}`);
 });
 
 // (P-3) pr-iterate 非 LGTM 終端の history が post-summary へ配線される（iterateHistory / iterateIterations の配線切れ検出）
-test('[empty-diff] (P-3) iterate status=fix_failed + history → HOLD / iterate_incomplete、post-summary に HOLD marker と history 末尾 round の file パス', async () => {
+test('[empty-diff] (P-3) iterate status=fix_failed + history → HOLD、post-summary に HOLD marker と history 末尾 round の file パス', async () => {
   const history = [{
     iteration: 3,
     decision: 'request_changes',
@@ -308,8 +262,6 @@ test('[empty-diff] (P-3) iterate status=fix_failed + history → HOLD / iterate_
   }];
   const { ctx, calls } = makeCountingSandbox({
     gateEmpty: false,
-    evalHash: 'AAA',
-    prHash: 'AAA',
     iterateResult: { status: 'fix_failed', iterations: 3, fixes_applied: 1, history },
   });
   const { error, result: returned } = await runWorkflowCapture(src, ctx);
@@ -317,7 +269,6 @@ test('[empty-diff] (P-3) iterate status=fix_failed + history → HOLD / iterate_
   if (error) assert.fail(`(P-3) 想定外エラー: ${error.message}`);
   assert.ok(returned !== null, '(P-3) return object を返すべき');
   assert.strictEqual(returned?.iterate_status, 'fix_failed');
-  assert.strictEqual(returned?.eval_staleness, 'iterate_incomplete', `(P-3) eval_staleness: ${JSON.stringify(returned?.eval_staleness)}`);
   assert.strictEqual(returned?.merge_tier, 'HOLD', `(P-3) merge_tier: ${JSON.stringify(returned?.merge_tier)}`);
   assert.ok((returned?.merge_tier_reasons ?? []).some((r) => r.includes('fix_failed')), `(P-3) merge_tier_reasons に iterate status を含む理由が無い: ${JSON.stringify(returned?.merge_tier_reasons)}`);
   const journalCall = calls.find((c) => c.label === 'journal-log');

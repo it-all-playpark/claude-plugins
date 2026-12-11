@@ -1,4 +1,4 @@
-// dev-flow.js の blockSeen、dev-flow-evaluate.js の evalSeen、pr-iterate.js の reviewSeen / securitySeen が共有する
+// dev-flow.js の blockSeen、pr-iterate.js の reviewSeen / securitySeen が共有する
 // stuck 検出 canonical。incentive-structural クラス — W7、撤去禁止。issue #123/#125/#126/#208。
 //
 // INLINE COPY POLICY: workflow から参照される最上位宣言だけが tools/sync-inlines.mjs --write で inline 生成される。
