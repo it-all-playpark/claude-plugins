@@ -667,3 +667,167 @@ STUBEOF
     printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "cross_worktree_restore")'
     [ -d "$WT_B/apps/web/node_modules/react" ]
 }
+
+# ============================================================================
+# 外を指す node_modules の symlink。
+#
+# Claude Code の `worktree.symlinkDirectories: ["node_modules"]` などで、worktree の node_modules が別の
+# checkout の node_modules への symlink になっていることがある。--lockfile-only（dev-flow の契約）では、
+# tree の外を指す symlink を外してから復元・install する。
+# ============================================================================
+
+# install した場所に印を残す stub npm。呼び出しは STUB_LOG に残す。
+make_marking_stub_npm() {
+    STUB_DIR="$TMP_DIR/.stubbin"
+    mkdir -p "$STUB_DIR"
+    STUB_LOG="$TMP_DIR/npm-invocations.log"
+    : > "$STUB_LOG"
+    cat > "$STUB_DIR/npm" <<STUBEOF
+#!/usr/bin/env bash
+echo "\$@" >> "$STUB_LOG"
+mkdir -p "\$PWD/node_modules"
+: > "\$PWD/node_modules/.installed-here"
+exit 0
+STUBEOF
+    chmod +x "$STUB_DIR/npm"
+}
+
+# $1 = worktree、$2 = 別の checkout。worktree の node_modules を別の checkout のそれへの symlink にする。
+make_linked_worktree() {
+    local wt="$1" main="$2"
+    mkdir -p "$wt" "$main/node_modules"
+    : > "$main/node_modules/.main-marker"
+    for d in "$wt" "$main"; do
+        echo '{"name":"test","version":"1.0.0"}' > "$d/package.json"
+        echo '{}' > "$d/package-lock.json"
+    done
+    ln -s "$main/node_modules" "$wt/node_modules"
+}
+
+@test "(ad) tree の外を指す node_modules の symlink は外してから install し、別の checkout には書かない" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    make_linked_worktree "$WT" "$MAIN"
+    make_marking_stub_npm
+    SHARED="$TMP_DIR/shared-cache"
+    export DEVFLOW_DEPS_CACHE_DIR="$SHARED"
+    hash=$(compute_hash "$WT/package-lock.json")
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "installed")'
+    [ ! -L "$WT/node_modules" ]
+    [ -f "$WT/node_modules/.installed-here" ]
+    # 別の checkout の node_modules はそのまま残り、install の書き込みを受けない
+    [ -f "$MAIN/node_modules/.main-marker" ]
+    [ ! -e "$MAIN/node_modules/.installed-here" ]
+    # 共有キャッシュに入るのは実体で、別の checkout への symlink ではない
+    [ -d "$SHARED/npm-$hash/node_modules" ]
+    [ ! -L "$SHARED/npm-$hash/node_modules" ]
+}
+
+@test "(ae) tree の外を指す symlink があっても、共有キャッシュに一致 entry があれば install せず復元する" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    make_linked_worktree "$WT" "$MAIN"
+    make_marking_stub_npm
+    SHARED="$TMP_DIR/shared-cache"
+    export DEVFLOW_DEPS_CACHE_DIR="$SHARED"
+    hash=$(compute_hash "$WT/package-lock.json")
+    mkdir -p "$SHARED/npm-$hash/node_modules"
+    : > "$SHARED/npm-$hash/node_modules/.from-cache"
+    printf '.\n' > "$SHARED/npm-$hash/node_modules.list"
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "cross_worktree_restore")'
+    [ ! -s "$STUB_LOG" ]
+    [ ! -L "$WT/node_modules" ]
+    [ -f "$WT/node_modules/.from-cache" ]
+    [ ! -e "$MAIN/node_modules/.from-cache" ]
+}
+
+@test "(af) 切れた node_modules の symlink も外して install する" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    make_linked_worktree "$WT" "$MAIN"
+    rm -rf "$MAIN/node_modules"
+    make_marking_stub_npm
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "installed")'
+    [ ! -L "$WT/node_modules" ]
+    [ -f "$WT/node_modules/.installed-here" ]
+    [ ! -e "$MAIN/node_modules" ]
+}
+
+@test "(ag) tree の中を指す node_modules の symlink（repo 自身の構成）は触らない" {
+    WT="$TMP_DIR/wt"
+    mkdir -p "$WT/.deps/node_modules"
+    echo '{"name":"test","version":"1.0.0"}' > "$WT/package.json"
+    echo '{}' > "$WT/package-lock.json"
+    ln -s .deps/node_modules "$WT/node_modules"
+    make_marking_stub_npm
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "installed")'
+    [ -L "$WT/node_modules" ]
+    [ -f "$WT/.deps/node_modules/.installed-here" ]
+}
+
+@test "(ah) --lockfile-only 無し・--dry-run では symlink を外さない" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    make_linked_worktree "$WT" "$MAIN"
+    make_marking_stub_npm
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only --dry-run
+    [ "$status" -eq 0 ]
+    [ -L "$WT/node_modules" ]
+    [ ! -s "$STUB_LOG" ]
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT"
+    [ "$status" -eq 0 ]
+    [ -L "$WT/node_modules" ]
+}
+
+@test "(ai) symlink を外せなければ install を走らせず failed にする（別の checkout に書かない）" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    make_linked_worktree "$WT" "$MAIN"
+    make_marking_stub_npm
+    REAL_RM="$(command -v rm)"
+    cat > "$STUB_DIR/rm" <<STUBEOF
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in "$WT"/*node_modules) exit 1 ;; esac; done
+exec "$REAL_RM" "\$@"
+STUBEOF
+    chmod +x "$STUB_DIR/rm"
+
+    PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "npm" and .status == "failed")'
+    printf '%s\n' "$output" | jq -e '.status != "success"'
+    [ ! -s "$STUB_LOG" ]
+    [ ! -e "$MAIN/node_modules/.installed-here" ]
+}
+
+@test "(aj) pnpm workspace: package の node_modules が外を指す symlink でも外して入れ直す" {
+    WT="$TMP_DIR/wt"; MAIN="$TMP_DIR/main"
+    make_pnpm_workspace "$WT"
+    mkdir -p "$MAIN/node_modules" "$MAIN/packages/backend/node_modules"
+    : > "$MAIN/packages/backend/node_modules/.main-marker"
+    ln -s "$MAIN/node_modules" "$WT/node_modules"
+    ln -s "$MAIN/packages/backend/node_modules" "$WT/packages/backend/node_modules"
+    make_stub_pnpm
+    SHARED="$TMP_DIR/shared-cache"
+    export DEVFLOW_DEPS_CACHE_DIR="$SHARED"
+    hash=$(compute_hash "$WT/pnpm-lock.yaml")
+
+    STUB_PNPM_PKGS="packages/backend packages/shared" PATH="$STUB_DIR:$PATH" run "$SCRIPT" --path "$WT" --lockfile-only
+    [ "$status" -eq 0 ]
+    printf '%s\n' "$output" | jq -e '.results | any(.ecosystem == "node" and .pm == "pnpm" and .status == "installed")'
+    [ ! -L "$WT/node_modules" ]
+    [ ! -L "$WT/packages/backend/node_modules" ]
+    [ -L "$WT/packages/backend/node_modules/vitest" ]
+    [ ! -e "$MAIN/node_modules/.pnpm" ]
+    [ ! -e "$MAIN/packages/backend/node_modules/vitest" ]
+    [ ! -L "$SHARED/pnpm-$hash/node_modules" ]
+    [ ! -L "$SHARED/pnpm-$hash/packages/backend/node_modules" ]
+}
