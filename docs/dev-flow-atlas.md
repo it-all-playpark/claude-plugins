@@ -342,7 +342,7 @@ pr-reviewer 1-pass と CI green だけで終端する。blocking finding か CI 
 
 `pr-iterate`（workflow 名 `pr-iterate-run`）は dev-flow から入れ子で呼ばれるほか、`/pr-iterate` の wrapper skill
 （`pr-iterate-prerun` が PR head の worktree を決める → `enter_required` なら EnterWorktree → 同じ引数で再実行して
-head branch へ付け替え）から単体でも起動できる。どちらも `args.nested` を
+head branch へ付け替え → 別の Bash 呼び出しの `ensure-worktree-deps` で deps を入れる）から単体でも起動できる。どちらも `args.nested` を
 渡すので pr-meta / isolation-cleanup は起動しない（終端サマリーの投稿は単体起動だけ）。approve が出ても
 CI gate を通らなければ LGTM にならず、**CI pending を成功扱いすることは決してない**。
 同じ topic が `REVIEW_STUCK` 回繰り返された時点で stuck と判定して人間へ渡す。

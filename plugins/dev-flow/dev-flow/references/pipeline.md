@@ -27,8 +27,8 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
                       → workflow('dev-flow:dev-flow-evaluate-run'): Diff triage → PR
                       → workflow('dev-flow:pr-iterate-run'): review ⇄ fix（review が受入条件・seed・concern の判定も返す）
                       → workflow('dev-flow:dev-flow-finalize-run'): Final reconcile(判定の反映。再テストは fixes_applied>0 のみ) → Merge tier
-/pr-iterate <pr>    → [wrapper preflight: pr-iterate-prerun → EnterWorktree]
-                      → workflow('dev-flow:pr-iterate-run') で review ⇄ fix loop (LGTM まで) → 終端サマリー
+/pr-iterate <pr>    → [wrapper preflight: pr-iterate-prerun → EnterWorktree → deps]
+                      → workflow('dev-flow:pr-iterate-run') で review ⇄ fix (LGTM まで) → 終端サマリー
 ```
 
 - `dev-flow.js` が持つ phase・起動する工程の workflow と新しい処理の置き場所は `.claude/rules/dev-flow.md`

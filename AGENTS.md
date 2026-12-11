@@ -93,7 +93,7 @@ Diff triage は工程の workflow `dev-flow-evaluate-run`（`dev-flow-evaluate.j
                       → PR → workflow('dev-flow:pr-iterate-run')(review が受入条件の判定も返す)
                       → workflow('dev-flow:dev-flow-finalize-run'): Final reconcile(判定の反映。fixes_applied>0 は最終 tree で
                         確かめ直す) → Merge tier → 終端サマリー
-/pr-iterate <pr>    → [wrapper preflight: pr-iterate-prerun → EnterWorktree] → Workflow('dev-flow:pr-iterate-run') で
+/pr-iterate <pr>    → [wrapper preflight: pr-iterate-prerun → EnterWorktree → deps] → Workflow('dev-flow:pr-iterate-run') で
                       review ⇄ fix loop (LGTM まで, 上限10)。dev-flow からは nested 起動
 日次 launchd         → [macOS のみ。dev-flow-health/scripts/install-schedule.sh --install --repo <skills checkout> を
                       手動で 1 回実行して登録した場合だけ動く]
