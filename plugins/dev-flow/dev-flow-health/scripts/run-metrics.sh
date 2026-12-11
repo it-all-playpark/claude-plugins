@@ -20,6 +20,7 @@
 #   run_id / workflow（dev-flow | pr-iterate）/ caller（pr-iterate の起動元）/ status / started_at / ended_at / duration_seconds
 #   repo / issue / pr_number / plugin_commit
 #   outcome       : merge_tier・hold_codes・hold_kind・result_status・iterate_status・shape・route・eval_verdict・security_review
+#                   （security_review.codex_fallback は、Codex で判定できずに security-reviewer が判定した round の数）
 #   spawns        : total・relay・non_relay・by_agent_type。relay は決定論 script を写す中継（dev-runner 系と *-relay）
 #   agent_seconds : total・relay・relay_bash・relay_overhead（読めた transcript の分だけ）。relay_overhead は中継の所要から
 #                   Bash の実行時間（hook を含む）を引いた残りで、中継が直列に走った場合の「橋を渡るだけの時間」の上限
@@ -159,7 +160,7 @@ select(type == "object")
       security_review: ($r.security_review | if type == "object"
                         then {target: (.target | if type == "boolean" then . else null end), status: (.status | tag),
                               rounds: (.rounds | numbers // null), critical: (.critical | numbers // null),
-                              major: (.major | numbers // null)}
+                              major: (.major | numbers // null), codex_fallback: (.codex_fallback | numbers // null)}
                         else null end)
     },
     spawns: {

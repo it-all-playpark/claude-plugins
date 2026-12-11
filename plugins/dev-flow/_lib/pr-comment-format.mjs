@@ -82,7 +82,9 @@ const securityIsolatedReviewLine = (pr) => `**隔離した security review**: An
  * deferred（fix が直さずに人の判断に返した security の指摘の件数）が 1 以上なら、その件数を出す（topic は載せない）。
  * critical / major は判定役（Codex 経路の security-judge）が real とした件数。downgraded（判定役が unlikely / 境界外に下げた
  * critical/major の件数）が 1 以上なら、その件数だけを出す（下げた指摘の本文・topic は載せない）。
- * @param {{target: boolean, status: string, stop_reason?: string|null, rounds: number, critical?: number, major?: number, minor?: number, deferred?: number, downgraded?: number}} sr
+ * codex_fallback（Codex 経路の run で、Codex で判定できずに security-reviewer が判定した round の数）が 1 以上なら、その回数を出す
+ * — clear と件数だけでは、設定した reviewer と別の reviewer の判定であることが読めない。
+ * @param {{target: boolean, status: string, stop_reason?: string|null, rounds: number, critical?: number, major?: number, minor?: number, deferred?: number, downgraded?: number, codex_fallback?: number}} sr
  *   status: 'cleared' | 'unresolved' | 'not_run' | 'not_target'
  * @returns {string}
  */
@@ -92,7 +94,8 @@ function formatSecurityReviewLine(sr) {
     return `**Security review**: ⏸️ 自動 review をしていない（指示ファイルを変える PR — security-reviewer に読み込まれる CLAUDE.md / AGENTS.md / repo 直下の .claude/ 等を変えるので自動の review では clear にしない・review ${sr.rounds ?? 0} 回）— merge 前に人が変わった指示ファイルと diff を確認する`;
   }
   const downgraded = sr.downgraded > 0 ? `・判定役が real でないとして格下げ ${sr.downgraded} 件` : '';
-  const counts = `敵対的 review ${sr.rounds ?? 0} 回・最終 critical ${sr.critical ?? 0} / major ${sr.major ?? 0} / minor ${sr.minor ?? 0}${downgraded}`;
+  const fallback = sr.codex_fallback > 0 ? `・うち ${sr.codex_fallback} 回は Codex で判定できず Claude の security-reviewer が判定` : '';
+  const counts = `敵対的 review ${sr.rounds ?? 0} 回${fallback}・最終 critical ${sr.critical ?? 0} / major ${sr.major ?? 0} / minor ${sr.minor ?? 0}${downgraded}`;
   if (sr.status === 'cleared') return `**Security review**: ✅ clear（${counts}）`;
   const deferred = sr.deferred > 0 ? `security の指摘 ${sr.deferred} 件を fix が直さずに人の判断に返した。` : '';
   return `**Security review**: ❌ 未完了（${sr.status === 'not_run' ? 'LGTM の前の review に到達していない' : counts}）— ${deferred}指摘の本文は公開コメントに載せない。merge 前に人が diff を確認する`;

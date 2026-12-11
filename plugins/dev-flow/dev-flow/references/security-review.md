@@ -178,6 +178,9 @@ pr-iterate      → security-pr-head#i → security-pr-fetch#i → security-scop
   spawn しない（R1）。品質ゲート agent なので `opts.model` を渡さない
 - 返り値 `security_review` の `critical` / `major` は判定役が real とした件数、`downgraded` は最後の review で下げた件数。pr-iterate の
   終端サマリーの Security review の行に件数だけを出す
+- 返り値 `security_review` の `codex_fallback` は、Codex で判定できずに security-reviewer が判定した round の数。clear の表示と件数だけでは
+  設定した reviewer と別の reviewer の判定であることが読めないので、1 以上なら pr-iterate の終端サマリーの Security review の行と
+  dev-flow の終端サマリーの「参考」に回数を出す（gate には使わない）。`run-metrics.sh` が `outcome.security_review` に記録する
 - Codex 経路の前提: codex は Claude の sandbox の中で動かす（`excludedCommands` に入れない）。sandbox の通信許可に Codex の
   API のホスト、書き込み許可に Codex の設定ディレクトリ（環境変数 CODEX_HOME）が要る — 手順は `pr-iterate/SKILL.md`。plugin は
   codex の実体の置き場所や出力先を検査しない（sandbox の外で動かす経路を持たないので、検査する理由が無い）

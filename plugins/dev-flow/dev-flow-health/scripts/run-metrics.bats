@@ -56,7 +56,7 @@ write_record() {
                   merge_tier_hold_reasons: [{code: "security_review_unresolved", reason: "REASON-TEXT-MUST-NOT-LEAK", kind: "security"},
                                             {code: "iterate_non_lgtm", reason: "x", kind: "iterate"}],
                   security_review: {target: true, status: "unresolved", stop_reason: "STOP-TEXT-MUST-NOT-LEAK",
-                                    rounds: 2, critical: 0, major: 1, minor: 3, deferred: 0}},
+                                    rounds: 2, critical: 0, major: 1, minor: 3, deferred: 0, codex_fallback: 1}},
          workflowProgress: [
            {type: "workflow_phase", index: 0, title: "Setup"},
            {type: "workflow_agent", agentId: "a1", agentType: "dev-flow:dev-runner-haiku-wo", label: "isolation-probe",
@@ -168,7 +168,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     [ "$(run_field wf_A '[.repo, .issue, .pr_number, .plugin_commit]')" = '["acme/app","123",456,"0123abcd"]' ]
     [ "$(run_field wf_A '.outcome | [.merge_tier, .hold_codes, .hold_kind, .result_status, .iterate_status, .shape, .route, .eval_verdict]')" \
         = '["HOLD",["security_review_unresolved","iterate_non_lgtm"],"security",null,"security_unresolved","standard","full","pass"]' ]
-    [ "$(run_field wf_A '.outcome.security_review')" = '{"target":true,"status":"unresolved","rounds":2,"critical":0,"major":1}' ]
+    [ "$(run_field wf_A '.outcome.security_review')" = '{"target":true,"status":"unresolved","rounds":2,"critical":0,"major":1,"codex_fallback":1}' ]
     [[ "$output" != *MUST-NOT-LEAK* ]]
     [[ "$output" != */Users/x/wt* ]]
 }
@@ -178,7 +178,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
         "result": {"issue": {"text": "LEAK three"}, "pr_number": "12 LEAK", "merge_tier": "HOLD because LEAK", "merge_tier_hold_kind": ["LEAK"],
                    "merge_tier_hold_reasons": [{"code": "LEAK four words"}, {"code": "final_test_red"}],
                    "shape": "LEAK shape", "route": {"x": "LEAK"}, "eval_verdict": "LEAK verdict", "iterate_status": "LEAK status",
-                   "security_review": {"target": "LEAK", "status": "LEAK status", "rounds": "LEAK", "critical": 1, "major": true}},
+                   "security_review": {"target": "LEAK", "status": "LEAK status", "rounds": "LEAK", "critical": 1, "major": true, "codex_fallback": "LEAK"}},
         "workflowProgress": [{"type": "workflow_agent", "agentId": "a1", "agentType": "dev-flow:LEAK type"}]}'
     run metrics
     [ "$status" -eq 0 ]
@@ -186,7 +186,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     [ "$(run_field wf_A '[.status, .repo, .issue, .pr_number, .plugin_commit]')" = '[null,null,null,null,null]' ]
     [ "$(run_field wf_A '.outcome | [.merge_tier, .hold_codes, .hold_kind, .shape, .route, .eval_verdict, .iterate_status]')" \
         = '[null,["final_test_red"],null,null,null,null,null]' ]
-    [ "$(run_field wf_A '.outcome.security_review')" = '{"target":null,"status":null,"rounds":null,"critical":1,"major":null}' ]
+    [ "$(run_field wf_A '.outcome.security_review')" = '{"target":null,"status":null,"rounds":null,"critical":1,"major":null,"codex_fallback":null}' ]
     [ "$(run_field wf_A '.spawns.by_agent_type')" = '{"unknown":1}' ]
 }
 

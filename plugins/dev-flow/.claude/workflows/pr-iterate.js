@@ -1109,7 +1109,8 @@ function formatSecurityReviewLine(sr) {
     return `**Security review**: ⏸️ 自動 review をしていない（指示ファイルを変える PR — security-reviewer に読み込まれる CLAUDE.md / AGENTS.md / repo 直下の .claude/ 等を変えるので自動の review では clear にしない・review ${sr.rounds ?? 0} 回）— merge 前に人が変わった指示ファイルと diff を確認する`;
   }
   const downgraded = sr.downgraded > 0 ? `・判定役が real でないとして格下げ ${sr.downgraded} 件` : '';
-  const counts = `敵対的 review ${sr.rounds ?? 0} 回・最終 critical ${sr.critical ?? 0} / major ${sr.major ?? 0} / minor ${sr.minor ?? 0}${downgraded}`;
+  const fallback = sr.codex_fallback > 0 ? `・うち ${sr.codex_fallback} 回は Codex で判定できず Claude の security-reviewer が判定` : '';
+  const counts = `敵対的 review ${sr.rounds ?? 0} 回${fallback}・最終 critical ${sr.critical ?? 0} / major ${sr.major ?? 0} / minor ${sr.minor ?? 0}${downgraded}`;
   if (sr.status === 'cleared') return `**Security review**: ✅ clear（${counts}）`;
   const deferred = sr.deferred > 0 ? `security の指摘 ${sr.deferred} 件を fix が直さずに人の判断に返した。` : '';
   return `**Security review**: ❌ 未完了（${sr.status === 'not_run' ? 'LGTM の前の review に到達していない' : counts}）— ${deferred}指摘の本文は公開コメントに載せない。merge 前に人が diff を確認する`;
@@ -3583,6 +3584,9 @@ let securityRounds = 0      // review の回数（security-reviewer の spawn �
 let securityStopReason = null
 let securityCounts = { critical: 0, major: 0, minor: 0 }  // 最後の review の件数（Codex 経路の critical/major は判定役が real とした件数）
 let securityDowngraded = 0  // 最後の review で判定役が unlikely / out_of_boundary に下げた critical/major の件数
+// Codex 経路の run で、Codex で判定できずに security-reviewer（Claude）が判定した round の数。clear の行と件数だけでは
+// どちらの reviewer の判定かが読めないので、終端サマリーに出す（gate には使わない）
+let securityCodexFallback = 0
 let securityDeferred = 0    // fix が直さずに人の判断に返した security の指摘の件数（endWithDeferredSecurity で終えた run だけ 1 以上）
 let securityOpen = []       // 前回の review で未解消の critical/major（次の spawn に「直ったか確かめる項目」として渡す）
 const securitySeen = makeSeenTracker(REVIEW_STUCK)  // security の指摘の stuck 検出（review の reviewSeen とは分ける — pr-reviewer の既出 findings に混ぜない）
@@ -3735,6 +3739,7 @@ async function securityRound(iteration) {
       securityCodexPrev = null
       return stop('指示ファイルを変える PR を Codex で判定できない', 'reviewer_context_codex_unavailable')
     } else {
+      securityCodexFallback += 1
       log(`⚠️ iteration ${iteration}: Codex で security review を判定できない — Claude 経路の判定に倒す`)
     }
   }
@@ -4248,6 +4253,7 @@ log(`pr-iterate 終端: status=${status}（iterations=${Math.min(i, MAX)}）`)
 // 'not_run'（対象だが最後の head の review に到達しなかった — clear の後の fix で head が変わりうる run を含む）。stop_reason: review の前提チェックで止めた理由（securityStopReason）。
 // deferred: fix が直さずに人の判断に返した security の指摘の件数（topic は載せない）。
 // downgraded: 最後の review で判定役が unlikely / out_of_boundary に下げた critical/major の件数（本文・topic は載せない）。
+// codex_fallback: rounds のうち、Codex 経路の run で Codex で判定できずに security-reviewer（Claude）が判定した round の数。
 // dev-flow は target かつ status が cleared でない run を Merge tier の security_review_unresolved で HOLD にする。
 const securityReview = {
   target: securityTarget,
@@ -4257,6 +4263,7 @@ const securityReview = {
   ...securityCounts,
   deferred: securityDeferred,
   downgraded: securityDowngraded,
+  codex_fallback: securityCodexFallback,
 }
 if (securityTarget && securityReview.status !== 'cleared') log(`⚠️ security review: 対象だが今の head で clear になっていない（status=${securityReview.status}）`)
 

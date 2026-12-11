@@ -237,11 +237,13 @@ function resolvedCell(v) {
  * @param {Array<{iteration:number, status:string, reason?:string, files?:Array<{path:string,type:string}>, merge_sha?:string|null}>|null|undefined} [opts.conflictAutoresolve] -
  *   pr-iterate の返り値 conflict_autoresolve（base との conflict の自動解消の試行。issue #916）。自動解消した試行は「参考」に型とファイルを、
  *   解消しなかった試行は mergeable_conflicting の HOLD 理由の「現状」に止めたファイルと型を出す（表示専用）
- * @param {{target:boolean, status:string, stop_reason?:string|null, rounds?:number, critical?:number, major?:number, minor?:number, deferred?:number}|null|undefined} [opts.securityReview] -
+ * @param {{target:boolean, status:string, stop_reason?:string|null, rounds?:number, critical?:number, major?:number, minor?:number, deferred?:number, codex_fallback?:number}|null|undefined} [opts.securityReview] -
  *   敵対的 security review の結果（issue #1063）。security_review_unresolved の「現状」に回数と件数だけを出す — 指摘の本文
  *   （攻撃経路）は公開コメントに載せない（表示専用）。deferred（fix が直さずに人の判断に返した指摘の件数）が 1 以上ならその件数も出す。
  *   stop_reason が 'reviewer_context_changed' なら「自動 review をしていない」と
  *   変わった指示ファイルを一覧する固定の確認コマンドと、`security-review-isolated <PR>` の実行案内を出す
+ *   codex_fallback（Codex 経路の run で、Codex で判定できずに security-reviewer が判定した round の数）が 1 以上なら「参考」に
+ *   回数を出す — clear の run はサマリーに security review の行が無く、設定した reviewer と別の reviewer の判定であることが読めない
  * @param {string|null|undefined} [opts.headSha] - merge tier の結論を出した PR head の commit sha（merge-tier-facts の headRefOid）。
  *   40 桁 hex のときだけ末尾 marker に `head=<sha>` で載せる（issue #1065）
  * @param {string[]|null|undefined} [opts.hooksNotRunning] - repo が追跡している git hook のうち worktree で動かない event 名
@@ -1222,6 +1224,9 @@ export function buildDevflowSummaryBody({
     referenceLines.push(`- テストコマンド: ${testCommandsLine(testCommands)}`);
   }
   referenceLines.push(...conflictResolvedLines(conflictAutoresolve));
+  if (securityReview && securityReview.target === true && securityReview.codex_fallback > 0) {
+    referenceLines.push(`- 敵対的 security review: ${Number.isFinite(securityReview.rounds) ? securityReview.rounds : 0} 回のうち ${securityReview.codex_fallback} 回は Codex で判定できず、Claude の security-reviewer が判定した`);
+  }
   if (finalReconcile != null && finalReconcile !== 'skipped') {
     const t = finalTestGreen === true ? finalGreenCell : finalTestGreen === false ? RED_CELL : '不明';
     referenceLines.push(`- Final reconcile (pr-iterate fix 後の最終 tree 再検証): ${finalReconcile} — final test: ${t}` + (finalAcReconcile != null ? `, final AC: ${finalAcReconcile}` : ''));
