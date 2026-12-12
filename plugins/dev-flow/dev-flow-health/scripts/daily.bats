@@ -511,24 +511,3 @@ PLIST
     run bash "$INSTALL" --bogus
     [ "$status" -eq 1 ]
 }
-
-@test "TEMP-DEBUG 重なった 2 本を 25 回くり返す" {
-    echo "# mkdir: $(mkdir --version 2>&1 | head -1)" >&3
-    printf '#!/bin/sh\nsleep 1\nprintf "%%s\\n" "$*" >> "%s"\n' "$CALLS" > "$STUB/claude"
-    for i in $(seq 1 25); do
-        rm -rf "$OUT" "$CALLS"; mkdir -p "$OUT"
-        daily --now 2026-10-05T00:00:00Z > "$BATS_TEST_TMPDIR/a.out" 2>"$BATS_TEST_TMPDIR/a.err" &
-        pid_a=$!
-        daily --now 2026-10-05T00:00:00Z > "$BATS_TEST_TMPDIR/b.out" 2>"$BATS_TEST_TMPDIR/b.err" &
-        pid_b=$!
-        wait "$pid_a"; wait "$pid_b"
-        if [ "$(claude_calls)" != "1" ]; then
-            echo "iteration $i calls=$(claude_calls)"
-            echo "a: $(cat "$BATS_TEST_TMPDIR/a.out") err: $(cat "$BATS_TEST_TMPDIR/a.err")"
-            echo "b: $(cat "$BATS_TEST_TMPDIR/b.out") err: $(cat "$BATS_TEST_TMPDIR/b.err")"
-            ls -la "$OUT"
-            for r in "$OUT"/*.json; do echo "$r: $(jq -c '{generated_at, window, summary, needs_llm, model_changes}' "$r" 2>/dev/null)"; done
-            false
-        fi
-    done
-}
