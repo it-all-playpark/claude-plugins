@@ -67,7 +67,7 @@ mkdir -p "$OUT_DIR"
 # 保持していたプロセスが居ない lock（実行中の kill・再起動）は取り直す。残したままだと以後の実行がすべて待ち続ける
 LOCK="$OUT_DIR/.lock"
 dbg() { echo "[lockdbg $(date +%s.%N) $$ BASHPID=$BASHPID] $*" >&2; }
-dbg start
+dbg "start type=$(type -a mkdir | tr '\n' '|') fs=$(stat -f -c %T "$OUT_DIR") lock=$LOCK"
 while ! mkdir "$LOCK" 2>/dev/null; do
     holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
     dbg "mkdir failed holder=[$holder]"
@@ -78,7 +78,7 @@ while ! mkdir "$LOCK" 2>/dev/null; do
     fi
     sleep 1
 done
-dbg acquired
+dbg "acquired ls=$(ls -la --time-style=full-iso "$LOCK" 2>&1 | tr '\n' '|') ino=$(stat -c %i "$LOCK")"
 trap 'dbg exit-trap; rm -rf "$LOCK"' EXIT
 echo "$$" > "$LOCK/pid"
 
