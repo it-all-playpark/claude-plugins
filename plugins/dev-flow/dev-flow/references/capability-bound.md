@@ -18,6 +18,9 @@
   self-improve issue を合図に回す（`agents/*.md` の `model:` は別名なので、世代が変わってもファイルに差分が出ない）
 - **次のモデル世代での測り直し方** — 何を回し、何を見て撤去・緩和を決めるか
 
+撤去・緩和しなかった項目には **直近の測定** 欄を置き、測った日・Claude Code の版・結果を 1 行で書く。測り直したら上書きする
+（前の結果を並べない。前回との差は canary の report を比べて読む）。
+
 `dev-flow-canary` は `Workflow({ name: 'dev-flow:dev-flow-canary' })` で起動する read-only の capability canary
 （`.claude/workflows/dev-flow-canary.js`）。probe ごとの pass / fail / unsupported を report JSON に書くので、直近世代の
 report と比べて読む。
@@ -34,6 +37,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: 判定役（`agents/pr-reviewer.md`・`agents/evaluator.md`）の frontmatter model を新世代にして merge 済みの過去 run を replay し、major 指摘の
   うち人が merge 前後に直したもの（正しい指摘）と直さず merge したもの（誤検知）を数える。誤検知が blocking に耐える水準なら
   `DEFAULT_GATE_POLICY` を `llm-major-blocking` へ進める issue を立てる
+- **直近の測定**: 未測定（2026-12-10、Claude Code 2.1.340）。replay が要るため次の dry-run の合図で測る。据え置き
 
 ### pr-iterate の major 閾値
 
@@ -45,6 +49,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: pr-reviewer の frontmatter model を新世代にして過去 PR を replay し、major 判定と人の merge
   判断（直した / そのまま merge した）を突き合わせる。精度が実証されるまで major を advisory にしない。実証できたら pr-iterate の
   major blocking を `gateLane` 連動にする issue を立てる
+- **直近の測定**: 未測定（2026-12-10、Claude Code 2.1.340）。replay が要るため次の dry-run の合図で測る。据え置き
 
 ### exec-proxy の橋
 
@@ -56,6 +61,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: Claude Code の更新後に `dev-flow-canary` を回す。report の
   `bridge_sunset.exec_proxy_removable` が true（両 probe が pass）なら exec-proxy の
   prompt 群を直接実行に置き換え、dev-runner 系 agent ごと撤去する issue を立てる
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: direct_shell / direct_fs とも unsupported（runtime に require が無い）。据え置き
 
 ### CI polling の turn 会計
 
@@ -73,6 +79,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: `direct_shell` が pass なら polling を workflow 内へ移す issue を立てる。dev-flow-health の
   `model_changes` で `stdout-relay` の model ID の変化が起票されたら実 PR で `ci-check` / `ci-wait-check` を回し、
   transcript の API リクエスト数と文書化した手順数の差が `CI_TURN_MARGIN` に収まるかを見る
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: direct_shell が unsupported。据え置き
 
 ### inline generator の橋
 
@@ -91,6 +98,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: Claude Code の更新後に `dev-flow-canary` を回す。report の
   `bridge_sunset.inline_generator_removable` が true ならマーカー区間を `import` 文に
   置き換え、generator・`_lib/workflow-inlines.sync.test.mjs`・inline guard hook（`hooks/hooks.json`）を撤去する issue を立てる
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: direct_import が unsupported（import 式は parse 時に拒否）。据え置き
 
 ### plugin の bin/ PATH の version 固定
 
@@ -101,6 +109,7 @@ report と比べて読む。
 - **sunset トリガ**: major モデルリリースごとの dry-run（同梱の Claude Code 更新を含む）
 - **次のモデル世代での測り直し方**: plugin を更新した後、更新前から動いているセッションで `command -v` の解決先が新しい
   version を指すかを見る。指すなら「新しいセッションで確かめる」手順を外す
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: 判定できない（測ったのが plugin 更新後に起動したセッションで、条件を満たさない）。次の plugin 更新時に更新前からのセッションで測る。据え置き
 
 ### 長い bare `sleep` の拒否
 
@@ -111,6 +120,7 @@ report と比べて読む。
 - **sunset トリガ**: major モデルリリースごとの dry-run（同梱の Claude Code 更新を含む）
 - **次のモデル世代での測り直し方**: subagent から長い bare `sleep` を 1 回呼び、拒否されずに実時間だけ待つかを見る。待つなら
   check-ci の中の `ci-wait.sh` の連結を 1 回の `sleep` に置き換える issue を立てる（中継の Bash は check-ci 1 単文のまま）
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: subagent の sleep 45 は待たずに拒否された。据え置き
 
 ### 読み取り系 git の optional lock
 
@@ -122,6 +132,7 @@ report と比べて読む。
 - **sunset トリガ**: major モデルリリースごとの dry-run（同梱の Claude Code 更新を含む）
 - **次のモデル世代での測り直し方**: worktree 分離セッションで `GIT_OPTIONAL_LOCKS=0` を付けずに `git status` を回し、`index.lock`
   の EPERM が出るかを見る。出なければ wrapper の export を外す issue を立てる
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: 判定できない（EPERM は出なかったが、.git が write deny の条件で測れていない）。据え置き
 
 ### subagent の model・effort の割り当て
 
@@ -141,6 +152,7 @@ report と比べて読む。
   merge 済みの過去 run の green-fix を同じ失敗の入力（同じ commit・同じ失敗したテストの出力）から新しい ID で回し直し、前の ID の
   結果と比べる — green-fix の後に Validate が green になるか・判定役のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
   打ち切られた spawn の数・所要とコスト。劣化しなければ override の別名を保ち、劣化するなら別名を変える issue を立てる
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: 解決後の model ID に変化なし（dev-flow-health の model_changes が空）で測り直しの合図なし。据え置き
 
 ### security-reviewer の cwd
 
@@ -150,6 +162,7 @@ report と比べて読む。
 - **sunset トリガ**: `dev-flow-canary` の `agent_opts_cwd_applied` が pass
 - **次のモデル世代での測り直し方**: pass なら reviewer を worktree の外の cwd で起動する形へ移す issue を立てる。
   `reviewer_context_changed` の停止は incentive-structural として残す
+- **直近の測定**: 2026-12-10、Claude Code 2.1.340: agent_opts_cwd_applied が fail（opts の cwd を渡しても repo root のまま）。据え置き
 
 ### agent 指示の capability-bound な部分
 
@@ -173,3 +186,4 @@ report と比べて読む。
     受け取る側の結果が劣化しないこと — review#1 の受入条件の判定、review#1 の critical/major 指摘の件数、Validate が green-fix なしで green に
     なるか（判定役の指示は変えずに回す。implementer 自身の報告は指標にしない）。green-fix の override の別名から来た ID の
     変化は節を測り直さず、「subagent の model・effort の割り当て」の測り直し方の green-fix の override の手順に従う
+- **直近の測定**: 未測定（2026-12-10、Claude Code 2.1.340）。replay が要るため次の dry-run の合図で測る。据え置き
