@@ -255,6 +255,13 @@ write_previous_report() {
     wait "$pid_a"
     wait "$pid_b"
 
+    # 落ちたときに原因を追えるよう、呼び出しと 2 本の出力を残す（bats は失敗したテストの出力だけを表示する）
+    echo "claude calls: $(claude_calls)"
+    cat "$CALLS" 2>/dev/null || true
+    echo "a: $(cat "$BATS_TEST_TMPDIR/a.out")"
+    echo "b: $(cat "$BATS_TEST_TMPDIR/b.out")"
+    ls -la "$OUT"
+    for r in "$OUT"/*.json; do echo "$r: $(jq -c '{generated_at, window, summary, needs_llm, model_changes}' "$r" 2>/dev/null)"; done
     [ "$(claude_calls)" = "1" ]
     [ "$(cat "$BATS_TEST_TMPDIR/a.out" "$BATS_TEST_TMPDIR/b.out" | jq -s '[.[] | select(.llm_invoked)] | length')" = "1" ]
     # 同じ秒の 2 本目は別ファイルに書き、lock は残さない
