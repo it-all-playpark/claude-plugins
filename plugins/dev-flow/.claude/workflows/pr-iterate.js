@@ -2062,7 +2062,7 @@ const CODEX_REVIEW_PROMPT = 'Run the security review described in your instructi
 
 function codexSecurityReviewCommand({ reviewDir }) {
   return [
-    'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check',
+    'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -m gpt-6.3-astra',
     `-C ${reviewDir}/cwd`,
     '-c web_search="disabled"',
     '--disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use',

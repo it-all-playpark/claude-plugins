@@ -135,7 +135,7 @@ test('[security-review][2] 中身を外した画像の一覧は DATA 区間の d
 
 test('[security-review][3] codexSecurityReviewCommand は先頭トークン codex の固定形で、-C・指示ファイル・schema・-o をすべて保存先の中に置く', () => {
   const d = '/tmp/dev-flow-security-review-Ab12Cd';
-  assert.equal(codexSecurityReviewCommand({ reviewDir: d }), 'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check'
+  assert.equal(codexSecurityReviewCommand({ reviewDir: d }), 'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -m gpt-6.3-astra'
     + ` -C ${d}/cwd -c web_search="disabled"`
     + ' --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use'
     + ` -c model_instructions_file=${d}/prompt.md --output-schema ${d}/schema.json -o ${d}/result.json`

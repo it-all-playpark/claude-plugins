@@ -27,7 +27,7 @@
 #        git fetch origin <base> refs/pull/<pr>/head
 #        security-review-scope <W> <sha> <sha> --save-diff
 #        security-review-codex-prep <D> <sha> <pr>[ --verify-from <D>]
-#        codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C <D>/cwd
+#        codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -m gpt-6.3-astra -C <D>/cwd
 #          -c web_search="disabled" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use
 #          -c model_instructions_file=<D>/prompt.md --output-schema <D>/schema.json -o <D>/result.json "<固定文>"
 #        （codex は実際は 1 行。_lib/security-review.mjs の codexSecurityReviewCommand と同じ — 起動形を変えるときは両方を同時に変える）
@@ -50,7 +50,7 @@ D_RE='(/[A-Za-z0-9._-]+)*/dev-flow-security-review-[A-Za-z0-9]{6}'
 SHA_RE='[0-9a-fA-F]{40}'
 PREP_RE="^security-review-codex-prep (${D_RE}) ${SHA_RE} [1-9][0-9]*( --verify-from (${D_RE}))?$"
 RESULT_RE="^security-review-codex-result (${D_RE}) ${SHA_RE}( --issues)?$"
-CODEX_HEAD_RE="^codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C (${D_RE})/cwd "
+CODEX_HEAD_RE="^codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -m gpt-6\\.3-astra -C (${D_RE})/cwd "
 CODEX_PROMPT='Run the security review described in your instructions and reply only with the JSON object defined by the output schema.'
 W_RE='(/[A-Za-z0-9._-]+)+'
 REF_RE='[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*'
@@ -141,7 +141,7 @@ fi
 if [[ $CMD =~ $CODEX_HEAD_RE ]]; then
   d=${BASH_REMATCH[1]}
   plain_path "$d" || emit_deny "$ALLOWED"
-  expected="codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C ${d}/cwd -c web_search=\"disabled\" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=${d}/prompt.md --output-schema ${d}/schema.json -o ${d}/result.json \"${CODEX_PROMPT}\""
+  expected="codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -m gpt-6.3-astra -C ${d}/cwd -c web_search=\"disabled\" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=${d}/prompt.md --output-schema ${d}/schema.json -o ${d}/result.json \"${CODEX_PROMPT}\""
   [[ $CMD == "$expected" ]] && bind
 fi
 

@@ -46,7 +46,7 @@ CODEX_PROMPT='Run the security review described in your instructions and reply o
 
 # codex_cmd <D> — _lib/security-review.mjs の codexSecurityReviewCommand と同じ固定形
 codex_cmd() {
-  printf 'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C %s/cwd -c web_search="disabled" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=%s/prompt.md --output-schema %s/schema.json -o %s/result.json "%s"' "$1" "$1" "$1" "$1" "$CODEX_PROMPT"
+  printf 'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -m gpt-6.3-astra -C %s/cwd -c web_search="disabled" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=%s/prompt.md --output-schema %s/schema.json -o %s/result.json "%s"' "$1" "$1" "$1" "$1" "$CODEX_PROMPT"
 }
 CODEX_CMD="$(codex_cmd "$D")"
 SCOPE_CMD="security-review-scope ${WT} ${SHA2} ${SHA} --save-diff"
