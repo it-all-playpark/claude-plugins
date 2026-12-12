@@ -80,7 +80,7 @@ extract_section() {
     run python3 "$SCRIPT" --kind human --title-file "$TITLE_FILE" --body-file "$BODY" --dry-run
 
     [ "$status" -eq 0 ]
-    [[ "$output" == *"--label human-task"* ]]
+    [[ "$output" == *'"labels": ["human-task"]'* ]]
 }
 
 # `## 変更対象パス` 見出し直後のエントリ行（空行かコードフェンスまで）を抜き出す

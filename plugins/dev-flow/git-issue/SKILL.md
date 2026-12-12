@@ -289,7 +289,8 @@ dev-flow は open な blocker を持つ issue を実装前に停止する（need
 finding 由来の文字列（パス・タイトル）はコマンド文字列に書かず、ファイルに書いて渡す（`$(…)` とバッククォートは
 二重引用符の中でもシェルが評価する）。タイトルは issue ごとに Write ツールで `$TMPDIR` の下のファイル（1 行。例:
 `$TMPDIR/git-issue-human-title-1.txt`・`$TMPDIR/git-issue-title-1.txt`）に書き、`--title-file` で渡す。
-`create_issue.py` はタイトルをファイルからだけ受け（前後の空白と末尾改行を除く）、`gh` に argv で渡す。
+`create_issue.py` はタイトルをファイルからだけ受け（前後の空白と末尾改行を除く）、本文と一緒に JSON ファイルに入れて
+`gh api`（REST）に渡す。GitHub への読み書きは REST だけで行う（GraphQL を使う `gh issue` / `gh pr` は cloud session で 403 になる）。
 空・2 行以上・読めないファイルは起票せず exit 1。
 
 Run（human issue。human タスクの数だけ繰り返す）:
@@ -379,7 +380,7 @@ Phase 4 の devil's-advocate ループを行わない。複数の finding を 1 
    （`references/issue-template.md`）。続けて `## 変更対象パス` の各パスを Write ツールで `$TMPDIR` の下のファイル
    （例: `$TMPDIR/git-issue-paths-1.txt`。1 行に 1 パス）に書き、次を実行して直近 30 日に close した issue のうち本文に
    いずれかのパスを含むものを引く。パスは finding 由来で `$(…)` や引用符を含みうるので、コマンド文字列に書き込まない
-   （スクリプトはファイルから読んだパスを `gh` に argv で渡し、シェルに評価させない）:
+   （スクリプトはパスを `gh` にもシェルにも渡さず、直近 30 日に close した issue を REST で全件取って本文と照合する）:
 
    ```bash
    python3 ${CLAUDE_PLUGIN_ROOT}/git-issue/scripts/issue_path_history.py --path-file "$TMPDIR/git-issue-paths-1.txt" [--repo owner/repo]

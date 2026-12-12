@@ -22,7 +22,8 @@ setup() {
     GH_LOG="$WORK/gh.log"
     : >"$GH_LOG"
     # dependencies API（blocked_by）は GH_STUB_DEPS_FIXTURE（未設定なら []）、GH_STUB_DEPS_FAIL で失敗。
-    # 対象 issue（#7）以外の `issue view N` は $GH_STUB_ISSUES_DIR/N.json（無ければ not found で失敗）
+    # 対象 issue（#7）以外の `api repos/R/issues/N`（issue-blockers.sh の REST 読み取り）は $GH_STUB_ISSUES_DIR/N.json
+    # （無ければ 404 で失敗）。#7 は `issue view 7`（analyze-issue.sh）も `api repos/R/issues/7` も GH_STUB_FIXTURE
     GH_STUB_ISSUES_DIR="$WORK/issues"
     mkdir -p "$GH_STUB_ISSUES_DIR"
     cat >"$WORK/bin/gh" <<'STUB'
@@ -40,12 +41,13 @@ if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     if [[ -n "${GH_STUB_DEPS_FIXTURE:-}" ]]; then cat "$GH_STUB_DEPS_FIXTURE"; else echo '[]'; fi
     exit 0
 fi
-if [[ "$1 $2" == "issue view" && "$3" != "7" ]]; then
-    if [[ -f "$GH_STUB_ISSUES_DIR/$3.json" ]]; then
-        cat "$GH_STUB_ISSUES_DIR/$3.json"
+if [[ "$1" == "api" && "$2" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)$ && "${BASH_REMATCH[1]}" != "7" ]]; then
+    n="${BASH_REMATCH[1]}"
+    if [[ -f "$GH_STUB_ISSUES_DIR/$n.json" ]]; then
+        cat "$GH_STUB_ISSUES_DIR/$n.json"
         exit 0
     fi
-    echo "GraphQL: Could not resolve to an issue with the number of $3." >&2
+    echo "HTTP 404: Not Found" >&2
     exit 1
 fi
 cat "$GH_STUB_FIXTURE"
@@ -239,9 +241,9 @@ deps_fixture() {
     export GH_STUB_DEPS_FIXTURE="$WORK/deps.json"
 }
 
-# issue_fixture <repo> <number> <STATE>: 本文の Blocked by で参照される issue の `gh issue view` 応答
+# issue_fixture <repo> <number> <STATE>: 本文の Blocked by で参照される issue の REST（`gh api repos/R/issues/N`）応答
 issue_fixture() {
-    jq -n --arg r "$1" --argjson n "$2" --arg s "$3" '{number: $n, state: $s, url: "https://github.com/\($r)/issues/\($n)"}' \
+    jq -n --arg r "$1" --argjson n "$2" --arg s "$3" '{number: $n, state: ($s | ascii_downcase), html_url: "https://github.com/\($r)/issues/\($n)"}' \
         >"$GH_STUB_ISSUES_DIR/$2.json"
 }
 

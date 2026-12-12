@@ -13,6 +13,7 @@
 #
 # API だけだと本文で依存を書いた issue を、本文だけだと API で依存を張った issue を取りこぼすので両方読む。
 # 本文は issue の全文を読む（末尾の Blocked by 行を落とさない）。読み取りのみ（リモートに書き込まない）。
+# GitHub は REST（gh api）だけで読む（gh issue view は GraphQL を使い、cloud session では 403 になる）。
 # gh の応答は gh_stdout（_shared/scripts/gh-stdout.sh）で stdout だけを JSON として読み、成否は gh の exit code で
 # 決める。gh が失敗したときは stderr を理由に載せて失敗に倒す。stdout が不正な JSON のときも JSON の検証で失敗に倒れる。
 
@@ -53,9 +54,7 @@ API_BLOCKERS="$(printf '%s' "$DEPS_RAW" | jq -c '
     else error("malformed") end' 2>/dev/null)" \
     || fail "blocked_by: dependencies API の応答が不正（issue の配列でない）"
 
-ISSUE_VIEW_ARGS=(issue view "$ISSUE")
-[[ -n "$REPO" ]] && ISSUE_VIEW_ARGS+=(--repo "$REPO")
-if ! BODY_RAW="$(gh_stdout "${ISSUE_VIEW_ARGS[@]}" --json body)"; then
+if ! BODY_RAW="$(gh_stdout api "repos/${API_REPO}/issues/${ISSUE}")"; then
     fail "blocked_by: issue 本文の取得に失敗: $(oneline "$BODY_RAW")"
 fi
 FULL_BODY="$(printf '%s' "$BODY_RAW" | jq -r '.body // ""' 2>/dev/null)" \
@@ -71,18 +70,13 @@ while IFS= read -r REF; do
     [[ -z "$REF" ]] && continue
     REF_REPO="${REF%#*}"
     REF_NUM="${REF##*#}"
-    VIEW_ARGS=(issue view "$REF_NUM")
-    if [[ -n "$REF_REPO" ]]; then
-        VIEW_ARGS+=(--repo "$REF_REPO")
-    elif [[ -n "$REPO" ]]; then
-        VIEW_ARGS+=(--repo "$REPO")
-    fi
-    if ! REF_RAW="$(gh_stdout "${VIEW_ARGS[@]}" --json number,state,url)"; then
+    REF_API_REPO="${REF_REPO:-$API_REPO}"
+    if ! REF_RAW="$(gh_stdout api "repos/${REF_API_REPO}/issues/${REF_NUM}")"; then
         fail "blocked_by: 本文の Blocked by ${REF} の状態を取得できない: $(oneline "$REF_RAW")"
     fi
     BODY_BLOCKERS="$(printf '%s' "$REF_RAW" | jq -c --argjson acc "$BODY_BLOCKERS" --argjson n "$REF_NUM" '
-        if (.state | type) == "string" and (.url | type) == "string"
-        then $acc + [{repo: (.url | capture("^https://[^/]+/(?<r>[^/]+/[^/]+)/issues/").r // ""), number: $n, state: (.state | ascii_upcase), source: "body", url: .url}]
+        if (.state | type) == "string" and (.html_url | type) == "string"
+        then $acc + [{repo: (.html_url | capture("^https://[^/]+/(?<r>[^/]+/[^/]+)/(issues|pull)/").r // ""), number: $n, state: (.state | ascii_upcase), source: "body", url: .html_url}]
         else error("malformed") end' 2>/dev/null)" \
         || fail "blocked_by: 本文の Blocked by ${REF} の応答が不正"
 done <<<"$BODY_REFS"

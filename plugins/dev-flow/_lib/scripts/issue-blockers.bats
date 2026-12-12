@@ -5,7 +5,7 @@ bats_require_minimum_version 1.5.0
 #
 # ネットワークには出ない。gh は PATH 先頭の stub:
 #   `api .../dependencies/blocked_by` → GH_STUB_DEPS_FIXTURE（未設定なら []）、GH_STUB_DEPS_FAIL で失敗
-#   `issue view N` → $GH_STUB_ISSUES_DIR/N.json（無ければ not found で失敗）
+#   `api repos/R/issues/N` → $GH_STUB_ISSUES_DIR/R/N.json（R は owner/name。無ければ 404 で失敗）
 # 呼び出しは全て $GH_LOG に 1 行ずつ残る。
 
 SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)/issue-blockers.sh"
@@ -32,11 +32,16 @@ if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     if [[ -n "${GH_STUB_DEPS_FIXTURE:-}" ]]; then cat "$GH_STUB_DEPS_FIXTURE"; else echo '[]'; fi
     exit 0
 fi
-if [[ "$1 $2" == "issue view" && -f "$GH_STUB_ISSUES_DIR/$3.json" ]]; then
-    cat "$GH_STUB_ISSUES_DIR/$3.json"
-    exit 0
+if [[ "$1" == "api" && "$2" =~ ^repos/(.+)/issues/([0-9]+)$ ]]; then
+    r="${BASH_REMATCH[1]}"
+    n="${BASH_REMATCH[2]}"
+    [[ "$r" == "{owner}/{repo}" ]] && r="acme/skills"
+    if [[ -f "$GH_STUB_ISSUES_DIR/$r/$n.json" ]]; then
+        cat "$GH_STUB_ISSUES_DIR/$r/$n.json"
+        exit 0
+    fi
 fi
-echo "GraphQL: Could not resolve to an issue with the number of $3." >&2
+echo "HTTP 404: Not Found" >&2
 exit 1
 STUB
     chmod +x "$WORK/bin/gh"
@@ -56,11 +61,12 @@ deps_fixture() {
     export GH_STUB_DEPS_FIXTURE="$WORK/deps.json"
 }
 
-# issue_fixture <repo> <number> <STATE> [body]: `gh issue view N` の応答
+# issue_fixture <repo> <number> <STATE> [body]: `gh api repos/<repo>/issues/N` の応答（REST: state は小文字、html_url）
 issue_fixture() {
+    mkdir -p "$GH_STUB_ISSUES_DIR/$1"
     jq -n --arg r "$1" --argjson n "$2" --arg s "$3" --arg b "${4:-}" \
-        '{number: $n, state: $s, url: "https://github.com/\($r)/issues/\($n)", body: $b}' \
-        >"$GH_STUB_ISSUES_DIR/$2.json"
+        '{number: $n, state: ($s | ascii_downcase), html_url: "https://github.com/\($r)/issues/\($n)", body: $b}' \
+        >"$GH_STUB_ISSUES_DIR/$1/$2.json"
 }
 
 @test "issue-blockers: 依存なし -> []（exit 0）、--repo の dependencies API と本文を読む" {
@@ -69,7 +75,7 @@ issue_fixture() {
     [ "$status" -eq 0 ]
     [ "$output" = "[]" ]
     grep -qx 'api repos/acme/skills/issues/7/dependencies/blocked_by?per_page=100' "$GH_LOG"
-    grep -qx 'issue view 7 --repo acme/skills --json body' "$GH_LOG"
+    grep -qx 'api repos/acme/skills/issues/7' "$GH_LOG"
 }
 
 @test "issue-blockers: --repo 省略時は gh api の {owner}/{repo} を使う" {
@@ -77,7 +83,7 @@ issue_fixture() {
     run --separate-stderr "$SCRIPT" --issue 7
     [ "$status" -eq 0 ]
     grep -qx 'api repos/{owner}/{repo}/issues/7/dependencies/blocked_by?per_page=100' "$GH_LOG"
-    grep -qx 'issue view 7 --json body' "$GH_LOG"
+    grep -qx 'api repos/{owner}/{repo}/issues/7' "$GH_LOG"
 }
 
 @test "issue-blockers: API と本文の Blocked by の和集合を返し、同じ issue は 1 件（source=api）にまとめる" {
@@ -93,8 +99,8 @@ issue_fixture() {
         {repo: "acme/skills", number: 13, state: "CLOSED", source: "api", url: "https://github.com/acme/skills/issues/13"},
         {repo: "other/lib", number: 5, state: "CLOSED", source: "body", url: "https://github.com/other/lib/issues/5"}]'
     # 本文で 2 回出る #12 は 1 回だけ読む
-    [ "$(grep -c '^issue view 12 ' "$GH_LOG")" -eq 1 ]
-    grep -qx 'issue view 5 --repo other/lib --json number,state,url' "$GH_LOG"
+    [ "$(grep -c '^api repos/acme/skills/issues/12$' "$GH_LOG")" -eq 1 ]
+    grep -qx 'api repos/other/lib/issues/5' "$GH_LOG"
 }
 
 @test "issue-blockers: gh が成功して stderr に案内を出しても 3 種の応答を JSON として読む（stdout だけを読む）" {
@@ -113,7 +119,7 @@ issue_fixture() {
     run --separate-stderr "$SCRIPT" --issue 7 --repo acme/skills
     [ "$status" -eq 0 ]
     [ "$output" = "[]" ]
-    ! grep -q '^issue view 99' "$GH_LOG"
+    ! grep -q '^api repos/[^ ]*/issues/99$' "$GH_LOG"
 }
 
 @test "issue-blockers: dependencies API の取得失敗 -> exit 1（stderr に理由）" {
@@ -136,7 +142,7 @@ issue_fixture() {
     issue_fixture acme/skills 7 OPEN "Blocked by #404"
     run --separate-stderr "$SCRIPT" --issue 7 --repo acme/skills
     [ "$status" -eq 1 ]
-    [[ "$stderr" == *"Blocked by #404"*"Could not resolve"* ]]
+    [[ "$stderr" == *"Blocked by #404"*"HTTP 404"* ]]
 }
 
 @test "issue-blockers: 対象 issue の本文を取得できない -> exit 1" {
