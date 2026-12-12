@@ -69,50 +69,59 @@ def api_repo(args: argparse.Namespace) -> str:
     return args.repo or "{owner}/{repo}"
 
 
-def build_command(args: argparse.Namespace, title: str, body_file: Path) -> list[str]:
-    cmd = [
-        "gh",
-        "issue",
-        "create",
-        "--title",
-        title,
-        "--body-file",
-        str(body_file),
-    ]
-
-    if args.repo:
-        cmd.extend(["--repo", args.repo])
-
+def issue_payload(args: argparse.Namespace, title: str, body: str, milestone: int | str | None) -> dict:
+    """POST repos/{repo}/issues に渡す JSON。タイトルと本文は argv ではなくこの JSON ファイルで渡す。"""
+    payload: dict = {"title": title, "body": body}
     labels = split_csv(args.labels)
     if args.kind == "human" and HUMAN_TASK_LABEL not in labels:
         labels.append(HUMAN_TASK_LABEL)
-    for label in labels:
-        cmd.extend(["--label", label])
+    if labels:
+        payload["labels"] = labels
+    assignees = split_csv(args.assignees)
+    if assignees:
+        payload["assignees"] = assignees
+    if milestone is not None:
+        payload["milestone"] = milestone
+    return payload
 
-    for assignee in split_csv(args.assignees):
-        cmd.extend(["--assignee", assignee])
 
-    if args.milestone:
-        cmd.extend(["--milestone", args.milestone])
+def build_create_command(args: argparse.Namespace, payload_file: Path | str) -> list[str]:
+    # GitHub の REST API だけを使う（GraphQL を通らない。gh issue create は GraphQL を使い、cloud session では 403 になる）
+    return [
+        "gh",
+        "api",
+        "--method",
+        "POST",
+        f"repos/{api_repo(args)}/issues",
+        "--input",
+        str(payload_file),
+        "--jq",
+        ".html_url",
+    ]
 
-    return cmd
+
+def build_label_lookup_command(args: argparse.Namespace) -> list[str]:
+    return ["gh", "api", f"repos/{api_repo(args)}/labels/{HUMAN_TASK_LABEL}"]
 
 
 def build_label_command(args: argparse.Namespace) -> list[str]:
-    cmd = [
+    return [
         "gh",
-        "label",
-        "create",
-        HUMAN_TASK_LABEL,
-        "--color",
-        HUMAN_TASK_LABEL_COLOR,
-        "--description",
-        HUMAN_TASK_LABEL_DESCRIPTION,
-        "--force",
+        "api",
+        "--method",
+        "POST",
+        f"repos/{api_repo(args)}/labels",
+        "-f",
+        f"name={HUMAN_TASK_LABEL}",
+        "-f",
+        f"color={HUMAN_TASK_LABEL_COLOR}",
+        "-f",
+        f"description={HUMAN_TASK_LABEL_DESCRIPTION}",
     ]
-    if args.repo:
-        cmd.extend(["--repo", args.repo])
-    return cmd
+
+
+def build_milestones_command(args: argparse.Namespace, page: int) -> list[str]:
+    return ["gh", "api", f"repos/{api_repo(args)}/milestones?state=all&per_page=100&page={page}"]
 
 
 def build_dependency_command(args: argparse.Namespace, issue: int | str, blocker_id: int | str) -> list[str]:
@@ -406,17 +415,50 @@ def lint_ac(body_file: Path) -> dict:
 
 
 def ensure_gh_ready() -> None:
+    # `gh auth status` は見ない。cloud session では token が有効でも失敗を返すので、認証の失敗は最初の API 呼び出しで出す
     if shutil.which("gh") is None:
         raise RuntimeError("gh CLI is not installed or not in PATH")
 
-    auth = subprocess.run(
-        ["gh", "auth", "status"],
-        capture_output=True,
-        text=True,
-    )
-    if auth.returncode != 0:
-        message = (auth.stderr or auth.stdout or "unknown auth error").strip()
-        raise RuntimeError(f"gh auth check failed: {message}")
+
+def gh_api_json(cmd: list[str], what: str) -> object:
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout or "unknown gh error").strip()
+        raise RuntimeError(f"{what} を取得できない: {message}")
+    try:
+        return json.loads(result.stdout)
+    except (json.JSONDecodeError, ValueError) as e:
+        raise RuntimeError(f"{what} の応答が JSON でない: {e}") from e
+
+
+def resolve_milestone(args: argparse.Namespace) -> int | None:
+    """--milestone の名前を REST の milestone 番号に引く（REST の issue 作成は番号だけを受ける）。"""
+    if not args.milestone:
+        return None
+    page = 1
+    while True:
+        milestones = gh_api_json(build_milestones_command(args, page), "milestone 一覧")
+        if not isinstance(milestones, list):
+            raise RuntimeError("milestone 一覧の応答が配列でない")
+        for milestone in milestones:
+            if isinstance(milestone, dict) and milestone.get("title") == args.milestone:
+                number = milestone.get("number")
+                if isinstance(number, int):
+                    return number
+        if len(milestones) < 100:
+            raise ValueError(f"milestone {args.milestone!r} が見つからない")
+        page += 1
+
+
+def ensure_label(args: argparse.Namespace) -> None:
+    """human-task ラベルが無ければ作る。在れば色・説明は変えない。"""
+    lookup = subprocess.run(build_label_lookup_command(args), capture_output=True, text=True)
+    if lookup.returncode == 0:
+        return
+    label = subprocess.run(build_label_command(args), capture_output=True, text=True)
+    if label.returncode != 0:
+        message = (label.stderr or label.stdout or "unknown gh error").strip()
+        raise RuntimeError(f"failed to create label {HUMAN_TASK_LABEL}: {message}")
 
 
 def resolve_blocker_id(args: argparse.Namespace, number: int) -> int:
@@ -480,10 +522,12 @@ def run(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         preview = final_body.splitlines()
+        payload = issue_payload(args, title, "<body file>", f"<number of {args.milestone!r}>" if args.milestone else None)
         print("Dry run: issue will not be created.")
         if args.kind == "human":
             print(f"Label command: {command_to_string(build_label_command(args))}")
-        print(f"Command: {command_to_string(build_command(args, title, args.body_file))}")
+        print(f"Command: {command_to_string(build_create_command(args, '<payload.json>'))}")
+        print(f"Payload: {json.dumps(payload, ensure_ascii=False)}")
         for number in blocked_by:
             dep = build_dependency_command(args, "<new>", f"<id of #{number}>")
             print(f"Blocked by #{number}: {command_to_string(dep)}")
@@ -495,32 +539,25 @@ def run(args: argparse.Namespace) -> int:
             print(line)
         return 0
 
-    body_file = args.body_file
-    if final_body != body:
-        fd, tmp = tempfile.mkstemp(prefix="create-issue-body-", suffix=".md")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(final_body)
-        body_file = Path(tmp)
-
-    try:
-        return create(args, title, body_file, blocked_by)
-    finally:
-        if body_file != args.body_file:
-            body_file.unlink(missing_ok=True)
+    return create(args, title, final_body, blocked_by)
 
 
-def create(args: argparse.Namespace, title: str, body_file: Path, blocked_by: list[int]) -> int:
-    cmd = build_command(args, title, body_file)
+def create(args: argparse.Namespace, title: str, body: str, blocked_by: list[int]) -> int:
     ensure_gh_ready()
     blocker_ids = {number: resolve_blocker_id(args, number) for number in blocked_by}
+    milestone = resolve_milestone(args)
 
     if args.kind == "human":
-        label = subprocess.run(build_label_command(args), capture_output=True, text=True)
-        if label.returncode != 0:
-            message = (label.stderr or label.stdout or "unknown gh error").strip()
-            raise RuntimeError(f"failed to create label {HUMAN_TASK_LABEL}: {message}")
+        ensure_label(args)
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    fd, tmp = tempfile.mkstemp(prefix="create-issue-payload-", suffix=".json")
+    payload_file = Path(tmp)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(issue_payload(args, title, body, milestone), f, ensure_ascii=False)
+        result = subprocess.run(build_create_command(args, payload_file), capture_output=True, text=True)
+    finally:
+        payload_file.unlink(missing_ok=True)
     if result.returncode != 0:
         message = (result.stderr or result.stdout or "unknown gh error").strip()
         print(f"Failed to create issue: {message}", file=sys.stderr)

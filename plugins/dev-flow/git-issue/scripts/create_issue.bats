@@ -91,33 +91,38 @@ setup() {
 }
 
 # ---- gh stub（非 dry-run 経路用）----
-# 呼び出しを $GH_LOG に 1 行ずつ記録し、引数で応答を切り替える:
-#   auth status / label create（GH_STUB_LABEL_EXIT）
-#   issue create → --body-file の中身を $SENT_BODY に、--title の値を $SENT_TITLE に写し、URL .../issues/$GH_STUB_NEW_ISSUE を返す
+# 呼び出しを $GH_LOG に 1 行ずつ記録し、引数で応答を切り替える。create_issue.py は REST（gh api）だけを呼ぶ:
+#   api --method POST repos/.../issues --input F → F の JSON を $SENT_PAYLOAD に写し、title / body を $SENT_TITLE / $SENT_BODY に
+#     書き、URL .../issues/$GH_STUB_NEW_ISSUE を返す
+#   api repos/.../labels/human-task → 404（GH_STUB_LABEL_EXISTS で在る）/ api --method POST repos/.../labels → GH_STUB_LABEL_EXIT
+#   api repos/.../milestones?... → $GH_STUB_MILESTONES（無ければ []）
 #   api repos/.../issues/N → {"id": N+9000}（GH_STUB_MISSING に含む番号は 404）
 #   api --method POST .../dependencies/blocked_by → 成功（GH_STUB_DEP_FAIL で失敗）
 #   issue view → $GH_STUB_ISSUE_JSON の中身（analyze-issue.sh に読ませる issue JSON）
+# 起票の呼び出しは $GH_LOG で '^api --method POST [^ ]*/issues --input ' に当たる（CREATE_RE）
+CREATE_RE='^api --method POST [^ ]*/issues --input '
 use_gh_stub() {
     local bin="$BATS_TEST_TMPDIR/bin"
     mkdir -p "$bin"
     cat >"$bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
-case "$1 $2" in
-    "auth status") exit 0 ;;
-    "label create") exit "${GH_STUB_LABEL_EXIT:-0}" ;;
-    "issue create")
-        prev=""
-        for a in "$@"; do
-            [[ "$prev" == "--body-file" ]] && cp "$a" "$SENT_BODY"
-            [[ "$prev" == "--title" ]] && printf '%s' "$a" >"$SENT_TITLE"
-            prev="$a"
-        done
-        echo "https://github.com/acme/app/issues/${GH_STUB_NEW_ISSUE:-50}"
-        exit 0 ;;
-    "issue view") cat "$GH_STUB_ISSUE_JSON"; exit 0 ;;
-esac
-if [[ "$1" == "api" && "$2" == "--method" ]]; then
+[[ "$1 $2" == "issue view" ]] && { cat "$GH_STUB_ISSUE_JSON"; exit 0; }
+[[ "$1" == "api" ]] || { echo "unexpected gh call: $*" >&2; exit 1; }
+if [[ "$2" == "--method" ]]; then
+    case "$4" in
+        */issues)
+            prev=""
+            for a in "$@"; do
+                [[ "$prev" == "--input" ]] && cp "$a" "$SENT_PAYLOAD"
+                prev="$a"
+            done
+            jq -j '.title' "$SENT_PAYLOAD" >"$SENT_TITLE"
+            jq -j '.body' "$SENT_PAYLOAD" >"$SENT_BODY"
+            echo "https://github.com/acme/app/issues/${GH_STUB_NEW_ISSUE:-50}"
+            exit 0 ;;
+        */labels) exit "${GH_STUB_LABEL_EXIT:-0}" ;;
+    esac
     if [[ -n "${GH_STUB_DEP_FAIL:-}" ]]; then
         echo "$GH_STUB_DEP_FAIL" >&2
         exit 1
@@ -125,22 +130,28 @@ if [[ "$1" == "api" && "$2" == "--method" ]]; then
     echo '{}'
     exit 0
 fi
-if [[ "$1" == "api" ]]; then
-    n="${2##*/}"
-    if [[ " ${GH_STUB_MISSING:-} " == *" $n "* ]]; then
+case "$2" in
+    */labels/*)
+        [[ -n "${GH_STUB_LABEL_EXISTS:-}" ]] && { echo '{"name":"human-task"}'; exit 0; }
         echo "HTTP 404: Not Found" >&2
-        exit 1
-    fi
-    printf '{"id": %d, "number": %d}\n' "$((n + 9000))" "$n"
-    exit 0
+        exit 1 ;;
+    */milestones*)
+        if [[ -n "${GH_STUB_MILESTONES:-}" ]]; then cat "$GH_STUB_MILESTONES"; else echo '[]'; fi
+        exit 0 ;;
+esac
+n="${2##*/}"
+if [[ " ${GH_STUB_MISSING:-} " == *" $n "* ]]; then
+    echo "HTTP 404: Not Found" >&2
+    exit 1
 fi
-echo "unexpected gh call: $*" >&2
-exit 1
+printf '{"id": %d, "number": %d}\n' "$((n + 9000))" "$n"
+exit 0
 STUB
     chmod +x "$bin/gh"
     export PATH="$bin:$PATH"
     export GH_LOG="$BATS_TEST_TMPDIR/gh.log"
     export SENT_BODY="$BATS_TEST_TMPDIR/sent-body.md"
+    export SENT_PAYLOAD="$BATS_TEST_TMPDIR/sent-payload.json"
     export SENT_TITLE="$BATS_TEST_TMPDIR/sent-title.txt"
     : >"$GH_LOG"
 }
@@ -196,7 +207,7 @@ write_human_body() {
     [[ "$output" != *"Dry run: issue will not be created."* ]]
 }
 
-@test "(6) --kind agent + 本文に executor: human（非 dry-run）-> exit 1、gh issue create を呼ばない" {
+@test "(6) --kind agent + 本文に executor: human（非 dry-run）-> exit 1、起票しない" {
     use_gh_stub
     BODY="$BATS_TEST_TMPDIR/body.md"
     write_body "$BODY" \
@@ -210,7 +221,7 @@ write_human_body() {
 
     [ "$status" -eq 1 ]
     [[ "$output" == *"executor: human"* ]]
-    ! grep -q '^issue create' "$GH_LOG"
+    ! grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 @test "(7) --kind agent + executor: agent のみ -> 起票する" {
@@ -227,7 +238,7 @@ write_human_body() {
 
     [ "$status" -eq 0 ]
     [[ "$output" == *"https://github.com/acme/app/issues/50"* ]]
-    grep -q '^issue create' "$GH_LOG"
+    grep -q "$CREATE_RE" "$GH_LOG"
     ! grep -q 'human-task' "$GH_LOG"
 }
 
@@ -282,8 +293,9 @@ write_human_body() {
     run python3 "$SCRIPT" --kind human --title-file "$TITLE_FILE" --body-file "$BODY" --labels ops --dry-run
 
     [ "$status" -eq 0 ]
-    [[ "$output" == *"Command: gh issue create"*"--label ops --label human-task"* ]]
-    [[ "$output" == *"Label command: gh label create human-task"*"--force"* ]]
+    [[ "$output" == *"Command: gh api --method POST 'repos/{owner}/{repo}/issues' --input '<payload.json>'"* ]]
+    [[ "$output" == *'Payload: {"title": "Test", "body": "<body file>", "labels": ["ops", "human-task"]}'* ]]
+    [[ "$output" == *"Label command: gh api --method POST 'repos/{owner}/{repo}/labels' -f name=human-task"* ]]
 }
 
 @test "(12) --kind human（非 dry-run）-> human-task ラベルを作成してから human-task 付きで起票" {
@@ -295,13 +307,25 @@ write_human_body() {
 
     [ "$status" -eq 0 ]
     [[ "$output" == *"https://github.com/acme/app/issues/50"* ]]
-    label_line="$(grep -n '^label create human-task' "$GH_LOG" | cut -d: -f1)"
-    create_line="$(grep -n '^issue create' "$GH_LOG" | cut -d: -f1)"
+    label_line="$(grep -n '^api --method POST repos/acme/app/labels -f name=human-task' "$GH_LOG" | cut -d: -f1)"
+    create_line="$(grep -n "$CREATE_RE" "$GH_LOG" | cut -d: -f1)"
     [ -n "$label_line" ] && [ -n "$create_line" ]
     [ "$label_line" -lt "$create_line" ]
-    grep '^label create human-task' "$GH_LOG" | grep -q -- '--force'
-    grep '^label create human-task' "$GH_LOG" | grep -q -- '--repo acme/app'
-    grep '^issue create' "$GH_LOG" | grep -q -- '--label human-task'
+    grep -q '^api repos/acme/app/labels/human-task$' "$GH_LOG"
+    grep -q '^api --method POST repos/acme/app/issues --input ' "$GH_LOG"
+    [ "$(jq -c '.labels' "$SENT_PAYLOAD")" = '["human-task"]' ]
+}
+
+@test "(12b) --kind human で human-task ラベルが既に在る -> ラベルを作らずに起票" {
+    use_gh_stub
+    BODY="$BATS_TEST_TMPDIR/body.md"
+    write_human_body "$BODY"
+
+    GH_STUB_LABEL_EXISTS=1 run python3 "$SCRIPT" --kind human --title-file "$TITLE_FILE" --body-file "$BODY"
+
+    [ "$status" -eq 0 ]
+    ! grep -q '^api --method POST [^ ]*/labels' "$GH_LOG"
+    grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 @test "(13) --kind human でラベル作成に失敗 -> exit 1、起票しない" {
@@ -312,7 +336,39 @@ write_human_body() {
     GH_STUB_LABEL_EXIT=1 run python3 "$SCRIPT" --kind human --title-file "$TITLE_FILE" --body-file "$BODY"
 
     [ "$status" -eq 1 ]
-    ! grep -q '^issue create' "$GH_LOG"
+    ! grep -q "$CREATE_RE" "$GH_LOG"
+}
+
+# ---- REST だけで起票する（gh issue create / gh auth status は cloud session で失敗する）----
+
+@test "(13b) 非 dry-run の起票は gh api（REST）だけを呼び、labels・assignees・milestone 番号を JSON で渡す" {
+    use_gh_stub
+    BODY="$BATS_TEST_TMPDIR/body.md"
+    write_agent_body "$BODY"
+    export GH_STUB_MILESTONES="$BATS_TEST_TMPDIR/milestones.json"
+    echo '[{"number": 3, "title": "v1"}, {"number": 7, "title": "v2"}]' >"$GH_STUB_MILESTONES"
+
+    run python3 "$SCRIPT" --title-file "$TITLE_FILE" --body-file "$BODY" --repo acme/app \
+        --labels bug,ops --assignees alice --milestone v2
+
+    [ "$status" -eq 0 ]
+    ! grep -vq '^api ' "$GH_LOG"
+    [ "$(jq -c '{labels, assignees, milestone}' "$SENT_PAYLOAD")" = '{"labels":["bug","ops"],"assignees":["alice"],"milestone":7}' ]
+    diff <(cat "$BODY") "$SENT_BODY"
+}
+
+@test "(13c) --milestone の名前が無い -> exit 1、起票しない" {
+    use_gh_stub
+    BODY="$BATS_TEST_TMPDIR/body.md"
+    write_agent_body "$BODY"
+    export GH_STUB_MILESTONES="$BATS_TEST_TMPDIR/milestones.json"
+    echo '[{"number": 3, "title": "v1"}]' >"$GH_STUB_MILESTONES"
+
+    run python3 "$SCRIPT" --title-file "$TITLE_FILE" --body-file "$BODY" --milestone v9
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"milestone 'v9' が見つからない"* ]]
+    ! grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 # ---- --blocked-by ----
@@ -357,7 +413,7 @@ write_human_body() {
     [ "$status" -eq 0 ]
     [[ "$output" == *"https://github.com/acme/app/issues/77"* ]]
     lookup_line="$(grep -n '^api repos/{owner}/{repo}/issues/12$' "$GH_LOG" | cut -d: -f1)"
-    create_line="$(grep -n '^issue create' "$GH_LOG" | cut -d: -f1)"
+    create_line="$(grep -n "$CREATE_RE" "$GH_LOG" | cut -d: -f1)"
     dep_line="$(grep -n '^api --method POST repos/{owner}/{repo}/issues/77/dependencies/blocked_by -F issue_id=9012$' "$GH_LOG" | cut -d: -f1)"
     [ -n "$lookup_line" ] && [ -n "$create_line" ] && [ -n "$dep_line" ]
     [ "$lookup_line" -lt "$create_line" ]
@@ -374,7 +430,7 @@ write_human_body() {
 
     [ "$status" -eq 1 ]
     [[ "$output" == *"#12"* ]]
-    ! grep -q '^issue create' "$GH_LOG"
+    ! grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 @test "(18) 依存登録に失敗 -> 非 0 終了し、issue URL と手動登録コマンドを出力する" {
@@ -473,7 +529,7 @@ write_paths_body() {
     [[ "$output" != *"Dry run: issue will not be created."* ]]
 }
 
-@test "(24) --kind agent + 変更対象パス欄なし（非 dry-run）-> exit 1、gh issue create を呼ばない" {
+@test "(24) --kind agent + 変更対象パス欄なし（非 dry-run）-> exit 1、起票しない" {
     use_gh_stub
     BODY="$BATS_TEST_TMPDIR/body.md"
     write_body "$BODY" \
@@ -486,7 +542,7 @@ write_paths_body() {
 
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"## 変更対象パス"* ]]
-    ! grep -q '^issue create' "$GH_LOG"
+    ! grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 @test "(25) --kind agent + 相対パスと glob のエントリ（.. を名前に含むだけのものも可）+ --dry-run -> exit 0" {
@@ -574,7 +630,7 @@ write_scope_body() {
     [[ "$stderr" == *"を除く）が 4016 字"* ]]
 }
 
-@test "(30) 4000 字超の本文（非 dry-run）-> exit 1、gh issue create を呼ばない" {
+@test "(30) 4000 字超の本文（非 dry-run）-> exit 1、起票しない" {
     use_gh_stub
     BODY="$BATS_TEST_TMPDIR/body.md"
     write_scope_body "$BODY" 3970
@@ -583,7 +639,7 @@ write_scope_body() {
 
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"4001 字"* ]]
-    ! grep -q '^issue create' "$GH_LOG"
+    ! grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 @test "(31) 字数は同じ本文の analyze-issue.sh の scope_total_chars から閉じたフェンスの中身を引いた値になる（AC 節の境界・マルチバイト）" {
@@ -782,7 +838,7 @@ STUB
     [[ "$stderr" == *"AC-1「AC-1 foo」"* ]]
 }
 
-@test "(40) ac-actor-classify.mjs が非 0 終了 -> exit 1、gh issue create を呼ばない" {
+@test "(40) ac-actor-classify.mjs が非 0 終了 -> exit 1、起票しない" {
     use_gh_stub
     use_node_stub
     BODY="$BATS_TEST_TMPDIR/body.md"
@@ -792,7 +848,7 @@ STUB
 
     [ "$status" -eq 1 ]
     [[ "$stderr" == *"ac-actor-classify.mjs"*"exit 1"*"起票しない"*"boom"* ]]
-    ! grep -q '^issue create' "$GH_LOG"
+    ! grep -q "$CREATE_RE" "$GH_LOG"
 }
 
 @test "(41) ac-actor-classify.mjs の出力が JSON として読めない -> --dry-run でも exit 1" {
@@ -960,7 +1016,7 @@ write_trailing_fence_body() {
 
 # ---- タイトルは --title-file だけで受ける（finding 由来の文字列をコマンド文字列に書かせない）----
 
-@test "(50) \$(…)・二重引用符・バッククォートを含むタイトルを --title-file で渡す -> シェルに評価されず、gh の --title にそのまま渡る" {
+@test "(50) \$(…)・二重引用符・バッククォートを含むタイトルを --title-file で渡す -> シェルに評価されず、起票の JSON の title にそのまま入る" {
     use_gh_stub
     BODY="$BATS_TEST_TMPDIR/body.md"
     write_agent_body "$BODY"

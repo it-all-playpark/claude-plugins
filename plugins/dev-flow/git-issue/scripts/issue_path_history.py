@@ -2,8 +2,9 @@
 """List recently closed issues whose body mentions any of the given paths.
 
 git-issue の軽い経路の手順 1 が呼ぶ。パスは finding 由来で `$(…)`・引用符・バッククォートを含みうるので、
-受け取る口はファイルだけにし、`gh` へは argv のリストで渡す（シェルを通さない）。同じ仕組みを直した issue かの
-判断は呼び出し側の LLM が本文を読んで行い、このスクリプトは件数で経路を決めない。
+受け取る口はファイルだけにし、パスは gh に渡さない。窓の中で close した issue を REST（`gh api`）で全件取り、本文を
+Python で照合する（GraphQL の `gh issue list` は cloud session で 403 になる。検索 API は網羅を保証しない）。
+同じ仕組みを直した issue かの判断は呼び出し側の LLM が本文を読んで行い、このスクリプトは件数で経路を決めない。
 """
 
 from __future__ import annotations
@@ -12,13 +13,14 @@ import argparse
 import json
 import subprocess
 import sys
+from urllib.parse import urlencode
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_DAYS = 30
-# GitHub の検索 API が返す件数の上限。よく触るファイルは close 済み issue の大半の本文に出るので、
-# gh の既定（30 件）では直近の issue が落ちる
-SEARCH_LIMIT = 1000
+PER_PAGE = 100
+# 窓の取得のページ数の上限（100 件 × 50 ページ）。上限に達した結果は欠けている可能性があるので成功扱いにしない
+MAX_PAGES = 50
 
 
 class JsonArgumentParser(argparse.ArgumentParser):
@@ -51,110 +53,74 @@ def read_paths(path_file: str | None) -> list[str]:
     return paths
 
 
-def build_command(path: str, repo: str | None) -> list[str]:
-    cmd = [
-        "gh",
-        "issue",
-        "list",
-        "--state",
-        "closed",
-        "--search",
-        f'"{path}" in:body',
-        "--json",
-        "number,title,closedAt,body",
-        "--limit",
-        str(SEARCH_LIMIT),
-    ]
-    if repo:
-        cmd.extend(["--repo", repo])
-    return cmd
+def build_window_command(cutoff: datetime, repo: str | None, page: int) -> list[str]:
+    # since は updated_at で絞るので、窓の中で close した issue を全部含む（close も更新に数える）。closed_at は collect() で見る
+    query = urlencode({
+        "state": "closed",
+        "since": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "per_page": PER_PAGE,
+        "page": page,
+    })
+    # gh api は {owner}/{repo} をカレント repo に展開する
+    return ["gh", "api", f"repos/{repo or '{owner}/{repo}'}/issues?{query}"]
 
 
-def build_window_command(cutoff: datetime, repo: str | None) -> list[str]:
-    cmd = [
-        "gh",
-        "issue",
-        "list",
-        "--state",
-        "closed",
-        "--search",
-        f"closed:>={cutoff.date().isoformat()}",
-        "--json",
-        "number,title,closedAt,body",
-        "--limit",
-        str(SEARCH_LIMIT),
-    ]
-    if repo:
-        cmd.extend(["--repo", repo])
-    return cmd
-
-
-def run_gh(cmd: list[str], label: str) -> list[dict]:
+def run_gh(cmd: list[str]) -> list[dict]:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True)
     except OSError as e:
         raise RuntimeError(f"cannot run gh: {e}") from e
     if result.returncode != 0:
         message = (result.stderr or result.stdout or "unknown gh error").strip()
-        raise RuntimeError(f"gh issue list failed for {label} (exit {result.returncode}): {message}")
+        raise RuntimeError(f"gh api failed for the closed-issue window (exit {result.returncode}): {message}")
     try:
         issues = json.loads(result.stdout)
     except json.JSONDecodeError as e:
-        raise RuntimeError(f"gh issue list returned invalid JSON for {label}: {e}") from e
+        raise RuntimeError(f"gh api returned invalid JSON for the closed-issue window: {e}") from e
     if not isinstance(issues, list):
-        raise RuntimeError(f"gh issue list returned non-list JSON for {label}")
+        raise RuntimeError("gh api returned non-list JSON for the closed-issue window")
     return issues
-
-
-def search(path: str, repo: str | None) -> list[dict]:
-    return run_gh(build_command(path, repo), repr(path))
 
 
 def window_issues(cutoff: datetime, repo: str | None) -> list[dict]:
-    """Closed issues in the window, fetched without any path in the query.
-
-    パスごとの検索は網羅を保証しない。二重引用符を含むパスは `"<path>" in:body` の句を抜けて検索条件を足せ
-    （未来の作成日を足して結果を空にする等）、引用符が無くても同じパスを本文に含む別の issue が上限を埋めると
-    直近の issue が落ちる。どのパスでもパスを含めない検索で窓の issue を取って本文を Python で照合し、
-    この取得が上限に達した結果は欠けている可能性があるので成功扱いにしない。
-    """
-    issues = run_gh(build_window_command(cutoff, repo), "the closed-issue window")
-    if len(issues) >= SEARCH_LIMIT:
-        raise RuntimeError(
-            f"closed issues in the window reached the fetch limit ({SEARCH_LIMIT}); results may be incomplete"
-        )
-    return issues
+    """窓の中で更新された closed issue（PR を除く）を全ページ取る。上限のページ数に達したら失敗にする。"""
+    issues: list[dict] = []
+    for page in range(1, MAX_PAGES + 1):
+        batch = run_gh(build_window_command(cutoff, repo, page))
+        issues.extend(i for i in batch if isinstance(i, dict) and "pull_request" not in i)
+        if len(batch) < PER_PAGE:
+            return issues
+    raise RuntimeError(
+        f"closed issues in the window reached the fetch limit ({MAX_PAGES * PER_PAGE}); results may be incomplete"
+    )
 
 
 def parse_closed_at(value: object) -> datetime:
     if not isinstance(value, str):
-        raise RuntimeError(f"issue closedAt is not a string: {value!r}")
+        raise RuntimeError(f"issue closed_at is not a string: {value!r}")
     try:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as e:
-        raise RuntimeError(f"issue closedAt is not ISO 8601: {value!r}") from e
+        raise RuntimeError(f"issue closed_at is not ISO 8601: {value!r}") from e
 
 
 def collect(paths: list[str], repo: str | None, days: int) -> list[dict]:
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    by_number: dict[int, dict] = {}
-    window = window_issues(cutoff, repo)
-    for path in paths:
-        found = search(path, repo) + [i for i in window if isinstance(i.get("body"), str) and path in i["body"]]
-        for issue in found:
-            if parse_closed_at(issue.get("closedAt")) < cutoff:
-                continue
-            number = issue.get("number")
-            entry = by_number.setdefault(number, {
-                "number": number,
+    found: list[dict] = []
+    for issue in window_issues(cutoff, repo):
+        if parse_closed_at(issue.get("closed_at")) < cutoff:
+            continue
+        body = issue.get("body")
+        matched = [path for path in paths if isinstance(body, str) and path in body]
+        if matched:
+            found.append({
+                "number": issue.get("number"),
                 "title": issue.get("title"),
-                "closedAt": issue.get("closedAt"),
-                "body": issue.get("body"),
-                "matched_paths": [],
+                "closedAt": issue.get("closed_at"),
+                "body": body,
+                "matched_paths": matched,
             })
-            if path not in entry["matched_paths"]:
-                entry["matched_paths"].append(path)
-    return sorted(by_number.values(), key=lambda i: parse_closed_at(i["closedAt"]), reverse=True)
+    return sorted(found, key=lambda i: parse_closed_at(i["closedAt"]), reverse=True)
 
 
 def parse_args() -> argparse.Namespace:

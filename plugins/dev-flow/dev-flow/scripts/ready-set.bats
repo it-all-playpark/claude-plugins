@@ -3,10 +3,11 @@ bats_require_minimum_version 1.5.0
 
 # Tests for dev-flow/scripts/ready-set.sh (issue #775)
 #
-# ネットワークには出ない。gh は PATH 先頭の stub:
-#   `issue view N`  → $GH_STUB_ISSUES_DIR/N.json（無い・N == GH_STUB_FAIL_ISSUE なら失敗）
-#   `issue list`    → GH_STUB_LIST_FIXTURE（GH_STUB_LIST_FAIL で失敗）
-#   `pr list`       → GH_STUB_PR_LIST_FIXTURE（無ければ []、GH_STUB_PR_LIST_FAIL で失敗）
+# ネットワークには出ない。gh は PATH 先頭の stub（ready-set は REST の gh api だけを呼ぶ）:
+#   `api repos/R/issues/N`              → $GH_STUB_ISSUES_DIR/N.json（無い・N == GH_STUB_FAIL_ISSUE なら失敗）
+#   `api repos/R/issues?state=open&labels=...&page=P` → GH_STUB_LIST_FIXTURE の P ページ目（GH_STUB_LIST_FAIL で失敗）
+#   `api repos/R/pulls?state=open&...&page=P` → GH_STUB_PR_LIST_FIXTURE と issue pr=OPEN の PR の P ページ目
+#                                         （無ければ []、GH_STUB_PR_LIST_FAIL で失敗）
 #   `api .../issues/N/dependencies/blocked_by` → $GH_STUB_DEPS_DIR/N.json（無ければ []、GH_STUB_DEPS_FAIL で失敗）
 # 呼び出しは全て $GH_LOG に 1 行ずつ残る。local branch / worktree は cwd の使い捨て git repo で作る。
 
@@ -37,31 +38,48 @@ if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     if [[ -f "$GH_STUB_DEPS_DIR/$n.json" ]]; then cat "$GH_STUB_DEPS_DIR/$n.json"; else echo '[]'; fi
     exit 0
 fi
-if [[ "$1 $2" == "pr list" ]]; then
+# page_of <file>: その JSON 配列の、引数の page=P の 100 件
+page_of() {
+    local page
+    page="$(sed -nE 's/.*[?&]page=([0-9]+).*/\1/p' <<<"$ENDPOINT")"
+    jq -c --argjson p "${page:-1}" '.[(($p - 1) * 100):($p * 100)]' "$1"
+}
+ENDPOINT="$2"
+if [[ "$1" == "api" && "$2" == repos/*/pulls\?* ]]; then
     if [[ -n "${GH_STUB_PR_LIST_FAIL:-}" ]]; then
         echo "$GH_STUB_PR_LIST_FAIL" >&2
         exit 1
     fi
-    if [[ -n "${GH_STUB_PR_LIST_FIXTURE:-}" ]]; then cat "$GH_STUB_PR_LIST_FIXTURE"; else echo '[]'; fi
+    all="$(mktemp)"
+    jq -cs 'add // []' "${GH_STUB_PR_LIST_FIXTURE:-/dev/null}" "$GH_STUB_AUTO_PRS" >"$all"
+    page_of "$all"
+    rm -f "$all"
     exit 0
 fi
-if [[ "$1 $2" == "issue list" ]]; then
+if [[ "$1" == "api" && "$2" == repos/*/issues\?* ]]; then
     if [[ -n "${GH_STUB_LIST_FAIL:-}" ]]; then
         echo "$GH_STUB_LIST_FAIL" >&2
         exit 1
     fi
-    cat "$GH_STUB_LIST_FIXTURE"
+    page_of "$GH_STUB_LIST_FIXTURE"
     exit 0
 fi
-if [[ "$1 $2" == "issue view" && "$3" != "${GH_STUB_FAIL_ISSUE:-}" && -f "$GH_STUB_ISSUES_DIR/$3.json" ]]; then
-    cat "$GH_STUB_ISSUES_DIR/$3.json"
-    exit 0
+if [[ "$1" == "api" && "$2" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)$ ]]; then
+    n="${BASH_REMATCH[1]}"
+    if [[ "$n" != "${GH_STUB_FAIL_ISSUE:-}" && -f "$GH_STUB_ISSUES_DIR/$n.json" ]]; then
+        cat "$GH_STUB_ISSUES_DIR/$n.json"
+        exit 0
+    fi
+    echo "HTTP 404: Not Found (https://api.github.com/$2)" >&2
+    exit 1
 fi
-echo "GraphQL: Could not resolve to an issue with the number of $3." >&2
+echo "unexpected gh call: $*" >&2
 exit 1
 STUB
     chmod +x "$WORK/bin/gh"
-    export GH_LOG GH_STUB_ISSUES_DIR GH_STUB_DEPS_DIR
+    GH_STUB_AUTO_PRS="$WORK/auto-prs.json"
+    echo '[]' >"$GH_STUB_AUTO_PRS"
+    export GH_LOG GH_STUB_ISSUES_DIR GH_STUB_DEPS_DIR GH_STUB_AUTO_PRS
     unset GH_STUB_FAIL_ISSUE GH_STUB_LIST_FIXTURE GH_STUB_LIST_FAIL GH_STUB_DEPS_FAIL GIT_DIR GIT_WORK_TREE \
         GH_STUB_PR_LIST_FIXTURE GH_STUB_PR_LIST_FAIL GH_STUB_HINT
     export PATH="$WORK/bin:$PATH"
@@ -73,6 +91,7 @@ STUB
 }
 
 # issue <number> <paths> [state=OPEN|CLOSED] [label=<name>] [pr=OPEN|CLOSED] [pre=<本文冒頭>]
+#   pr=OPEN: 本文に `Closes #<number>` を持つ open PR を open PR 一覧に足す（pr=CLOSED は open PR 一覧に出ないので何も足さない）
 #   <paths>: 空白区切りのパス / NONE（`## 変更対象パス` 見出しなし）/ EMPTY（見出しのみ）
 issue() {
     local n="$1" paths="$2" state="OPEN" label="" pr="" pre="" kv p
@@ -110,12 +129,15 @@ issue() {
 ## 専門観点での調査結果
 - not/a/declared/path
 "
-    jq -n --argjson n "$n" --arg s "$state" --arg l "$label" --arg pr "$pr" --arg b "$body" '{
-        number: $n, title: "issue \($n)", state: $s, body: $b,
-        url: "https://github.com/acme/skills/issues/\($n)",
-        labels: (if $l == "" then [] else [{name: $l}] end),
-        closedByPullRequestsReferences: (if $pr == "" then [] else [{number: (900 + $n), state: $pr}] end)}' \
+    jq -n --argjson n "$n" --arg s "$state" --arg l "$label" --arg b "$body" '{
+        number: $n, title: "issue \($n)", state: ($s | ascii_downcase), body: $b,
+        html_url: "https://github.com/acme/skills/issues/\($n)",
+        labels: (if $l == "" then [] else [{name: $l}] end)}' \
         >"$GH_STUB_ISSUES_DIR/$n.json"
+    if [[ "$pr" == "OPEN" ]]; then
+        jq -c --argjson n "$n" '. + [{head: {ref: "fix-\($n)"}, body: "直す。\n\nCloses #\($n)"}]' "$GH_STUB_AUTO_PRS" >"$GH_STUB_AUTO_PRS.tmp"
+        mv "$GH_STUB_AUTO_PRS.tmp" "$GH_STUB_AUTO_PRS"
+    fi
 }
 
 ready_set() {
@@ -137,7 +159,7 @@ ready_set() {
             {number: 4, title: "issue 4", paths: ["plugins/b"], command: "/dev-flow 4",
              bg_command: "claude --bg \"/dev-flow 4\""}],
         in_flight: [], waiting: []}'
-    grep -qx 'issue view 3 --repo acme/skills --json number,title,state,labels,body,url,closedByPullRequestsReferences' "$GH_LOG"
+    grep -qx 'api repos/acme/skills/issues/3' "$GH_LOG"
 }
 
 @test "ready-set: --label はそのラベルの open issue を候補にする（番号指定と併用可）" {
@@ -148,7 +170,7 @@ ready_set() {
     GH_STUB_LIST_FIXTURE="$WORK/list.json" ready_set --label dev-ready 42
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '[.launch[].number] == [40, 41, 42]'
-    grep -qx 'issue list --repo acme/skills --label dev-ready --state open --limit 1000 --json number' "$GH_LOG"
+    grep -qx 'api repos/acme/skills/issues?state=open&labels=dev-ready&per_page=100&page=1' "$GH_LOG"
 }
 
 @test "ready-set: 候補が無い引数 -> exit 2 と ok:false" {
@@ -347,9 +369,9 @@ ready_set() {
     before_files="$(ls -A "$WORK/repo")"
     GH_STUB_LIST_FIXTURE="$WORK/list.json" ready_set --label dev-ready 80 81
     [ "$status" -eq 0 ]
-    # 呼ぶのは issue view / issue list / dependencies API（GET）だけ
+    # 呼ぶのは issue・label の issue 一覧・open PR 一覧・dependencies API の GET だけ
     [ -s "$GH_LOG" ]
-    [ -z "$(grep -vE '^(issue view|issue list|api repos/acme/skills/issues/[0-9]+/dependencies/blocked_by\?per_page=100$)' "$GH_LOG")" ]
+    [ -z "$(grep -vE '^api repos/acme/skills/(issues/[0-9]+|issues/[0-9]+/dependencies/blocked_by\?per_page=100|issues\?state=open&labels=[^ ]*|pulls\?state=open&per_page=100&page=[0-9]+)$' "$GH_LOG")" ]
     [ -z "$(grep -E '(^| )(-X|--method|-f|--field|-F|--raw-field|--input)( |$)' "$GH_LOG")" ]
     [ "$(git for-each-ref)" = "$before_refs" ]
     [ "$(ls -A "$WORK/repo")" = "$before_files" ]
@@ -360,19 +382,33 @@ ready_set() {
 
 pr_heads() {
     local h json='[]'
-    for h in "$@"; do json="$(jq -c --arg h "$h" '. + [{headRefName: $h}]' <<<"$json")"; done
+    for h in "$@"; do json="$(jq -c --arg h "$h" '. + [{head: {ref: $h}, body: ""}]' <<<"$json")"; done
     printf '%s' "$json" >"$WORK/prs.json"
     export GH_STUB_PR_LIST_FIXTURE="$WORK/prs.json"
 }
 
-@test "ready-set: --with-in-flight 無しでは open PR 一覧を読まない（既定の挙動は変えない）" {
+@test "ready-set: --with-in-flight 無しでは open PR の head・local branch から issue を拾わない（既定の挙動は変えない）" {
     git branch feature/issue-100
+    pr_heads feature/issue-102
     issue 100 "pkg/a"
     issue 101 "pkg/a/x.sh"
+    issue 102 "pkg/a/y.sh"
     ready_set 101
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '[.launch[].number] == [101] and .in_flight == []'
-    ! grep -q '^pr list' "$GH_LOG"
+    ! grep -q 'issues/100$' "$GH_LOG"
+    ! grep -q 'issues/102$' "$GH_LOG"
+}
+
+@test "ready-set: closing keyword は #N の後ろに数字が続く番号・別 issue の URL では当たらず、issue の URL では当たる" {
+    printf '%s' '[{"head":{"ref":"x"},"body":"Closes #2501"},{"head":{"ref":"y"},"body":"fixes: https://github.com/acme/skills/issues/251"},{"head":{"ref":"z"},"body":"see #252"}]' >"$WORK/prs.json"
+    export GH_STUB_PR_LIST_FIXTURE="$WORK/prs.json"
+    issue 250 "pkg/a"
+    issue 251 "pkg/b"
+    issue 252 "pkg/c"
+    ready_set 250 251 252
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.in_flight == [{number: 251, reason: "open_pr"}] and [.launch[].number] == [250, 252]'
 }
 
 @test "ready-set: --with-in-flight は head が feature/issue-<N> の open PR を in_flight open_pr にし、パスを占有する" {
@@ -384,7 +420,7 @@ pr_heads() {
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.in_flight == [{number: 110, reason: "open_pr"}] and [.launch[].number] == [112]
         and .waiting == [{number: 111, reason: "path_conflict", detail: "#110"}]'
-    grep -q '^pr list --repo acme/skills --state open --limit 1000 --json headRefName$' "$GH_LOG"
+    grep -qx 'api repos/acme/skills/pulls?state=open&per_page=100&page=1' "$GH_LOG"
 }
 
 @test "ready-set: gh が成功して stderr に案内を出しても issue 一覧・open PR 一覧・issue を JSON として読む（stdout だけを読む）" {
@@ -400,9 +436,9 @@ pr_heads() {
 }
 
 @test "ready-set: --with-in-flight は一致した head の後ろに 64KB を超える head が続いても in_flight open_pr にする" {
-    # 一致行の後ろが pipe buffer を超えると、早く終わる reader への pipe は pipefail で偽になる
-    jq -n '[{headRefName: "feature/issue-115"}]
-        + [range(3000) | {headRefName: "renovate/some-long-dependency-name-\(.)"}]' >"$WORK/prs.json"
+    # head は 1 ページ 100 件で 10 ページまで読む（900 件 × 約 90 byte）。一致行の後ろが pipe buffer を超えると、早く終わる reader への pipe は pipefail で偽になる
+    jq -n '[{head: {ref: "feature/issue-115"}, body: ""}]
+        + [range(900) | {head: {ref: "renovate/some-long-dependency-name-padded-well-past-the-64kb-pipe-buffer-size-\(.)"}, body: ""}]' >"$WORK/prs.json"
     export GH_STUB_PR_LIST_FIXTURE="$WORK/prs.json"
     issue 115 "pkg/a"
     issue 116 "pkg/a/x.sh"
@@ -470,7 +506,7 @@ pr_heads() {
     echo "$output" | jq -e '. == {ok: true, launch: [], in_flight: [{number: 160, reason: "local_branch"}], waiting: []}'
 }
 
-@test "ready-set: --with-in-flight の open PR 一覧取得失敗 -> ok:false と非 0 終了" {
+@test "ready-set: open PR 一覧取得失敗 -> ok:false と非 0 終了" {
     issue 170 "a"
     GH_STUB_PR_LIST_FAIL="HTTP 403" ready_set --with-in-flight 170
     [ "$status" -ne 0 ]
@@ -485,7 +521,7 @@ pr_heads() {
     issue 182 "c"
     ready_set --with-in-flight 182
     [ "$status" -eq 0 ]
-    [ -z "$(grep -vE '^(issue view|pr list|api repos/acme/skills/issues/[0-9]+/dependencies/blocked_by\?per_page=100$)' "$GH_LOG")" ]
+    [ -z "$(grep -vE '^api repos/acme/skills/(issues/[0-9]+|issues/[0-9]+/dependencies/blocked_by\?per_page=100|issues\?state=open&labels=[^ ]*|pulls\?state=open&per_page=100&page=[0-9]+)$' "$GH_LOG")" ]
     [ -z "$(grep -E '(^| )(-X|--method|-f|--field|-F|--raw-field|--input)( |$)' "$GH_LOG")" ]
 }
 
@@ -515,7 +551,7 @@ set_branch_format() {
     echo "$output" | jq -e '.in_flight == [{number: 200, reason: "local_branch"}, {number: 201, reason: "local_branch"}, {number: 202, reason: "open_pr"}]
         and [.launch[].number] == [206] and .waiting == []'
     # 書式に合わない branch の issue は取得もしない
-    run grep -qE '^issue view (203|204|205) ' "$GH_LOG"
+    run grep -qE '^api repos/acme/skills/issues/(203|204|205)$' "$GH_LOG"
     [ "$status" -eq 1 ]
 }
 

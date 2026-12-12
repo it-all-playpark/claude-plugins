@@ -21,8 +21,9 @@
 #
 # 分類（上から順に最初に当たったもの）:
 #   closed → 出力しない / `human-task` ラベル → waiting human_task / open な blocker → waiting blocked_by
-#   （detail に blocker 番号。判定は prerun と共有の _lib/scripts/issue-blockers.sh）/ open な linked PR、
-#   書式に合う `<N>` の local branch、その branch か df-<N> の worktree → in_flight / それ以外 → ready
+#   （detail に blocker 番号。判定は prerun と共有の _lib/scripts/issue-blockers.sh）/ 本文の closing keyword
+#   （`Closes #N` 等）で issue を閉じる open PR か head が書式に合う open PR、書式に合う `<N>` の local branch、
+#   その branch か df-<N> の worktree → in_flight / それ以外 → ready
 #
 # 選択: ready を issue 番号の昇順に貪欲に launch へ入れる。in_flight の変更対象パスは最初から占有扱い。
 # 占有とパスが重なる issue は waiting path_conflict（detail に相手の番号）。`## 変更対象パス` が無い・空の
@@ -35,6 +36,9 @@
 #
 # 読み取りのみ: issue / PR / label の変更・push・ファイル書き込みはしない。gh / git の読み取り失敗は
 # ok:false で終える（失敗した issue を ready に倒さない）。local branch / worktree はカレントの git repo を読む。
+# GitHub は REST（gh api）だけで読む。gh issue / gh pr は GraphQL を使い、cloud session では 403 になる。
+# GraphQL にしかない closedByPullRequestsReferences（sidebar で手で link した PR を含む）は使わず、open PR の本文の
+# closing keyword で判定する。
 
 set -euo pipefail
 
@@ -75,13 +79,35 @@ done
 
 REPO_ARGS=()
 [[ -n "$REPO" ]] && REPO_ARGS=(--repo "$REPO")
+# gh api は {owner}/{repo} をカレント repo に展開する（--repo 省略時）
+API_REPO="$REPO"
+[[ -n "$API_REPO" ]] || API_REPO='{owner}/{repo}'
+
+# gh_api_pages <endpoint（? 付き）>: per_page=100 で page を進め、配列を 1 つにつなげて出す（最大 10 ページ = 1000 件）。
+# --paginate は使わない（cloud session では 1 ページ目で黙って止まることがある）
+gh_api_pages() {
+    local endpoint="$1" page raw all='[]' n
+    for page in 1 2 3 4 5 6 7 8 9 10; do
+        if ! raw="$(gh_stdout api "${endpoint}&per_page=100&page=${page}")"; then
+            printf '%s' "$raw"
+            return 1
+        fi
+        all="$(jq -c --argjson acc "$all" 'if type == "array" then $acc + . else error("malformed") end' <<<"$raw" 2>/dev/null)" \
+            || { printf 'response is not an array'; return 1; }
+        n="$(jq 'length' <<<"$raw")"
+        [[ "$n" -lt 100 ]] && break
+    done
+    printf '%s' "$all"
+}
 
 if [[ -n "$LABEL" ]]; then
-    if ! LIST_RAW="$(gh_stdout issue list "${REPO_ARGS[@]+"${REPO_ARGS[@]}"}" --label "$LABEL" --state open --limit 1000 --json number)"; then
+    LABEL_Q="$(jq -rn --arg l "$LABEL" '$l | @uri')"
+    if ! LIST_RAW="$(gh_api_pages "repos/${API_REPO}/issues?state=open&labels=${LABEL_Q}")"; then
         die 1 "label ${LABEL} の open issue 一覧を取得できない: $(oneline "$LIST_RAW")"
     fi
     LABELED="$(printf '%s' "$LIST_RAW" | jq -r '
-        if type == "array" and all(.[]; (.number | type) == "number") then .[].number else error("malformed") end' 2>/dev/null)" \
+        if type == "array" and all(.[]; (.number | type) == "number") then .[] | select(has("pull_request") | not) | .number
+        else error("malformed") end' 2>/dev/null)" \
         || die 1 "label ${LABEL} の open issue 一覧の応答が不正"
     while IFS= read -r N; do
         [[ -n "$N" ]] && CANDIDATES+=("$N")
@@ -115,14 +141,17 @@ has_branch_of() { grep -qE -- "$(devflow_branch_regex "$BRANCH_FORMAT" "$1")" <<
 # --with-in-flight: 実行中の issue を open PR の head / local branch / worktree から拾い、候補に足す。
 # 利用者が渡した候補（USER_CANDIDATES）とは分けて持ち、拾っただけの issue は in_flight 判定だけ行う
 USER_CANDIDATES="$(printf '%s\n' "${CANDIDATES[@]+"${CANDIDATES[@]}"}" | sort -n -u)"
+# open PR の head と本文。本文は closing keyword で issue を閉じる PR の判定に使う（in_flight の open_pr）
+if ! PR_RAW="$(gh_api_pages "repos/${API_REPO}/pulls?state=open")"; then
+    die 1 "open PR 一覧を取得できない: $(oneline "$PR_RAW")"
+fi
+OPEN_PRS="$(printf '%s' "$PR_RAW" | jq -c '
+    if type == "array" and all(.[]; (.head.ref | type) == "string")
+    then [.[] | {head: .head.ref, body: (.body // "")}] else error("malformed") end' 2>/dev/null)" \
+    || die 1 "open PR 一覧の応答が不正"
 PR_HEADS=""
 if [[ "$WITH_IN_FLIGHT" == 1 ]]; then
-    if ! PR_RAW="$(gh_stdout pr list "${REPO_ARGS[@]+"${REPO_ARGS[@]}"}" --state open --limit 1000 --json headRefName)"; then
-        die 1 "open PR 一覧を取得できない: $(oneline "$PR_RAW")"
-    fi
-    PR_HEADS="$(printf '%s' "$PR_RAW" | jq -r '
-        if type == "array" and all(.[]; (.headRefName | type) == "string") then .[].headRefName else error("malformed") end' 2>/dev/null)" \
-        || die 1 "open PR 一覧の応答が不正"
+    PR_HEADS="$(jq -r '.[].head' <<<"$OPEN_PRS")"
     DISCOVERED="$(
         while IFS= read -r B; do
             if [[ "$B" =~ $BRANCH_RE_ANY ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
@@ -165,18 +194,20 @@ IN_FLIGHT='[]'
 WAITING='[]'
 while IFS= read -r N; do
     [[ -z "$N" ]] && continue
-    if ! VIEW_RAW="$(gh_stdout issue view "$N" "${REPO_ARGS[@]+"${REPO_ARGS[@]}"}" --json number,title,state,labels,body,url,closedByPullRequestsReferences)"; then
+    if ! VIEW_RAW="$(gh_stdout api "repos/${API_REPO}/issues/${N}")"; then
         die 1 "#${N} を取得できない: $(oneline "$VIEW_RAW")"
     fi
-    # closedByPullRequestsReferences は既定で close 済み PR を含まない。state が載っていれば OPEN だけ数える
-    ISSUE_JSON="$(printf '%s' "$VIEW_RAW" | jq -c --argjson n "$N" "$JQ_DECLARED_PATHS"'
+    # open_pr: 本文の closing keyword（close/fix/resolve 系 + `#N` か issue の URL）でこの issue を閉じる open PR がある
+    ISSUE_JSON="$(printf '%s' "$VIEW_RAW" | jq -c --argjson n "$N" --argjson prs "$OPEN_PRS" "$JQ_DECLARED_PATHS"'
         if (.state | type) == "string" and (.title | type) == "string" and (.labels | type) == "array"
-           and (.closedByPullRequestsReferences | type) == "array"
-        then {number: $n, title, url: (.url // ""),
-              state: (.state | ascii_upcase),
-              human_task: any(.labels[]; .name == "human-task"),
-              open_pr: any(.closedByPullRequestsReferences[]; ((.state // "OPEN") | ascii_upcase) == "OPEN"),
-              paths: ((.body // "") | declared_paths)}
+           and (has("pull_request") | not)
+        then (.html_url // "") as $url
+             | ("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\\b:?\\s+(#\($n)|" + ($url | gsub("[.]"; "\\.")) + ")(?![0-9])") as $re
+             | {number: $n, title, url: $url,
+                state: (.state | ascii_upcase),
+                human_task: any(.labels[]; .name == "human-task"),
+                open_pr: (if $url == "" then false else any($prs[]; .body | test($re)) end),
+                paths: ((.body // "") | declared_paths)}
         else error("malformed") end' 2>/dev/null)" \
         || die 1 "#${N} の応答が不正"
 

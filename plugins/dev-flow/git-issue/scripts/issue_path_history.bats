@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 # Tests for git-issue/scripts/issue_path_history.py
 #
-# gh stub を PATH の先頭に置き（create_issue.bats の use_gh_stub と同じ形）、パスごとの検索・直近 N 日の窓・
-# 番号での重複除去・パスをシェルに評価させないこと・失敗を 0 件として返さないことを確かめる。
+# gh stub を PATH の先頭に置き（create_issue.bats の use_gh_stub と同じ形）、REST の窓の取得・直近 N 日の窓・
+# 本文の照合・パスをシェルにも gh にも渡さないこと・失敗を 0 件として返さないことを確かめる。
 
 setup() {
     command -v python3 >/dev/null || skip "python3 not available"
@@ -13,10 +13,9 @@ setup() {
 }
 
 # ---- gh stub ----
-# 呼び出しを $GH_LOG に 1 行ずつ記録し、最後に受け取った --search の値を $GH_LAST_SEARCH に書く。
-# 応答は $GH_STUB_FIXTURE の `<path>\t<number>\t<何日前に close したか>` 行のうち、--search の
-# `"<path>" in:body` の path に一致する行から作る（closedAt は実行時刻から作る）。
-# --search が `closed:>=` で始まる（パスを含めない窓の取得）ときは $GH_STUB_WINDOW_JSON の中身（未設定なら []）を返す。
+# 呼び出しを $GH_LOG に 1 行ずつ記録する。`api repos/<repo>/issues?...page=N` に REST の issue 配列を返す:
+# $GH_STUB_FIXTURE の `<number>\t<何日前に close したか>\t<本文>` 行（closed_at は実行時刻から作る）を
+# 1 ページ $GH_STUB_PER_PAGE 件（既定 100）で区切った N ページ目。`pr` で始まる本文の行は PR として返す。
 # GH_STUB_EXIT を設定すると stderr にエラーを出してその値で終わる。
 use_gh_stub() {
     local bin="$BATS_TEST_TMPDIR/bin"
@@ -28,36 +27,26 @@ if [[ -n "${GH_STUB_EXIT:-}" ]]; then
     echo "HTTP 502: Bad Gateway" >&2
     exit "$GH_STUB_EXIT"
 fi
-search=""
-prev=""
-for a in "$@"; do
-    [[ "$prev" == "--search" ]] && search="$a"
-    prev="$a"
-done
-if [[ "$search" == closed:\>=* ]]; then
-    if [[ -n "${GH_STUB_WINDOW_JSON:-}" ]]; then cat "$GH_STUB_WINDOW_JSON"; else printf '[]\n'; fi
+[[ "$1" == "api" && "$2" == repos/*/issues\?* ]] || { echo "unexpected gh call: $*" >&2; exit 1; }
+page="$(sed -nE 's/.*[?&]page=([0-9]+).*/\1/p' <<<"$2")"
+if [[ -n "${GH_STUB_ALWAYS_FULL:-}" ]]; then
+    jq -cn '[range(100) | {number: ., title: "t", closed_at: "2099-01-01T00:00:00Z", body: "x"}]'
     exit 0
 fi
-printf '%s' "$search" >"$GH_LAST_SEARCH"
-path="${search#\"}"
-path="${path%\" in:body}"
 closed_at() {
     date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-"$1"d +%Y-%m-%dT%H:%M:%SZ
 }
-sep=""
-printf '['
-while IFS=$'\t' read -r p number days; do
-    [[ "$p" == "$path" ]] || continue
-    printf '%s{"number":%d,"title":"issue %d","closedAt":"%s","body":"body %d"}' \
-        "$sep" "$number" "$number" "$(closed_at "$days")" "$number"
-    sep=","
-done <"$GH_STUB_FIXTURE"
-printf ']\n'
+i=0
+while IFS=$'\t' read -r number days body; do
+    i=$((i + 1))
+    (( i > (page - 1) * 100 && i <= page * 100 )) || continue
+    jq -cn --argjson n "$number" --arg c "$(closed_at "$days")" --arg b "$body" \
+        '{number: $n, title: "issue \($n)", closed_at: $c, body: $b} + (if $b | startswith("pr:") then {pull_request: {}} else {} end)'
+done <"$GH_STUB_FIXTURE" | jq -cs '.'
 STUB
     chmod +x "$bin/gh"
     export PATH="$bin:$PATH"
     export GH_LOG="$BATS_TEST_TMPDIR/gh.log"
-    export GH_LAST_SEARCH="$BATS_TEST_TMPDIR/last-search.txt"
     export GH_STUB_FIXTURE="$BATS_TEST_TMPDIR/fixture.tsv"
     : >"$GH_LOG"
     : >"$GH_STUB_FIXTURE"
@@ -67,44 +56,43 @@ fixture() {
     printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$GH_STUB_FIXTURE"
 }
 
-@test "(1) 2 つのパスに当たった同じ issue は 1 件にまとまり、両方のパスを持つ" {
+@test "(1) 2 つのパスに当たった同じ issue は 1 件にまとまり、両方のパスを持つ。取得は REST の窓 1 回だけ" {
     use_gh_stub
     printf '%s\n' "src/a.py" "" "src/b.py" >"$PATH_FILE"
-    fixture "src/a.py" 10 5
-    fixture "src/b.py" 10 5
-    fixture "src/b.py" 11 3
+    fixture 10 5 "fix src/a.py and src/b.py"
+    fixture 11 3 "touch src/b.py"
+    fixture 12 3 "unrelated"
 
     run python3 "$SCRIPT" --path-file "$PATH_FILE" --repo acme/app
 
     [ "$status" -eq 0 ]
     jq -e '.ok == true and .window_days == 30' <<<"$output"
-    [ "$(jq '.issues | length' <<<"$output")" -eq 2 ]
+    [ "$(jq -c '[.issues[].number] | sort' <<<"$output")" = '[10,11]' ]
     [ "$(jq -c '.issues[] | select(.number == 10) | .matched_paths' <<<"$output")" = '["src/a.py","src/b.py"]' ]
     [ "$(jq -c '.issues[] | select(.number == 11) | .matched_paths' <<<"$output")" = '["src/b.py"]' ]
-    # 空行は無視し、パスごとに 1 回ずつ argv で検索する（ほかはパスを含めない窓の取得 1 回）
-    [ "$(grep -c -- ' in:body ' "$GH_LOG")" -eq 2 ]
-    [ "$(wc -l <"$GH_LOG" | tr -d ' ')" -eq 3 ]
-    grep -qF -- 'issue list --state closed --search "src/a.py" in:body --json number,title,closedAt,body' "$GH_LOG"
-    grep -qF -- '--repo acme/app' "$GH_LOG"
+    [ "$(jq -r '.issues[] | select(.number == 11) | .closedAt | type' <<<"$output")" = 'string' ]
+    [ "$(wc -l <"$GH_LOG" | tr -d ' ')" -eq 1 ]
+    grep -qE -- '^api repos/acme/app/issues\?state=closed&since=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9A-F%]+Z&per_page=100&page=1$' "$GH_LOG"
 }
 
-@test "(2) closedAt が 29 日前の issue は含まれ、31 日前の issue は含まれない（既定 30 日）" {
+@test "(2) closed_at が 29 日前の issue は含まれ、31 日前の issue は含まれない（既定 30 日）" {
     use_gh_stub
     printf '%s\n' "src/a.py" >"$PATH_FILE"
-    fixture "src/a.py" 20 29
-    fixture "src/a.py" 21 31
+    fixture 20 29 "src/a.py"
+    fixture 21 31 "src/a.py"
 
     run python3 "$SCRIPT" --path-file "$PATH_FILE"
 
     [ "$status" -eq 0 ]
     [ "$(jq -c '[.issues[].number]' <<<"$output")" = '[20]' ]
+    grep -qF -- 'api repos/{owner}/{repo}/issues?' "$GH_LOG"
 }
 
 @test "(3) --days で窓を変えられる" {
     use_gh_stub
     printf '%s\n' "src/a.py" >"$PATH_FILE"
-    fixture "src/a.py" 20 29
-    fixture "src/a.py" 21 31
+    fixture 20 29 "src/a.py"
+    fixture 21 31 "src/a.py"
 
     run python3 "$SCRIPT" --path-file "$PATH_FILE" --days 60
 
@@ -113,66 +101,42 @@ fixture() {
     [ "$(jq -c '[.issues[].number] | sort' <<<"$output")" = '[20,21]' ]
 }
 
-@test "(4) \$(…)・二重引用符・バッククォートを含むパスはシェルに評価されず、1 引数の --search で渡る" {
+@test "(4) \$(…)・二重引用符・バッククォートを含むパスはシェルに評価されず、gh にも渡らずに本文照合で拾う" {
     use_gh_stub
     MARKER="$BATS_TEST_TMPDIR/marker"
     P='src/$(touch '"$MARKER"')/a"b`touch '"$MARKER"'2`.ts'
     printf '%s\n' "$P" >"$PATH_FILE"
+    fixture 40 1 "fix $P"
 
     run python3 "$SCRIPT" --path-file "$PATH_FILE"
 
     [ "$status" -eq 0 ]
-    jq -e '.ok == true and .issues == []' <<<"$output"
+    [ "$(jq -c '[.issues[].number]' <<<"$output")" = '[40]' ]
     [ ! -e "$MARKER" ]
     [ ! -e "${MARKER}2" ]
-    [ "$(cat "$GH_LAST_SEARCH")" = "\"$P\" in:body" ]
+    ! grep -qF -- 'touch' "$GH_LOG"
 }
 
-@test "(4b) 二重引用符で検索条件を足して結果を空にしても、窓の issue の本文照合で拾う" {
-    use_gh_stub
-    P='src/a" created:>2099-01-01 "b.py'
-    printf '%s\n' "$P" "src/c.py" >"$PATH_FILE"
-    fixture "src/c.py" 30 1
-    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    export GH_STUB_WINDOW_JSON="$BATS_TEST_TMPDIR/window.json"
-    jq -n --arg p "$P" --arg now "$now" '[
-        {number: 40, title: "t40", closedAt: $now, body: ("fix " + $p)},
-        {number: 41, title: "t41", closedAt: $now, body: "src/a.py only"}
-    ]' >"$GH_STUB_WINDOW_JSON"
-
-    run python3 "$SCRIPT" --path-file "$PATH_FILE"
-
-    [ "$status" -eq 0 ]
-    [ "$(jq -c '[.issues[].number] | sort' <<<"$output")" = '[30,40]' ]
-    [ "$(jq -c --arg p "$P" '.issues[] | select(.number == 40) | .matched_paths == [$p]' <<<"$output")" = 'true' ]
-    # 窓の取得はパスを検索式に含めない
-    grep -E -- '--search closed:>=[0-9]{4}-[0-9]{2}-[0-9]{2} ' "$GH_LOG"
-}
-
-@test "(4c) 引用符の無いパスでも、パスの検索から落ちた窓の issue を本文照合で拾う" {
+@test "(4b) 100 件で埋まったページの次のページまで取り、PR は除く" {
     use_gh_stub
     printf '%s\n' "src/a.py" >"$PATH_FILE"
-    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    export GH_STUB_WINDOW_JSON="$BATS_TEST_TMPDIR/window.json"
-    jq -n --arg now "$now" '[
-        {number: 50, title: "t50", closedAt: $now, body: "fix src/a.py"},
-        {number: 51, title: "t51", closedAt: $now, body: "src/b.py only"}
-    ]' >"$GH_STUB_WINDOW_JSON"
+    for n in $(seq 1 99); do fixture "$n" 1 "nothing"; done
+    fixture 100 1 "pr: src/a.py"
+    fixture 101 1 "src/a.py on page 2"
 
     run python3 "$SCRIPT" --path-file "$PATH_FILE"
 
     [ "$status" -eq 0 ]
-    [ "$(jq -c '[.issues[].number]' <<<"$output")" = '[50]' ]
-    [ "$(jq -c '.issues[0].matched_paths' <<<"$output")" = '["src/a.py"]' ]
+    [ "$(jq -c '[.issues[].number]' <<<"$output")" = '[101]' ]
+    [ "$(wc -l <"$GH_LOG" | tr -d ' ')" -eq 2 ]
+    grep -q 'page=2$' "$GH_LOG"
 }
 
-@test "(4d) 窓の取得が上限に達したら欠けうるので、引用符の無いパスでも ok:false を出して非 0 で終わる" {
+@test "(4c) 窓の取得がページ数の上限に達したら欠けうるので ok:false を出して非 0 で終わる" {
     use_gh_stub
     printf '%s\n' 'src/a.py' >"$PATH_FILE"
-    export GH_STUB_WINDOW_JSON="$BATS_TEST_TMPDIR/window.json"
-    jq -n '[range(1000) | {number: ., title: "t", closedAt: "2099-01-01T00:00:00Z", body: "x"}]' >"$GH_STUB_WINDOW_JSON"
 
-    run python3 "$SCRIPT" --path-file "$PATH_FILE"
+    GH_STUB_ALWAYS_FULL=1 run python3 "$SCRIPT" --path-file "$PATH_FILE"
 
     [ "$status" -ne 0 ]
     jq -e '.ok == false and (.error | contains("limit"))' <<<"$output"

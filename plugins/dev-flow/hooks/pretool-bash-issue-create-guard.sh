@@ -5,7 +5,7 @@
 #   agent が Bash で issue を作る経路を create_issue.py だけにする。create_issue.py は AC の checkbox
 #   形式・4000 字・変更対象パス・人の作業の切り出しをゲートしており、素の gh issue create / gh api は
 #   それを通らない。description や規約で頼むだけでは漏れるので、毎回確定で効く hook で止める。
-#   create_issue.py は内部で gh issue create を subprocess で呼ぶが、Bash tool の command には
+#   create_issue.py は内部で gh api（POST repos/…/issues）を subprocess で呼ぶが、Bash tool の command には
 #   現れないので本 hook の対象にならない。
 #
 # 判定フロー:
