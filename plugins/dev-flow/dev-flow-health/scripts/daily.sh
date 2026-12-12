@@ -20,7 +20,7 @@
 #    検証と行の形は record-classification.sh だけが持つ — ここで行を組み立てたり JSONL に直接書いたりしない。
 #    ブロックが無い・記録に失敗しても実行は止めず、理由を classification_error に出す。
 #
-# 1〜4 は <out-dir>/.lock（mkdir の lock）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
+# 1〜4 は <out-dir>/.lock（pid を書いた lock ファイル）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
 # 待ち、前の実行のレポートを窓の始点にして走る。
 #
 # Usage:
@@ -64,18 +64,20 @@ done
 mkdir -p "$OUT_DIR"
 
 # 窓の始点を読む前に lock を取る — 重なった 2 本が同じ前回レポートを始点にすると、同じ失敗で LLM が 2 回起動する。
-# 保持していたプロセスが居ない lock（実行中の kill・再起動）は取り直す。残したままだと以後の実行がすべて待ち続ける
+# lock は pid を中身に持つファイルで、bash の noclobber（open の O_EXCL）で作る。外部の mkdir を排他に使わない —
+# 同時に呼ぶと両方に成功を返す mkdir の実装がある。
+# 保持していたプロセスが居ない lock（実行中の kill・再起動）は取り直す。残したままだと以後の実行がすべて待ち続ける。
+# 中身が空の lock は作った直後で pid の書き込み前なので、待つ
 LOCK="$OUT_DIR/.lock"
-while ! mkdir "$LOCK" 2>/dev/null; do
-    holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+while ! (set -o noclobber; echo "$$" > "$LOCK") 2>/dev/null; do
+    holder="$(cat "$LOCK" 2>/dev/null || true)"
     if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
-        rm -rf "$LOCK"
+        rm -f "$LOCK"
         continue
     fi
     sleep 1
 done
-trap 'rm -rf "$LOCK"' EXIT
-echo "$$" > "$LOCK/pid"
+trap 'rm -f "$LOCK"' EXIT
 
 # 直前の実行のレポート（ファイル名は generated_at 順に並ぶ）の generated_at を窓の始点にし、
 # 同じファイルを --previous-report で渡す

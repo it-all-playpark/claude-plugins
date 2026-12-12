@@ -264,11 +264,11 @@ write_previous_report() {
 }
 
 @test "保持していたプロセスが居ない lock は取り直して走る" {
-    mkdir -p "$OUT/.lock"
+    mkdir -p "$OUT"
     sh -c 'exit 0' &
     dead=$!
     wait "$dead"
-    echo "$dead" > "$OUT/.lock/pid"
+    echo "$dead" > "$OUT/.lock"
     run daily --now 2026-10-06T00:00:00Z
     [ "$status" -eq 0 ]
     [ -f "$OUT/2026-10-06T000000Z.json" ]
