@@ -255,13 +255,6 @@ write_previous_report() {
     wait "$pid_a"
     wait "$pid_b"
 
-    # 落ちたときに原因を追えるよう、呼び出しと 2 本の出力を残す（bats は失敗したテストの出力だけを表示する）
-    echo "claude calls: $(claude_calls)"
-    cat "$CALLS" 2>/dev/null || true
-    echo "a: $(cat "$BATS_TEST_TMPDIR/a.out")"
-    echo "b: $(cat "$BATS_TEST_TMPDIR/b.out")"
-    ls -la "$OUT"
-    for r in "$OUT"/*.json; do echo "$r: $(jq -c '{generated_at, window, summary, needs_llm, model_changes}' "$r" 2>/dev/null)"; done
     [ "$(claude_calls)" = "1" ]
     [ "$(cat "$BATS_TEST_TMPDIR/a.out" "$BATS_TEST_TMPDIR/b.out" | jq -s '[.[] | select(.llm_invoked)] | length')" = "1" ]
     # 同じ秒の 2 本目は別ファイルに書き、lock は残さない
@@ -271,11 +264,11 @@ write_previous_report() {
 }
 
 @test "保持していたプロセスが居ない lock は取り直して走る" {
-    mkdir -p "$OUT/.lock"
+    mkdir -p "$OUT"
     sh -c 'exit 0' &
     dead=$!
     wait "$dead"
-    echo "$dead" > "$OUT/.lock/pid"
+    echo "$dead" > "$OUT/.lock"
     run daily --now 2026-10-06T00:00:00Z
     [ "$status" -eq 0 ]
     [ -f "$OUT/2026-10-06T000000Z.json" ]
@@ -520,6 +513,7 @@ PLIST
 }
 
 @test "TEMP-DEBUG 重なった 2 本を 25 回くり返す" {
+    echo "# mkdir: $(mkdir --version 2>&1 | head -1)" >&3
     printf '#!/bin/sh\nsleep 1\nprintf "%%s\\n" "$*" >> "%s"\n' "$CALLS" > "$STUB/claude"
     for i in $(seq 1 25); do
         rm -rf "$OUT" "$CALLS"; mkdir -p "$OUT"
