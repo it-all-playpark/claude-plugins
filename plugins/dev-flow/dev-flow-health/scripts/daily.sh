@@ -66,15 +66,20 @@ mkdir -p "$OUT_DIR"
 # 窓の始点を読む前に lock を取る — 重なった 2 本が同じ前回レポートを始点にすると、同じ失敗で LLM が 2 回起動する。
 # 保持していたプロセスが居ない lock（実行中の kill・再起動）は取り直す。残したままだと以後の実行がすべて待ち続ける
 LOCK="$OUT_DIR/.lock"
+dbg() { echo "[lockdbg $(date +%s.%N) $$ BASHPID=$BASHPID] $*" >&2; }
+dbg start
 while ! mkdir "$LOCK" 2>/dev/null; do
     holder="$(cat "$LOCK/pid" 2>/dev/null || true)"
+    dbg "mkdir failed holder=[$holder]"
     if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
+        dbg "stale: kill -0 $holder failed: $(kill -0 "$holder" 2>&1); ps: $(ps -o pid,stat,cmd -p "$holder" 2>&1 | tr '\n' '|')"
         rm -rf "$LOCK"
         continue
     fi
     sleep 1
 done
-trap 'rm -rf "$LOCK"' EXIT
+dbg acquired
+trap 'dbg exit-trap; rm -rf "$LOCK"' EXIT
 echo "$$" > "$LOCK/pid"
 
 # 直前の実行のレポート（ファイル名は generated_at 順に並ぶ）の generated_at を窓の始点にし、
@@ -85,6 +90,7 @@ for f in "$OUT_DIR"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9][0-9][0
     [[ -f "$f" ]] || continue
     prev="$f"
 done
+dbg "prev=[$prev]"
 if [[ -n "$prev" ]]; then
     SINCE="$(jq -r '.generated_at // empty' "$prev" 2>/dev/null || true)"
 fi
