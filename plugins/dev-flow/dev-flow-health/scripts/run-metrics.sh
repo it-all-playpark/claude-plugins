@@ -58,7 +58,8 @@
 #   中央値と p90・list_price_usd_total（窓の合計）・list_price_usd_by_agent_type（agentType ごとの合計。単価表に無い model を
 #   使った agentType は null）・merge_tier / result_status / hold_codes の件数・by_repo。--pr-outcomes のときは summary.hold_followup
 #   （holds・merged・merged_unchanged・closed・open・unknown。merged_unchanged は merge 済みで、run の後の commit が 0 件で、
-#   後の単体 pr-iterate も無い HOLD）。
+#   後の単体 pr-iterate も無い HOLD）と、同じ件数を HOLD の理由（hold_codes）ごとに分けた hold_followup.by_code
+#   （理由を複数持つ run はそれぞれに数える）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -460,6 +461,14 @@ def median: map(select(. != null)) | sort
 def p90: map(select(. != null)) | sort
   | if length == 0 then null else .[((length * 9 / 10) | ceil) - 1] end;
 def dist: {median: median, p90: p90};
+# HOLD の run の配列 → その後の PR の扱いの件数
+def followup: {holds: length,
+    merged: (map(select(.pr_outcome.state? == "MERGED")) | length),
+    merged_unchanged: (map(select(.pr_outcome.state? == "MERGED" and .pr_outcome.commits_after_run == 0
+                                  and .pr_outcome.later_iterate_runs == 0)) | length),
+    closed: (map(select(.pr_outcome.state? == "CLOSED")) | length),
+    open: (map(select(.pr_outcome.state? == "OPEN")) | length),
+    unknown: (map(select((.pr_outcome.state? // null) == null)) | length)};
 def counts: map(select(. != null)) | group_by(.) | map({key: (.[0] | tostring), value: length}) | from_entries;
 def per_workflow: {
     runs: length,
@@ -490,14 +499,10 @@ def per_workflow: {
       }
       + (if $pr_outcomes then {hold_followup: (
             [$runs[] | select(.workflow == "dev-flow" and .outcome.merge_tier == "HOLD")] as $holds
-            | {holds: ($holds | length),
-               merged: ([$holds[] | select(.pr_outcome.state? == "MERGED")] | length),
-               merged_unchanged: ([$holds[] | select(.pr_outcome.state? == "MERGED"
-                                                      and .pr_outcome.commits_after_run == 0
-                                                      and .pr_outcome.later_iterate_runs == 0)] | length),
-               closed: ([$holds[] | select(.pr_outcome.state? == "CLOSED")] | length),
-               open: ([$holds[] | select(.pr_outcome.state? == "OPEN")] | length),
-               unknown: ([$holds[] | select((.pr_outcome.state? // null) == null)] | length)})}
+            | ($holds | followup)
+              + {by_code: ([$holds[] | .outcome.hold_codes[]?] | unique
+                           | map(. as $c | {key: $c, value: ([$holds[] | select(.outcome.hold_codes | index($c))] | followup)})
+                           | from_entries)})}
          else {} end)),
     scan: {unreadable: $unreadable, unfinished: $unfinished, error: (if $error == "" then null else $error end),
            appended: $appended}

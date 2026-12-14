@@ -303,7 +303,7 @@ exit 1'
 }
 
 # 以下は repo 単位の push lock。同じ repo の並行 run の pre-push hook が重なると、テストが
-# CPU を奪い合って落ちる。lock は git-common-dir 配下に mkdir / rmdir で取る。
+# CPU を奪い合って落ちる。lock は git-common-dir 配下に mkdir / rmdir で取り、mkdir の後に owner を noclobber で作れた側が保持者になる。
 
 @test "同じ repo の 2 つの worktree から同時に起動すると、2 つ目の push（pre-push hook）は 1 つ目の終了後に始まる" {
     events="$BATS_TEST_TMPDIR/hook-events"
@@ -377,6 +377,25 @@ exit 1'
     [ -e "$record" ] || { kill "$holder"; false; }
     kill "$holder"
     [ "$(field .exit_code)" = 75 ]
+    run git -C "$REMOTE" rev-parse --verify --quiet refs/heads/feature/issue-1
+    [ "$status" -ne 0 ]
+}
+
+@test "既にある lock にも mkdir が成功を返す実装（CI の uutils）でも、生きた保持者の lock は取らずに待つ" {
+    install_hook "touch '$BATS_TEST_TMPDIR/hook-ran'; exit 0"
+    hold_lock
+    # 同時に呼ぶと両方に成功を返す mkdir の再現: この後に起こすプロセスの mkdir は、既にあるパスにも成功を返す
+    racy="$BATS_TEST_TMPDIR/racy-bin"
+    mkdir -p "$racy"
+    printf '#!/bin/sh\n/bin/mkdir -p "$@" 2>/dev/null\nexit 0\n' >"$racy/mkdir"
+    chmod +x "$racy/mkdir"
+    export PATH="$racy:$PATH"
+    export PR_PUSH_LOCK_WAIT_SECONDS=1
+    push_and_wait
+    [ -e "$record" ] || { kill "$holder"; false; }
+    kill "$holder"
+    [ "$(field .exit_code)" = 75 ]
+    [ ! -e "$BATS_TEST_TMPDIR/hook-ran" ]
     run git -C "$REMOTE" rev-parse --verify --quiet refs/heads/feature/issue-1
     [ "$status" -ne 0 ]
 }

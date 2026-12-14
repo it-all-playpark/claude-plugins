@@ -5,6 +5,8 @@
 #
 # lock は git-common-dir 配下の dev-flow-pr-push.lock/（worktree 間で共有）を mkdir / rmdir で取得・解放する
 # （sandbox 内から書ける場所。$TMPDIR はセッションごとに別なので使えない）。
+# mkdir の成功だけでは取得としない。同時に呼ぶと両方に成功を返す mkdir の実装がある（CI の uutils coreutils）ので、
+# mkdir の後に lock 内の owner を bash の noclobber（open の O_EXCL）で作れた 1 プロセスだけが保持者になる。
 # 保持者は lock 内の holder-<token> に時刻を書き続け（heartbeat）、PUSH_LOCK_STALE_SEC 以上更新が無い記録だけを
 # stale として奪う。保持者の pid は見ない — Bash 呼び出しごとに PID namespace を切る sandbox では、別の呼び出しの
 # 保持者の pid は見えない（ESRCH）か無関係のプロセスを指すので、pid の見え方では生死を決められない。heartbeat は
@@ -32,13 +34,13 @@ push_lock_release() {
     # 消した後の記録を heartbeat が書き戻さないよう、止まるのを待ってから消す
     kill "$_push_lock_beater" 2>/dev/null
     wait "$_push_lock_beater" 2>/dev/null
-    rm -f "$_push_lock_holder"
+    rm -f "$_push_lock_holder" "$PUSH_LOCK_DIR/owner"
     rmdir "$PUSH_LOCK_DIR" 2>/dev/null
     _push_lock_held=0
 }
 
 # stale な保持者の記録があれば「<記録のパス><TAB><読んだ heartbeat>」を出して 0 を返す。
-# 保持者の記録がまだ無い（mkdir 直後）・heartbeat が新しい・読めないときは 1。
+# 保持者の記録がまだ無い（mkdir・owner の直後）・heartbeat が新しい・読めないときは 1。
 _push_lock_stale_holder() {
     local entry beat
     for entry in "$PUSH_LOCK_DIR"/holder-* "$PUSH_LOCK_DIR"/pid-*; do
@@ -65,13 +67,15 @@ push_lock_acquire() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     wait_start=$SECONDS
-    while ! mkdir "$PUSH_LOCK_DIR" 2>/dev/null; do
+    # mkdir が成功しても owner を作れなければ、同時に mkdir した他方が保持者なので待ちに回る（lock は消さない）
+    while ! { mkdir "$PUSH_LOCK_DIR" 2>/dev/null && (set -o noclobber; : > "$PUSH_LOCK_DIR/owner") 2>/dev/null; }; do
         if stale="$(_push_lock_stale_holder)"; then
             # 同じ記録を同じ heartbeat のまま 2 回続けて stale と見たときだけ奪う。マシンの suspend から戻った直後は、
             # 生きている保持者の heartbeat も次の更新まで古く見える。
-            # 記録を消せた 1 プロセスだけが lock 本体を消す（同時に奪いに来た側は消すのに失敗して待ちに戻る）
+            # 記録を消せた 1 プロセスだけが owner と lock 本体を消す（同時に奪いに来た側は消すのに失敗して待ちに戻る）
             entry="${stale%%$'\t'*}"
-            if [[ "$stale" == "$seen" ]] && { rmdir "$entry" 2>/dev/null || rm "$entry" 2>/dev/null; } && rmdir "$PUSH_LOCK_DIR" 2>/dev/null; then
+            if [[ "$stale" == "$seen" ]] && { rmdir "$entry" 2>/dev/null || rm "$entry" 2>/dev/null; } \
+                && rm -f "$PUSH_LOCK_DIR/owner" && rmdir "$PUSH_LOCK_DIR" 2>/dev/null; then
                 seen=''
                 continue
             fi
