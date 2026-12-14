@@ -74,6 +74,8 @@ bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/run-metrics.sh \
 ```
 
 フィールドの意味と、定価換算の単価表（`scripts/list-prices.json`。請求額ではなく費用の寄り方の目安）は script 冒頭を参照。
+役ごとの費用（`summary.<workflow>.list_price_usd_by_agent_type`）と HOLD 理由ごとのその後（`--pr-outcomes` の
+`summary.hold_followup.by_code`）もこの出力にある。dev-flow の計測を頼まれたら、transcript を手で集計する前にまずこれを使う。
 
 ## レポートの読み方
 

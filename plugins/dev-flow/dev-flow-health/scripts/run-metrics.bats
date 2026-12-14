@@ -504,7 +504,19 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     [ "$(cat "$GH_CALLS")" = "pr view 456 --repo acme/app --json state,mergedAt,commits" ]
     [ "$(run_field wf_hold '.pr_outcome')" = '{"state":"MERGED","merged_at":"2026-10-04T13:00:00Z","commits_after_run":0,"later_iterate_runs":0}' ]
     [ "$(run_field wf_review 'has("pr_outcome")')" = 'false' ]
-    [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup')" = '{"holds":1,"merged":1,"merged_unchanged":1,"closed":0,"open":0,"unknown":0}' ]
+    [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup | del(.by_code)')" = '{"holds":1,"merged":1,"merged_unchanged":1,"closed":0,"open":0,"unknown":0}' ]
+}
+
+@test "hold_followup.by_code は同じ件数を HOLD の理由ごとに分け、理由を複数持つ run はそれぞれに数える" {
+    stub_gh '{"state": "MERGED", "mergedAt": "2026-10-04T13:00:00Z", "commits": []}'
+    write_record wf_sec 2026-10-04T10:20:00Z
+    write_record wf_red 2026-10-04T10:40:00Z '{"result": {"merge_tier_hold_reasons": [{"code": "final_test_red"}], "pr_number": 458}}'
+    PATH="$STUB:$PATH" run metrics --pr-outcomes
+    [ "$status" -eq 0 ]
+    by_code="$(printf '%s' "$output" | jq -c '.summary.hold_followup.by_code | map_values([.holds, .merged_unchanged])')"
+    [ "$(jq -c '.final_test_red' <<<"$by_code")" = '[1,1]' ]
+    [ "$(jq -c '.security_review_unresolved' <<<"$by_code")" = '[1,1]' ]
+    [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup.holds')" = '2' ]
 }
 
 @test "run の後に commit が足された HOLD と、後から単体の pr-iterate を回した HOLD は merged_unchanged に数えない" {
@@ -529,7 +541,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     PATH="$STUB:$PATH" run metrics --pr-outcomes
     [ "$status" -eq 0 ]
     [ "$(run_field wf_hold '.pr_outcome')" = 'null' ]
-    [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup')" = '{"holds":1,"merged":0,"merged_unchanged":0,"closed":0,"open":0,"unknown":1}' ]
+    [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup | del(.by_code)')" = '{"holds":1,"merged":0,"merged_unchanged":0,"closed":0,"open":0,"unknown":1}' ]
 }
 
 @test "repo が OWNER/NAME の形でない・PR 番号が無い HOLD は gh に渡さない" {
