@@ -8,8 +8,9 @@
 // 流れ: test-commands-prepare（決定論。_shared/scripts/test-commands-prepare.sh）が origin/<base> の tree から解決元を決める。
 //   user 設定・tests/run-*.sh ならそこで終わり（resolver を起動しない）。どちらも無いときだけ、prepare が base の tree から
 //   集めたファイルの束（bundle_file）を resolver agent（agents/test-command-resolver.md）に読ませ、返り値をここで検証して
-//   から dev-runner-haiku の Write でコマンドファイルに書く。コマンドを run-tests の argv で運ばない（転写で中身が変わらず、
-//   PR が既知のパスで書き換えられない — ファイルは prepare が worktree の外に作る推測できないディレクトリにある）。
+//   から test-commands-prepare --write（決定論）でコマンドファイルに書き、script が読み直した中身を渡した record と照合する。
+//   コマンドを run-tests の argv で運ばない（照合済みのファイルを毎回読むので転写で中身が変わらず、PR が既知のパスで書き換え
+//   られない — ファイルは prepare が worktree の外に作る推測できないディレクトリにある）。
 // 検証（正当化クラス: incentive-structural）: resolver の返り値は形が不正なら unresolved に倒す（no_tests → HOLD）。
 //   コマンドは TEST_COMMAND_PREFIXES と前置ごとに使える TEST_COMMAND_RUNNERS の閉じた組だけを受ける（repo 内の定義を経由する起動・
 //   テストを実行しないコマンドを返させない）。sources は束に入れたファイルのパスに限る（根拠を束の外に置かせない）。
@@ -58,9 +59,19 @@ export const TEST_COMMAND_RESOLVE = {
   },
 }
 
+// --write の中継を出す回数の上限（初回 + 出し直し 1 回）。中継の取りこぼしは run に 1 回あるかどうか（11/11〜12/14 の
+// 書き込み 30 回で 1 回）なので、2 回目で足りる。両方だめなら unresolved（no_tests → HOLD）
+export const TEST_COMMANDS_WRITE_ATTEMPTS = 2
+
+// test-commands-prepare --write の stdout（JSON 1 行）。値の照合は checkTestCommandsWritten が行う
 export const TEST_COMMANDS_WRITE = {
-  type: 'object', required: ['written'],
-  properties: { written: { type: 'boolean' }, error: { type: 'string' } },
+  type: 'object', required: ['ok', 'error', 'commands_file', 'record'],
+  properties: {
+    ok: { type: 'boolean' },
+    error: { type: ['string', 'null'] },
+    commands_file: { type: ['string', 'null'] },
+    record: { type: ['object', 'null'] },
+  },
 }
 
 /**
@@ -99,16 +110,53 @@ export function testCommandResolverPrompt(bundleFile) {
 }
 
 /**
+ * resolver が解決したコマンドをコマンドファイルに書く中継の prompt。書くのは test-commands-prepare --write（決定論）で、
+ * 中継（dev-runner-haiku）は bare 単文を 1 回実行して stdout を返すだけ（Write tool に書かせない — Write を持っているのに
+ * 「無い」と返して書かなかった run がある）。record は単一引用符で 1 語にして渡すので、単一引用符を含む record は渡さない
+ * （呼び出し側が testCommandsWriteArg で弾く）。
  * @param {string} path コマンドファイルのパス（test-commands-prepare の commands_file）
- * @param {object} record 検証済みのコマンドファイルの中身
+ * @param {string} arg testCommandsWriteArg が返した record の JSON
  * @returns {string}
  */
-export function testCommandsWritePrompt(path, record) {
-  return `## Objective\nテストコマンドの解決結果をコマンドファイルに保存する。\n\n`
-    + `**Write tool** を使い、下記 delimiter 内の JSON を **一字一句そのまま** \`${path}\` へ書け（エスケープ・再整形・pretty-print・追記をしない）。`
-    + `本文は shell（echo/printf/heredoc 等）へ渡さず、必ず Write tool の content 引数として渡すこと。**Bash は使うな**。\n`
-    + `Write tool が成功したら {"written": true}、エラー・拒否なら {"written": false, "error": "<エラーメッセージ全文>"} を返せ（再試行・別の手段での書き込みをしない）。\n`
-    + `<<<TEST_COMMANDS_BEGIN>>>\n${JSON.stringify(record)}\n<<<TEST_COMMANDS_END>>>\n`
+export function testCommandsWritePrompt(path, arg) {
+  return `次のコマンドを **先頭トークンが test-commands-prepare の bare 単文** で 1 回だけ実行し、`
+    + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
+    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
+    + `stdout に JSON 1 行が無い場合だけは {"ok":false,"error":"test-commands-prepare did not return JSON","commands_file":null,"record":null} を一字一句そのまま返せ:\n`
+    + `test-commands-prepare --write ${path} '${arg}'`
+}
+
+/**
+ * コマンドファイルに書く record を、--write の引数（単一引用符で囲む 1 語）にする。単一引用符を含むなら null
+ * （dir・sources は base の tree のパスなので理屈の上では含みうる。その run は書かずに unresolved に倒す）。
+ * @param {object} record validateResolvedTestCommands の record
+ * @returns {string|null}
+ */
+export function testCommandsWriteArg(record) {
+  const arg = JSON.stringify(record)
+  return arg.includes("'") ? null : arg
+}
+
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`
+  if (v != null && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`
+  return JSON.stringify(v)
+}
+
+/**
+ * test-commands-prepare --write の応答を照合する。ok で、書いたファイルが渡したパスで、書いた中身（script が読み直したもの）が
+ * 渡した record と同じときだけ ok:true。中継の転写で中身が変わったら ok:false（呼び出し側はそのファイルを使わない）。
+ * @param {unknown} res 中継の返り値
+ * @param {string} path 渡したコマンドファイルのパス
+ * @param {object} record 渡した record
+ * @returns {{ok: true} | {ok: false, reason: string}}
+ */
+export function checkTestCommandsWritten(res, path, record) {
+  if (res == null || typeof res !== 'object') return { ok: false, reason: '応答なし' }
+  if (res.ok !== true) return { ok: false, reason: typeof res.error === 'string' && res.error ? res.error : 'ok が true でない' }
+  if (res.commands_file !== path) return { ok: false, reason: `書いたファイルが違う（${JSON.stringify(res.commands_file)}）` }
+  if (canonicalJson(res.record) !== canonicalJson(record)) return { ok: false, reason: '書いた中身が渡した record と違う（転写で変わった）' }
+  return { ok: true }
 }
 
 function isTestCommandEntryList(v) {

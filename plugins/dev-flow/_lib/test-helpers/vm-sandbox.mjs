@@ -495,6 +495,21 @@ export function testCommandsPrepareResponse(overrides = {}) {
   };
 }
 
+/**
+ * test-commands-prepare --write（label 'resolve-test-commands-write'）の応答を、prompt の最終行のコマンドから組み立てる
+ * （script が書いて読み直した record をそのまま返す成功の形）。patch で応答の一部を差し替える。
+ *
+ * @param {Record<string, unknown>} [patch={}]
+ * @returns {(ctx: {prompt: string}) => object}
+ */
+export function testCommandsWriteEcho(patch = {}) {
+  return ({ prompt }) => {
+    const m = prompt.split('\n').at(-1).match(/^test-commands-prepare --write (\S+) '(.*)'$/);
+    if (!m) throw new Error(`unexpected write command: ${prompt.split('\n').at(-1)}`);
+    return { ok: true, error: null, commands_file: m[1], record: JSON.parse(m[2]), ...patch };
+  };
+}
+
 // ============================================================
 // devFlowResponder: dev-flow.js 標準経路（shape 'standard'）の既定 responder
 // ============================================================

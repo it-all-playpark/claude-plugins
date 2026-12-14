@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-commands-prepare.sh - テストコマンドの解決元を決め、run ごとの場所にコマンドファイルを置く（issue #1278）。
 # Usage: test-commands-prepare <worktree> --base <branch>
+#        test-commands-prepare --write <commands_file> <record JSON>
 #
 # Setup（実装より前）に 1 回だけ実行する。解決元は次の順で 1 つに決まる:
 #   (1) user 設定 "dev-flow".repos["<owner>/<repo>"].test_commands（devflow-config.sh の devflow_config で読む）
@@ -17,7 +18,7 @@
 #
 # コマンドファイル（commands_file）は $TMPDIR 配下に mktemp -d で作る run ごとの推測できないディレクトリに置く
 # （worktree の中・既知のパスに置くと、テストが書き換えて実行の中身を差し替えられる。redgreen-verify の state dir と同じ理由）。
-# (1)(2) はここで書き、(3) は workflow が resolver の返り値を検証してから書く（resolved のときだけ。無ければ run-tests は no_tests）。
+# (1)(2) はここで書き、(3) は workflow が resolver の返り値を検証してから --write で書く（resolved のときだけ。無ければ run-tests は no_tests）。
 # 中身: {"source":..., "status":"resolved"|"unresolved", "sources":[...]}。source が user_config / resolver で status が
 #   resolved のものだけ "commands":[{"dir":..., "full_command":..., "files_command":...}, ...]（1 件以上）を持つ。
 #   dir は起動する cwd（"." か worktree 相対のディレクトリ）。user 設定は dir "." の 1 entry になる（user 設定に dir の指定は無い）。
@@ -31,6 +32,14 @@
 # ok:true はコマンドファイルの中身 + commands_file / run_dir（(3) は bundle_file / bundle_files も、(1) の形が不正なら error も）。
 # base の ref を解決できない・一時ディレクトリを作れないときは ok:false と error。
 # exit: JSON を出したら 0 / 引数不正は 2。
+#
+# --write: (3) の resolver が返したコマンドを、workflow が検証した後にコマンドファイルへ書く（LLM の Write tool に書かせない —
+# haiku が Write を持っているのに「無い」と返して書かず、テストを 1 本も実行しないまま HOLD になった run がある）。
+# 受けるのは (3) で作った run ごとのディレクトリの commands.json だけ（${TMPDIR:-/tmp}/test-commands-XXXXXX/ の直下で、
+# 束 bundle.md がある）。record は resolver の resolved の形（{source:"resolver", status:"resolved", commands:[1 件以上], sources}）
+# だけを受け、コマンドの形は (1) と同じ規則で検証する（不正なら書かない）。
+# 出力（stdout, JSON 1 行）: {ok, error, commands_file, record}。record は書いた中身（jq -c で読み直したもの）。workflow は
+# これを渡した record と照合し、違えば（中継の転写で中身が変わった）書いたファイルを使わない。exit: JSON を出したら 0。
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,6 +72,38 @@ fail() {
     jq -nc --arg e "$1" "$JQ_OUT_DEFAULTS"' + {error: $e}'
     exit 0
 }
+
+JQ_WRITE_DEFAULTS='{ok: false, error: null, commands_file: null, record: null}'
+
+write_fail() {
+    jq -nc --arg e "$1" "$JQ_WRITE_DEFAULTS"' + {error: $e}'
+    exit 0
+}
+
+if [[ "${1:-}" == "--write" ]]; then
+    [[ $# -eq 3 && -n "$2" && -n "$3" ]] || write_fail "usage: test-commands-prepare --write <commands_file> <record JSON>"
+    target="$2"
+    run_dir="${target%/commands.json}"
+    tmp_root=$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P) || write_fail "cannot resolve ${TMPDIR:-/tmp}"
+    [[ "$target" == "$run_dir/commands.json" && "${run_dir##*/}" =~ ^test-commands-[A-Za-z0-9]{6}$ ]] \
+        || write_fail "not a commands file made by test-commands-prepare: $target"
+    [[ -d "$run_dir" && ! -L "$run_dir" && -f "$run_dir/bundle.md" ]] || write_fail "not a resolver run directory (no bundle.md): $run_dir"
+    [[ "$(cd "$run_dir/.." && pwd -P)" == "$tmp_root" ]] || write_fail "run directory is not directly under ${TMPDIR:-/tmp}: $run_dir"
+    [[ ! -L "$target" ]] || write_fail "commands file is a symlink: $target"
+    record=$(jq -c "$JQ_CMD_DEFS"'
+        if type == "object" and (keys == (["commands", "source", "sources", "status"]))
+           and .source == "resolver" and .status == "resolved"
+           and (.sources | type == "array" and length > 0 and all(type == "string" and test("\\S")))
+           and (.commands | type == "array" and length > 0 and all(
+                 type == "object" and (keys == (["dir", "files_command", "full_command"]))
+                 and (.dir | type == "string" and test("\\S") and (startswith("/") | not) and (split("/") | index("..") | not))
+                 and (.full_command | cmd_ok) and (.files_command | files_ok)))
+        then . else error("invalid record") end' <<<"$3" 2>/dev/null) \
+        || write_fail "record is not a resolved resolver record with valid commands — not written"
+    printf '%s\n' "$record" > "$target" || write_fail "cannot write $target"
+    jq -c --arg f "$target" "$JQ_WRITE_DEFAULTS"' + {ok: true, commands_file: $f, record: .}' "$target" || write_fail "cannot read back $target"
+    exit 0
+fi
 
 [[ $# -eq 3 && "$2" == "--base" && -n "$3" ]] || usage
 WT=$(cd "$1" 2>/dev/null && pwd) || fail "cd failed: $1"

@@ -582,6 +582,10 @@ export function buildDevflowSummaryBody({
   } else if (validateTests === 'error') {
     testCell = '⚠️ 未実行（環境）・未検証';
     testUnverified = true;
+  } else if (validateTests === 'no_tests') {
+    // 実行対象のテストが 0 本（コマンドを解決できなかった・テストが無い）。落ちたテストは無いので red と出さない
+    testCell = '⚠️ 未実行（テスト 0 本）・未検証';
+    testUnverified = true;
   } else if (testGreen == null) {
     testCell = UNVERIFIED_CELL;
   } else if (testGreen === true) {
@@ -629,7 +633,8 @@ export function buildDevflowSummaryBody({
       note: cardState(testCell) === 'failed' ? `red${flakeCandidate ? '（単体再実行は green — flake 候補）' : ''} — 落ちたテストを確かめる`
         : finalReconcile === 'unavailable' ? '最終 tree で再検証できなかった — CI の test 結果か手元の実行で確かめる'
           : validateTests === 'error' ? 'ローカルで 1 件も実行されていない（起動失敗）— CI の test 結果か手元の実行で確かめる'
-            : '結果が分からない — CI の test 結果か手元の実行で確かめる',
+            : validateTests === 'no_tests' ? 'ローカルで 1 件も実行されていない（実行対象のテストが 0 本）— CI の test 結果か手元の実行で確かめる'
+              : '結果が分からない — CI の test 結果か手元の実行で確かめる',
     },
     {
       name: 'AC',

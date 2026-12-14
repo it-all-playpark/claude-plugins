@@ -2581,6 +2581,17 @@ test("issue #707 / #1168 AC1: Validate tests:'error' + Final reconcile skipped /
   }
 });
 
+test("Validate tests:'no_tests'（実行対象のテストが 0 本）+ Final reconcile skipped / 未指定 → テスト欄・判断カードは ❌ red / 落ちたテストではなく未実行（テスト 0 本）", () => {
+  for (const finalReconcile of ['skipped', undefined]) {
+    const body = buildDevflowSummaryBody({ ...BASE_INPUT, testGreen: false, validateTests: 'no_tests', finalReconcile });
+    const cell = glanceCells(body)[2];
+    assert.equal(cell, '⚠️ 未実行（テスト 0 本）・未検証', `finalReconcile=${finalReconcile}`);
+    assert.ok(!body.includes('落ちたテストを確かめる'), body);
+    assert.ok(body.includes('ローカルで 1 件も実行されていない（実行対象のテストが 0 本）'), body);
+    assert.ok(conclusionLine(body).includes('CI の test 結果を確認してからマージ'), '結論行に CI 確認を含む');
+  }
+});
+
 test("issue #707 AC3: 実際にテストが失敗した場合（tests:'failed'）は従来どおり ❌ red", () => {
   const body = buildDevflowSummaryBody({ ...BASE_INPUT, testGreen: false, validateTests: 'failed', finalReconcile: 'skipped' });
   assert.equal(glanceCells(body)[2], '❌ red');
