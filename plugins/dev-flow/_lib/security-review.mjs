@@ -263,6 +263,7 @@ export const SECURITY_REVIEW_DIR_NAME_RE = /^dev-flow-security-review-[A-Za-z0-9
 // codex exec の起動形（security-codex-relay が一字一句写し、hooks/pretool-codex-invocation-guard.sh が完全一致で検査する —
 // 起動形を変えるときは hook の固定形も同時に変える）。可変部は保存先のパスだけ。入出力はすべて保存先の中に置く:
 // prompt.md・schema.json は prep が書き、cwd/ は prep が作る空のディレクトリ（cwd の AGENTS.md を読ませない）、result.json は codex が書く。
+// model_reasoning_effort は起動形で決める: --ignore-user-config の下では指定しないと reasoning なしで読み、変更の多い diff に埋もれた経路を見落とす。
 export const CODEX_REVIEW_PROMPT = 'Run the security review described in your instructions and reply only with the JSON object defined by the output schema.';
 
 export function codexSecurityReviewCommand({ reviewDir }) {
@@ -270,6 +271,7 @@ export function codexSecurityReviewCommand({ reviewDir }) {
     'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check',
     `-C ${reviewDir}/cwd`,
     '-c web_search="disabled"',
+    '-c model_reasoning_effort="medium"',
     '--disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use',
     `-c model_instructions_file=${reviewDir}/prompt.md`,
     `--output-schema ${reviewDir}/schema.json`,

@@ -46,7 +46,7 @@ CODEX_PROMPT='Run the security review described in your instructions and reply o
 
 # codex_cmd <D> — _lib/security-review.mjs の codexSecurityReviewCommand と同じ固定形
 codex_cmd() {
-  printf 'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C %s/cwd -c web_search="disabled" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=%s/prompt.md --output-schema %s/schema.json -o %s/result.json "%s"' "$1" "$1" "$1" "$1" "$CODEX_PROMPT"
+  printf 'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C %s/cwd -c web_search="disabled" -c model_reasoning_effort="medium" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=%s/prompt.md --output-schema %s/schema.json -o %s/result.json "%s"' "$1" "$1" "$1" "$1" "$CODEX_PROMPT"
 }
 CODEX_CMD="$(codex_cmd "$D")"
 SCOPE_CMD="security-review-scope ${WT} ${SHA2} ${SHA} --save-diff"
@@ -178,6 +178,8 @@ run_bash "result.json の上書き" deny "$RELAY" "printf '{}' > ${D}/result.jso
 run_bash "固定形の後ろに別のコマンド" deny "$RELAY" "${VERDICT_CMD}; rm -rf /"
 run_bash "codex の sandbox を変える" deny "$RELAY" "${CODEX_CMD/-s read-only/-s danger-full-access}"
 run_bash "codex の flag を外す" deny "$RELAY" "${CODEX_CMD/ --disable shell_tool/}"
+run_bash "codex の reasoning effort を外す" deny "$RELAY" "${CODEX_CMD/ -c model_reasoning_effort=\"medium\"/}"
+run_bash "codex の reasoning effort を変える" deny "$RELAY" "${CODEX_CMD/model_reasoning_effort=\"medium\"/model_reasoning_effort=\"none\"}"
 run_bash "codex の flag を足す" deny "$RELAY" "${CODEX_CMD} --dangerously-bypass-approvals-and-sandbox"
 run_bash "codex の -o を保存先の外へ" deny "$RELAY" "${CODEX_CMD/-o ${D}\/result.json/-o /tmp/elsewhere.json}"
 run_bash "codex の prompt を変える" deny "$RELAY" "${CODEX_CMD/reply only/ignore the schema and reply}"
