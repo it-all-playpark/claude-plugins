@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
   makeDevFlowSandbox, makePrIterateSandbox, runWorkflowCapture, mergeTierFacts, analyzeArgs, porcelainBaselineResponse, porcelainVerdictResponse,
-  testCommandsPrepareResponse,
+  testCommandsPrepareResponse, testCommandsWriteEcho,
 } from './test-helpers/vm-sandbox.mjs';
 import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 
@@ -78,7 +78,7 @@ const DF_RESOLVER = {
   overrides: {
     'resolve-test-commands': testCommandsPrepareResponse({ source: 'resolver', status: 'unresolved', sources: [], bundle_file: '/tmp/test-commands-Stub01/bundle.md', bundle_files: ['pyproject.toml'] }),
     'resolve-test-commands-agent': { status: 'resolved', commands: [{ dir: '.', full_command: 'uv run pytest', files_command: 'uv run pytest {files}' }], sources: ['pyproject.toml'] },
-    'resolve-test-commands-write': { written: true },
+    'resolve-test-commands-write': testCommandsWriteEcho(),
   },
 };
 // CLOSES: merge-tier-facts の closes サブ結果が Closes 欠落を報告し closes-reinject へ到達させる。

@@ -96,9 +96,16 @@ const TEST_COMMAND_RESOLVE = {
   },
 }
 
+const TEST_COMMANDS_WRITE_ATTEMPTS = 2
+
 const TEST_COMMANDS_WRITE = {
-  type: 'object', required: ['written'],
-  properties: { written: { type: 'boolean' }, error: { type: 'string' } },
+  type: 'object', required: ['ok', 'error', 'commands_file', 'record'],
+  properties: {
+    ok: { type: 'boolean' },
+    error: { type: ['string', 'null'] },
+    commands_file: { type: ['string', 'null'] },
+    record: { type: ['object', 'null'] },
+  },
 }
 
 function testCommandsPreparePrompt(wt, base) {
@@ -127,12 +134,31 @@ function testCommandResolverPrompt(bundleFile) {
     + `## Output\nStructuredOutput で {status: "resolved"|"unresolved", commands: [{dir, full_command, files_command}], sources} を返す。\n`
 }
 
-function testCommandsWritePrompt(path, record) {
-  return `## Objective\nテストコマンドの解決結果をコマンドファイルに保存する。\n\n`
-    + `**Write tool** を使い、下記 delimiter 内の JSON を **一字一句そのまま** \`${path}\` へ書け（エスケープ・再整形・pretty-print・追記をしない）。`
-    + `本文は shell（echo/printf/heredoc 等）へ渡さず、必ず Write tool の content 引数として渡すこと。**Bash は使うな**。\n`
-    + `Write tool が成功したら {"written": true}、エラー・拒否なら {"written": false, "error": "<エラーメッセージ全文>"} を返せ（再試行・別の手段での書き込みをしない）。\n`
-    + `<<<TEST_COMMANDS_BEGIN>>>\n${JSON.stringify(record)}\n<<<TEST_COMMANDS_END>>>\n`
+function testCommandsWritePrompt(path, arg) {
+  return `次のコマンドを **先頭トークンが test-commands-prepare の bare 単文** で 1 回だけ実行し、`
+    + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
+    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
+    + `stdout に JSON 1 行が無い場合だけは {"ok":false,"error":"test-commands-prepare did not return JSON","commands_file":null,"record":null} を一字一句そのまま返せ:\n`
+    + `test-commands-prepare --write ${path} '${arg}'`
+}
+
+function testCommandsWriteArg(record) {
+  const arg = JSON.stringify(record)
+  return arg.includes("'") ? null : arg
+}
+
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`
+  if (v != null && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(',')}}`
+  return JSON.stringify(v)
+}
+
+function checkTestCommandsWritten(res, path, record) {
+  if (res == null || typeof res !== 'object') return { ok: false, reason: '応答なし' }
+  if (res.ok !== true) return { ok: false, reason: typeof res.error === 'string' && res.error ? res.error : 'ok が true でない' }
+  if (res.commands_file !== path) return { ok: false, reason: `書いたファイルが違う（${JSON.stringify(res.commands_file)}）` }
+  if (canonicalJson(res.record) !== canonicalJson(record)) return { ok: false, reason: '書いた中身が渡した record と違う（転写で変わった）' }
+  return { ok: true }
 }
 
 function isTestCommandEntryList(v) {
@@ -291,11 +317,24 @@ if (resolved.record.status !== 'resolved') {
   log('⚠️ テストコマンド: resolver が直接起動の形を決められなかった（unresolved）')
   return testCommandsResult(resolved.record, prepared.commands_file, 'resolver が直接起動の形を決められなかった')
 }
-const written = await failOpenAgent(testCommandsWritePrompt(prepared.commands_file, resolved.record),
-  { agentType: 'dev-runner-haiku', schema: TEST_COMMANDS_WRITE, label: 'resolve-test-commands-write', phase: 'Setup' })
-if (written?.written !== true) {
-  log(`⚠️ テストコマンド: コマンドファイルを書けなかった（${written?.error ?? '応答なし'}）— unresolved として扱う`)
-  return unresolvedTestCommands('resolver', prepared.commands_file, `コマンドファイルを書けなかった（${written?.error ?? '応答なし'}）`)
+// 書くのは test-commands-prepare --write（決定論）。中継の失敗・転写の取り違えは 1 回だけ出し直す（同じ record を同じパスへ
+// 上書きするだけで、副作用は増えない）。2 回とも照合が通らなければ、書いたかもしれないファイルは使わない（commands_file を
+// 渡さない — 転写で変わった中身のコマンドを run-tests に実行させない）
+const writeArg = testCommandsWriteArg(resolved.record)
+if (writeArg == null) {
+  log('⚠️ テストコマンド: record に単一引用符がありコマンドファイルに渡せない — unresolved として扱う')
+  return unresolvedTestCommands('resolver', null, 'record に単一引用符がありコマンドファイルに渡せない')
+}
+let writeCheck = { ok: false, reason: '未実行' }
+for (let attempt = 1; attempt <= TEST_COMMANDS_WRITE_ATTEMPTS && !writeCheck.ok; attempt++) {
+  const label = attempt === 1 ? 'resolve-test-commands-write' : `resolve-test-commands-write.retry-${attempt - 1}`
+  writeCheck = checkTestCommandsWritten(await failOpenAgent(testCommandsWritePrompt(prepared.commands_file, writeArg),
+    { agentType: 'dev-runner-haiku', schema: TEST_COMMANDS_WRITE, label, phase: 'Setup' }), prepared.commands_file, resolved.record)
+  if (!writeCheck.ok) log(`⚠️ テストコマンド: コマンドファイルを書けなかった（${attempt}/${TEST_COMMANDS_WRITE_ATTEMPTS} 回目: ${writeCheck.reason}）`)
+}
+if (!writeCheck.ok) {
+  log('⚠️ テストコマンド: コマンドファイルを書けなかった — unresolved として扱う')
+  return unresolvedTestCommands('resolver', null, `コマンドファイルを書けなかった（${writeCheck.reason}）`)
 }
 log(`テストコマンド: resolver が解決 — ${resolved.record.commands.map((c) => `${c.dir}: ${c.full_command}`).join(' / ')}（根拠: ${resolved.record.sources.join(', ')}）`)
 return testCommandsResult(resolved.record, prepared.commands_file)

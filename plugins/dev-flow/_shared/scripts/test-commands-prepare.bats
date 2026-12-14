@@ -199,3 +199,65 @@ name = "root-project"'
     echo "$output" | jq -e '.ok == false and (.error | contains("usage"))'
     assert_top_level_keys "$output"
 }
+
+# --write: (3) の resolver の record を、prepare が作った run ごとのディレクトリの commands.json にだけ書く
+RESOLVED_RECORD='{"source":"resolver","status":"resolved","commands":[{"dir":"packages/a","full_command":"pnpm exec vitest run","files_command":"pnpm exec vitest run {files}"}],"sources":["packages/a/package.json"]}'
+
+resolver_run_dir() {
+    put packages/a/package.json '{}'
+    commit_base
+    prepare
+    echo "$JSON" | jq -e '.source == "resolver"'
+    COMMANDS_FILE=$(echo "$JSON" | jq -r .commands_file)
+}
+
+@test "--write: resolver の run ごとのディレクトリに record を書き、読み直した中身を返す" {
+    resolver_run_dir
+    run --separate-stderr bash "$SCRIPT" --write "$COMMANDS_FILE" "$RESOLVED_RECORD"
+    [ "$status" -eq 0 ]
+    [ "${#lines[@]}" -eq 1 ]
+    echo "$output" | jq -e --arg f "$COMMANDS_FILE" --argjson r "$RESOLVED_RECORD" '.ok == true and .error == null and .commands_file == $f and .record == $r'
+    jq -e --argjson r "$RESOLVED_RECORD" '. == $r' "$COMMANDS_FILE"
+}
+
+@test "--write: prepare が作った resolver の run ディレクトリでなければ書かない（TMPDIR の外・名前が違う・束が無い）" {
+    resolver_run_dir
+    other="$BATS_TEST_TMPDIR/test-commands-AbC123"
+    mkdir -p "$other" && touch "$other/bundle.md"
+    norun="$TMPDIR/test-commands-Zz9999"
+    mkdir -p "$norun"
+    named="$TMPDIR/other-dir"
+    mkdir -p "$named" && touch "$named/bundle.md"
+    for target in "$other/commands.json" "$norun/commands.json" "$named/commands.json" "$(dirname "$COMMANDS_FILE")/x.json"; do
+        run --separate-stderr bash "$SCRIPT" --write "$target" "$RESOLVED_RECORD"
+        [ "$status" -eq 0 ]
+        echo "$output" | jq -e '.ok == false and .record == null and (.error | length > 0)'
+        [ ! -e "$target" ]
+    done
+}
+
+@test "--write: resolved の resolver の形でない・コマンドの形が不正な record は書かない" {
+    resolver_run_dir
+    for rec in \
+        '{"source":"resolver","status":"unresolved","sources":["x"]}' \
+        '{"source":"user_config","status":"resolved","commands":[{"dir":".","full_command":"pytest","files_command":"pytest {files}"}],"sources":["x"]}' \
+        '{"source":"resolver","status":"resolved","commands":[],"sources":["x"]}' \
+        '{"source":"resolver","status":"resolved","commands":[{"dir":".","full_command":"pytest; rm -rf /","files_command":"pytest {files}"}],"sources":["x"]}' \
+        '{"source":"resolver","status":"resolved","commands":[{"dir":".","full_command":"pytest","files_command":"pytest"}],"sources":["x"]}' \
+        '{"source":"resolver","status":"resolved","commands":[{"dir":"../x","full_command":"pytest","files_command":"pytest {files}"}],"sources":["x"]}' \
+        '{"source":"resolver","status":"resolved","commands":[{"dir":"/x","full_command":"pytest","files_command":"pytest {files}"}],"sources":["x"]}' \
+        '{"source":"resolver","status":"resolved","commands":[{"dir":".","full_command":"pytest","files_command":"pytest {files}"}],"sources":[]}' \
+        '{"source":"resolver","status":"resolved","commands":[{"dir":".","full_command":"pytest","files_command":"pytest {files}","x":1}],"sources":["x"]}' \
+        'not json'; do
+        run --separate-stderr bash "$SCRIPT" --write "$COMMANDS_FILE" "$rec"
+        [ "$status" -eq 0 ]
+        echo "$output" | jq -e '.ok == false and .record == null'
+        [ ! -e "$COMMANDS_FILE" ]
+    done
+}
+
+@test "--write: 引数の数が違えば ok:false（exit 0）" {
+    run --separate-stderr bash "$SCRIPT" --write
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.error | startswith("usage:"))'
+}

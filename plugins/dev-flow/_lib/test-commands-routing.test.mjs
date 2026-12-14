@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import {
-  makeDevFlowSandbox, makePrIterateSandbox, runWorkflowCapture, testCommandsPrepareResponse, TEST_COMMANDS_FILE,
+  makeDevFlowSandbox, makePrIterateSandbox, runWorkflowCapture, testCommandsPrepareResponse, testCommandsWriteEcho, TEST_COMMANDS_FILE,
 } from './test-helpers/vm-sandbox.mjs';
 import {
   testCommandResolverPrompt, testCommandsPreparePrompt, validateResolvedTestCommands, parsePreparedTestCommands,
@@ -36,6 +36,8 @@ const ROOT_ENTRY = { dir: '.', full_command: 'uv run pytest', files_command: 'uv
 const PREPARE_USER_CONFIG = testCommandsPrepareResponse({ source: 'user_config', commands: [ROOT_ENTRY], sources: [] });
 const PREPARE_RESOLVER = testCommandsPrepareResponse({ source: 'resolver', status: 'unresolved', sources: [], bundle_file: BUNDLE, bundle_files: ['.github/workflows/ci.yml', 'pyproject.toml'] });
 const RESOLVED = { status: 'resolved', commands: [ROOT_ENTRY], sources: ['.github/workflows/ci.yml', 'pyproject.toml'] };
+// --write の中継に渡した record（prompt の最終行の単一引用符の中）
+const writtenRecord = (call) => JSON.parse(call.prompt.split('\n').at(-1).match(/ '(.*)'$/)[1]);
 // RESOLVED の entry の一部を差し替えた返り値
 const withEntry = (patch) => ({ ...RESOLVED, commands: [{ ...ROOT_ENTRY, ...patch }] });
 
@@ -43,7 +45,7 @@ const withEntry = (patch) => ({ ...RESOLVED, commands: [{ ...ROOT_ENTRY, ...patc
 async function runDevFlow(overrides = {}) {
   const prIterateArgs = [];
   const { ctx, calls, logs } = makeDevFlowSandbox({
-    overrides: { 'resolve-test-commands-write': { written: true }, ...overrides },
+    overrides: { 'resolve-test-commands-write': testCommandsWriteEcho(), ...overrides },
     workflow: async (name, wargs) => {
       if (name === PR_ITERATE) prIterateArgs.push(JSON.parse(JSON.stringify(wargs)));
       return { status: 'lgtm', iterations: 1, fixes_applied: 0 };
@@ -134,9 +136,10 @@ test('[test-commands] 解決元が resolver なら、dev-implementer と別の a
 
   const write = calls.find((c) => c.label === 'resolve-test-commands-write');
   assert.ok(write, labels.join(', '));
-  assert.ok(write.prompt.includes(`\`${TEST_COMMANDS_FILE}\` へ書け`), write.prompt);
-  const body = write.prompt.match(/<<<TEST_COMMANDS_BEGIN>>>\n(.*)\n<<<TEST_COMMANDS_END>>>/)[1];
-  assert.deepEqual(JSON.parse(body), { source: 'resolver', ...RESOLVED });
+  assert.equal(write.agentType, 'dev-flow:dev-runner-haiku');
+  assert.ok(!write.prompt.includes('Write tool'), write.prompt);
+  assert.deepEqual(writtenRecord(write), { source: 'resolver', ...RESOLVED });
+  assert.equal(write.prompt.split('\n').at(-1).split(' ').slice(0, 3).join(' '), `test-commands-prepare --write ${TEST_COMMANDS_FILE}`);
   assert.equal(lastLine('test#1'), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
 });
 
@@ -145,7 +148,7 @@ test('[test-commands] resolver の返り値の区切りが空白類（改行等�
   const { calls, labels } = await runDevFlow({ 'resolve-test-commands': PREPARE_RESOLVER, 'resolve-test-commands-agent': ret });
   const write = calls.find((c) => c.label === 'resolve-test-commands-write');
   assert.ok(write, labels.join(', '));
-  const body = JSON.parse(write.prompt.match(/<<<TEST_COMMANDS_BEGIN>>>\n(.*)\n<<<TEST_COMMANDS_END>>>/)[1]);
+  const body = writtenRecord(write);
   assert.deepEqual(body.commands, [{ dir: '.', full_command: 'node --test', files_command: 'node --test {files}' }]);
 });
 
@@ -291,7 +294,7 @@ test('[test-commands] resolver が dir 付きの commands を返したら、そ�
   const prepare = testCommandsPrepareResponse({ source: 'resolver', status: 'unresolved', sources: [], bundle_file: BUNDLE, bundle_files: MONOREPO_BUNDLE });
   const ret = { status: 'resolved', commands: MONOREPO_COMMANDS, sources: ['packages/a/vitest.config.ts'] };
   const { calls, stages, summary } = await runDevFlow({ 'resolve-test-commands': prepare, 'resolve-test-commands-agent': ret });
-  const body = JSON.parse(calls.find((c) => c.label === 'resolve-test-commands-write').prompt.match(/<<<TEST_COMMANDS_BEGIN>>>\n(.*)\n<<<TEST_COMMANDS_END>>>/)[1]);
+  const body = writtenRecord(calls.find((c) => c.label === 'resolve-test-commands-write'));
   assert.deepEqual(body, { source: 'resolver', ...ret });
   assert.deepEqual(stages.find((s) => s.name === FINALIZE).wargs.test_commands.commands, MONOREPO_COMMANDS);
   assert.ok(summary.includes('- テストコマンド: `packages/a` で `pnpm exec vitest run`、`services/api` で `uv run pytest`（落ちたファイルの再実行: `packages/a` で `pnpm exec vitest run {files}`、`services/api` で `uv run pytest {files}`。解決元: resolver（根拠: `packages/a/vitest.config.ts`））'), summary);
@@ -367,4 +370,47 @@ test('[test-commands] pr-iterate の args.test_commands が不正形なら明示
   const { ctx } = makePrIterateSandbox({ args: { pr: 5, nested: { caller: 'dev-flow', ...NESTED }, test_commands: { source: 'runners' } } });
   const { error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assert.match(error?.message ?? '', /args\.test_commands が不正形/);
+});
+
+test('[test-commands] --write の中継が失敗・転写の取り違えをしたら 1 回だけ出し直し、通ればそのコマンドファイルを使う', async () => {
+  let n = 0;
+  const echo = testCommandsWriteEcho();
+  const flaky = (ctx) => (++n === 1 ? { ok: false, error: 'Write tool is not present', commands_file: null, record: null } : echo(ctx));
+  const { labels, lastLine, stages } = await runDevFlow({
+    'resolve-test-commands': PREPARE_RESOLVER, 'resolve-test-commands-agent': RESOLVED,
+    'resolve-test-commands-write': flaky, 'resolve-test-commands-write.retry-1': echo,
+  });
+  assert.deepEqual(labels.filter((l) => l.startsWith('resolve-test-commands-write')), ['resolve-test-commands-write', 'resolve-test-commands-write.retry-1']);
+  assert.equal(stages.find((s) => s.name === FINALIZE).wargs.test_commands.status, 'resolved');
+  assert.equal(lastLine('test#1'), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
+});
+
+const WRITE_FAILURES = {
+  '応答なし': () => null,
+  throw: () => { throw new Error('injected'); },
+  'ok:false（Write が無いと言い張る類い）': { ok: false, error: 'only StructuredOutput is available', commands_file: null, record: null },
+  '書いた中身が違う（転写の取り違え）': testCommandsWriteEcho({ record: { source: 'resolver', status: 'resolved', commands: [{ dir: '.', full_command: 'uv run pytest', files_command: 'uv run pytest {files}' }], sources: ['pyproject.toml'] } }),
+  '書いたファイルが違う': testCommandsWriteEcho({ commands_file: '/tmp/test-commands-Other1/commands.json' }),
+};
+for (const [name, ret] of Object.entries(WRITE_FAILURES)) {
+  test(`[test-commands] --write が 2 回とも通らない（${name}）なら unresolved に倒し、コマンドファイルを run-tests に渡さない`, async () => {
+    const { labels, logs, stages, lastLine } = await runDevFlow({
+      'resolve-test-commands': PREPARE_RESOLVER, 'resolve-test-commands-agent': RESOLVED,
+      'resolve-test-commands-write': ret, 'resolve-test-commands-write.retry-1': ret,
+    });
+    assert.deepEqual(labels.filter((l) => l.startsWith('resolve-test-commands-write')), ['resolve-test-commands-write', 'resolve-test-commands-write.retry-1']);
+    assert.ok(logs.some((l) => l.includes('コマンドファイルを書けなかった — unresolved')), logs.filter((l) => l.includes('テストコマンド')).join(' | '));
+    const tc = stages.find((s) => s.name === FINALIZE).wargs.test_commands;
+    assert.equal(tc.status, 'unresolved');
+    assert.equal(tc.commands_file, null);
+    assert.ok(!lastLine('test#1').includes('--commands'), lastLine('test#1'));
+  });
+}
+
+test('[test-commands] record に単一引用符があれば --write の中継を起動せず unresolved', async () => {
+  const prepare = testCommandsPrepareResponse({ source: 'resolver', status: 'unresolved', sources: [], bundle_file: BUNDLE, bundle_files: ["it's/pyproject.toml"] });
+  const ret = { status: 'resolved', commands: [{ ...ROOT_ENTRY, dir: "it's" }], sources: ["it's/pyproject.toml"] };
+  const { labels, stages } = await runDevFlow({ 'resolve-test-commands': prepare, 'resolve-test-commands-agent': ret });
+  assert.ok(!labels.some((l) => l.startsWith('resolve-test-commands-write')), labels.join(', '));
+  assert.equal(stages.find((s) => s.name === FINALIZE).wargs.test_commands.commands_file, null);
 });
