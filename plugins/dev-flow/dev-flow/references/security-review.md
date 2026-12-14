@@ -194,7 +194,8 @@ pr-iterate      → security-pr-head#i → security-pr-fetch#i → security-scop
   API のホスト、書き込み許可に Codex の設定ディレクトリ（環境変数 CODEX_HOME）が要る — 手順は `pr-iterate/SKILL.md`。plugin は
   codex の実体の置き場所や出力先を検査しない（sandbox の外で動かす経路を持たないので、検査する理由が無い）
 - codex の起動形は `_lib/security-review.mjs` の `codexSecurityReviewCommand` が固定で持つ。可変部は保存先のパスだけ。空の `-C` で
-  cwd の AGENTS.md を読ませず、shell 等を外して diff の外を読む手段を無くす
+  cwd の AGENTS.md を読ませず、shell 等を外して diff の外を読む手段を無くす。reasoning effort も起動形で決める（user の設定を
+  読ませないので、指定しないと reasoning なしで読み、変更の多い diff に埋もれた経路を見落とす）
 - PreToolUse hook（`hooks/pretool-codex-invocation-guard.sh`）は `security-codex-relay` の Bash を `gh pr view` / `git fetch` / `security-review-scope` /
   `security-review-codex-prep` / `codex exec`（上の固定形）/ `security-review-codex-result` の固定形の allowlist に限る（語を探す判定は
   引用の分割・`$` 展開で組み立てた語をすり抜けるので使わない）。起動形を変えるときは `codexSecurityReviewCommand` と hook を同時に変える

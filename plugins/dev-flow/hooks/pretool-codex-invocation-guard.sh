@@ -28,7 +28,7 @@
 #        security-review-scope <W> <sha> <sha> --save-diff
 #        security-review-codex-prep <D> <sha> <pr>[ --verify-from <D>]
 #        codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C <D>/cwd
-#          -c web_search="disabled" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use
+#          -c web_search="disabled" -c model_reasoning_effort="medium" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use
 #          -c model_instructions_file=<D>/prompt.md --output-schema <D>/schema.json -o <D>/result.json "<固定文>"
 #        （codex は実際は 1 行。_lib/security-review.mjs の codexSecurityReviewCommand と同じ — 起動形を変えるときは両方を同時に変える）
 #        security-review-codex-result <D> <sha>[ --issues]
@@ -141,7 +141,7 @@ fi
 if [[ $CMD =~ $CODEX_HEAD_RE ]]; then
   d=${BASH_REMATCH[1]}
   plain_path "$d" || emit_deny "$ALLOWED"
-  expected="codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C ${d}/cwd -c web_search=\"disabled\" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=${d}/prompt.md --output-schema ${d}/schema.json -o ${d}/result.json \"${CODEX_PROMPT}\""
+  expected="codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C ${d}/cwd -c web_search=\"disabled\" -c model_reasoning_effort=\"medium\" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use -c model_instructions_file=${d}/prompt.md --output-schema ${d}/schema.json -o ${d}/result.json \"${CODEX_PROMPT}\""
   [[ $CMD == "$expected" ]] && bind
 fi
 

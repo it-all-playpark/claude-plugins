@@ -2065,6 +2065,7 @@ function codexSecurityReviewCommand({ reviewDir }) {
     'codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check',
     `-C ${reviewDir}/cwd`,
     '-c web_search="disabled"',
+    '-c model_reasoning_effort="medium"',
     '--disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use',
     `-c model_instructions_file=${reviewDir}/prompt.md`,
     `--output-schema ${reviewDir}/schema.json`,
