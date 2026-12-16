@@ -19,19 +19,22 @@
 #    claude -p の Bash は sandbox 内で動き、~/.claude/logs は組み込みの書き込み保護で skill から書けないため。
 #    検証と行の形は record-classification.sh だけが持つ — ここで行を組み立てたり JSONL に直接書いたりしない。
 #    ブロックが無い・記録に失敗しても実行は止めず、理由を classification_error に出す。
+# 5. --wiki-dir を受けたときだけ、wiki-digest.sh で直近 24 時間の要約を wiki の raw/dev-flow-health/<日付>.md に書いて push する
+#    （1 日 1 ファイル。その日のファイルが既にあれば何もしない）。記録用なので、失敗しても実行は止めない。
 #
-# 1〜4 は <out-dir>/.lock（pid を書いた lock ファイル）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
+# 1〜5 は <out-dir>/.lock（pid を書いた lock ファイル）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
 # 待ち、前の実行のレポートを窓の始点にして走る。
 #
 # Usage:
-#   daily.sh [--out-dir DIR] [--journal-dir DIR] [--repo DIR] [--projects-dir DIR] [--now ISO8601]
+#   daily.sh [--out-dir DIR] [--journal-dir DIR] [--repo DIR] [--projects-dir DIR] [--now ISO8601] [--wiki-dir DIR]
 #
 #   --out-dir      既定 ~/.claude/logs/dev-flow-health
 #   --now          窓の終点。既定は現在の秒で、NOW_LAG_SECONDS 秒待ってから走査する（終点以前の entry の書き込み完了を待つ）
+#   --wiki-dir     agent が共有する wiki の git checkout。指定したときだけ書く（opt-in）
 #   --journal-dir / --repo / --projects-dir は health-report.sh へそのまま渡す（--projects-dir は run-metrics.sh にも渡す）
 #
 # 出力: stdout に {report, needs_llm, llm_invoked, llm_exit, classifications_recorded, classification_error,
-#   run_metrics_appended} の JSON 1 行。run_metrics_appended は run-metrics.jsonl に追記した行数（失敗は null）。
+#   run_metrics_appended, wiki} の JSON 1 行。wiki は --wiki-dir のときだけ wiki-digest.sh の出力 {status, file, error}、それ以外は null。run_metrics_appended は run-metrics.jsonl に追記した行数（失敗は null）。
 #   classifications_recorded は追記した行数（記録できなければ 0）、classification_error は記録できなかった理由。
 #   LLM を呼ばない実行と、model_changes だけで LLM を呼んだ実行（振り分ける signature が無い）ではどちらも null。
 set -euo pipefail
@@ -41,6 +44,7 @@ OUT_DIR="$HOME/.claude/logs/dev-flow-health"
 PASS=()
 METRICS_PASS=()
 NOW=""
+WIKI_DIR=""
 # --now を省いたときは終点を現在の秒にし、この秒数待ってから走査する。journal の entry は timestamp を確定してから
 # 書き込まれる（journal.sh は jq を挟んでから mv）ので、待たずに走査すると終点以前の timestamp で走査の後から
 # 書かれた失敗は今回の窓に入らず、次の窓 (終点, ...] からも外れて二度と new にならない。
@@ -56,6 +60,7 @@ while [[ $# -gt 0 ]]; do
         --journal-dir|--repo) PASS+=("$1" "${2:?}"); shift 2 ;;
         --projects-dir) PASS+=("$1" "${2:?}"); METRICS_PASS+=("$1" "$2"); shift 2 ;;
         --now) NOW="${2:?}"; shift 2 ;;
+        --wiki-dir) WIKI_DIR="${2:?}"; shift 2 ;;
         -h|--help) sed -n '/^# Usage:/,/^# 出力:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) jq -n --arg e "unknown option: $1" '{error: $e}' >&2; exit 2 ;;
     esac
@@ -164,8 +169,15 @@ if [[ "$LLM_INVOKED" == "true" && "$(jq '.summary.new + .summary.regressed' "$RE
     rm -f "$BLOCK" "$BLOCK.err"
 fi
 
+WIKI=null
+if [[ -n "$WIKI_DIR" ]]; then
+    WIKI="$(bash "$SCRIPT_DIR/wiki-digest.sh" --wiki-dir "$WIKI_DIR" --out-dir "$OUT_DIR" --now "$NOW" 2>/dev/null | jq -c . 2>/dev/null)" \
+        || WIKI='{"status": "failed", "file": null, "error": "wiki-digest.sh failed"}'
+    [[ -n "$WIKI" ]] || WIKI='{"status": "failed", "file": null, "error": "wiki-digest.sh failed"}'
+fi
+
 jq -nc --arg report "$REPORT" --argjson needs "$NEEDS_LLM" --argjson invoked "$LLM_INVOKED" --argjson rc "$LLM_EXIT" \
-    --argjson recorded "$CLASS_RECORDED" --arg cerr "$CLASS_ERROR" --argjson metrics "$METRICS_APPENDED" \
+    --argjson recorded "$CLASS_RECORDED" --arg cerr "$CLASS_ERROR" --argjson metrics "$METRICS_APPENDED" --argjson wiki "$WIKI" \
     '{report: $report, needs_llm: $needs, llm_invoked: $invoked, llm_exit: $rc,
       classifications_recorded: $recorded, classification_error: (if $cerr == "" then null else $cerr end),
-      run_metrics_appended: $metrics}'
+      run_metrics_appended: $metrics, wiki: $wiki}'

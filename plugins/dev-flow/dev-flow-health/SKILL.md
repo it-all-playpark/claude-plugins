@@ -36,6 +36,8 @@ launchd 07:00（日次ジョブ）／ journal に entry が書かれた時（即
     claude -p "/dev-flow:dev-flow-health <report>"
     → new / regressed がある実行は、出力の振り分けブロック（手順 7）を scripts/record-classification.sh に渡し
       classifications.jsonl に追記
+  → --wiki-dir を渡した日次ジョブだけ scripts/wiki-digest.sh（LLM 不使用。直近 24 時間の run と new / regressed・
+    model の変化の数を wiki の raw/dev-flow-health/<日付>.md に 1 日 1 ファイルで書き、log に 1 行足して push）
 ```
 
 即時トリガは journal ディレクトリ（`$CLAUDE_JOURNAL_DIR`、未設定なら `~/.claude/journal`）を launchd の
@@ -52,6 +54,10 @@ git ではなく候補 commit を列挙できないため、plist は checkout �
 bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/install-schedule.sh --install --repo <skills checkout>
 bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/install-schedule.sh --install --repo <skills checkout> --watch-journal
 ```
+
+agent が共有する git の wiki（`raw/`・`log/YYYY-MM.md` を持つ checkout）があれば、日次ジョブの登録に
+`--wiki-dir <wiki checkout>` を足すと、毎日の数を wiki に残せる（opt-in。即時トリガには渡せない）。書くのは数と
+識別子だけで、signature の template や PR 由来の文は書かない — wiki を読む agent への指示に化けないため。
 
 手元で今日のレポートだけ見たいときは `bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/health-report.sh`
 （`--since` / `--now` / `--resolve-after` / `--repo` は script 冒頭の Usage 参照）。
