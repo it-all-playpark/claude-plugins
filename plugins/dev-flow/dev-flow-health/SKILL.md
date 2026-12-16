@@ -37,7 +37,7 @@ launchd 07:00（日次ジョブ）／ journal に entry が書かれた時（即
     → new / regressed がある実行は、出力の振り分けブロック（手順 7）を scripts/record-classification.sh に渡し
       classifications.jsonl に追記
   → --wiki-dir を渡した日次ジョブだけ scripts/wiki-digest.sh（LLM 不使用。直近 24 時間の run と new / regressed・
-    model の変化の数を wiki の raw/dev-flow-health/<日付>.md に 1 日 1 ファイルで書き、log に 1 行足して push）
+    model の変化の数を wiki の raw/dev-flow-health/<日付>-<host>.md に 1 日 1 端末 1 ファイルで書き、log に 1 行足して push）
 ```
 
 即時トリガは journal ディレクトリ（`$CLAUDE_JOURNAL_DIR`、未設定なら `~/.claude/journal`）を launchd の

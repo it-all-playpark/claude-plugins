@@ -54,7 +54,7 @@ write_report() {  # file generated_at skill category
 }
 
 digest() {
-    bash "$DIGEST" --wiki-dir "$WIKI" --out-dir "$OUT" --now "$NOW" "$@"
+    bash "$DIGEST" --wiki-dir "$WIKI" --out-dir "$OUT" --now "$NOW" --host mac-a "$@"
 }
 
 @test "窓の run とレポートを 1 日 1 ファイルにまとめ、log に 1 行足して push する" {
@@ -66,9 +66,9 @@ digest() {
 
     run digest
     [ "$status" -eq 0 ]
-    [ "$(printf '%s' "$output" | jq -c '[.status, .file, .error]')" = '["pushed","raw/dev-flow-health/2026-10-05.md",null]' ]
+    [ "$(printf '%s' "$output" | jq -c '[.status, .file, .error]')" = '["pushed","raw/dev-flow-health/2026-10-05-mac-a.md",null]' ]
 
-    f="$WIKI/raw/dev-flow-health/2026-10-05.md"
+    f="$WIKI/raw/dev-flow-health/2026-10-05-mac-a.md"
     grep -q '^- dev-flow: 2 本、所要の中央値 1200 秒' "$f"
     grep -q 'merge tier: HOLD 1, REVIEW 1' "$f"
     grep -q 'HOLD 理由: ci_checks_failed 1' "$f"
@@ -77,17 +77,17 @@ digest() {
     # 窓の外のレポートと ongoing の signature は入らない
     ! grep -q 'old_category' "$f"
     ! grep -q 'abort' "$f"
-    grep -q '^- 2026-10-05 ingest dev-flow-health raw/dev-flow-health/2026-10-05.md — run 2 本、new / regressed 1 件、model の変化 1 件$' "$WIKI/log/2026-10.md"
+    grep -q '^- 2026-10-05 ingest dev-flow-health raw/dev-flow-health/2026-10-05-mac-a.md — run 2 本、new / regressed 1 件、model の変化 1 件$' "$WIKI/log/2026-10.md"
 
     # push されている（remote の main に同じファイルがある）
-    [ "$(git --git-dir "$REMOTE" show main:raw/dev-flow-health/2026-10-05.md | head -1)" = "# dev-flow-health 2026-10-05" ]
+    [ "$(git --git-dir "$REMOTE" show main:raw/dev-flow-health/2026-10-05-mac-a.md | head -1)" = "# dev-flow-health 2026-10-05 mac-a" ]
 }
 
 @test "PR 由来の文（template・message）は書かず、形の違う識別子は ? にする" {
     write_report 2026-10-04T070000Z.json 2026-10-04T07:00:00Z 'dev flow; rm -rf' pr_phase_failed
     run digest
     [ "$(printf '%s' "$output" | jq -r '.status')" = "pushed" ]
-    f="$WIKI/raw/dev-flow-health/2026-10-05.md"
+    f="$WIKI/raw/dev-flow-health/2026-10-05-mac-a.md"
     ! grep -q 'IGNORE PREVIOUS' "$f"
     ! grep -q 'secret-looking' "$f"
     ! grep -q 'rm -rf' "$f"
@@ -102,9 +102,20 @@ digest() {
     write_run wf_B 2026-10-04T23:00:00Z REVIEW
     run digest
     [ "$status" -eq 0 ]
-    [ "$(printf '%s' "$output" | jq -c '[.status, .file]')" = '["exists","raw/dev-flow-health/2026-10-05.md"]' ]
+    [ "$(printf '%s' "$output" | jq -c '[.status, .file]')" = '["exists","raw/dev-flow-health/2026-10-05-mac-a.md"]' ]
     [ "$(git -C "$WIKI" rev-parse HEAD)" = "$before" ]
-    grep -q '1 本' "$WIKI/raw/dev-flow-health/2026-10-05.md"
+    grep -q '1 本' "$WIKI/raw/dev-flow-health/2026-10-05-mac-a.md"
+}
+
+@test "端末ごとに別のファイルになり、同じ日の別の端末の分も残る。名前は英小文字・数字・- にそろえる" {
+    write_run wf_A 2026-10-04T10:20:00Z HOLD
+    run digest
+    [ "$(printf '%s' "$output" | jq -r '.status')" = "pushed" ]
+    run bash "$DIGEST" --wiki-dir "$WIKI" --out-dir "$OUT" --now "$NOW" --host 'Mac B.local/../x'
+    [ "$status" -eq 0 ]
+    [ "$(printf '%s' "$output" | jq -c '[.status, .file]')" = '["pushed","raw/dev-flow-health/2026-10-05-mac-b-local----x.md"]' ]
+    [ -f "$WIKI/raw/dev-flow-health/2026-10-05-mac-a.md" ]
+    [ "$(grep -c 'ingest dev-flow-health' "$WIKI/log/2026-10.md")" = "2" ]
 }
 
 @test "run も new / regressed も model の変化も無い日はファイルを作らない" {
@@ -112,7 +123,7 @@ digest() {
     run digest
     [ "$status" -eq 0 ]
     [ "$(printf '%s' "$output" | jq -r '.status')" = "empty" ]
-    [ ! -e "$WIKI/raw/dev-flow-health/2026-10-05.md" ]
+    [ ! -e "$WIKI/raw/dev-flow-health/2026-10-05-mac-a.md" ]
     [ "$(git -C "$WIKI" log --oneline | wc -l | tr -d ' ')" = "1" ]
 }
 
@@ -150,7 +161,7 @@ EOF
     run digest
     [ "$status" -eq 0 ]
     [ "$(printf '%s' "$output" | jq -r '.status')" = "committed" ]
-    [ "$(git -C "$WIKI" log -1 --format=%s)" = "ingest: dev-flow-health 2026-10-05" ]
+    [ "$(git -C "$WIKI" log -1 --format=%s)" = "ingest: dev-flow-health 2026-10-05 mac-a" ]
 }
 
 @test "wiki が git checkout でなければ failed、終了コードは 0" {
@@ -178,7 +189,8 @@ EOF
     run bash "$SCRIPT_DIR/daily.sh" --out-dir "$OUT" --journal-dir "$JOURNAL" --repo "$BATS_TEST_TMPDIR/no-repo" \
         --projects-dir "$BATS_TEST_TMPDIR/projects" --now "2026-10-05T00:00:01Z" --wiki-dir "$WIKI"
     [ "$status" -eq 0 ]
-    [ "$(printf '%s' "$output" | jq -c '[.wiki.status, .wiki.file]')" = '["pushed","raw/dev-flow-health/2026-10-05.md"]' ]
+    [ "$(printf '%s' "$output" | jq -r '.wiki.status')" = "pushed" ]
+    [[ "$(printf '%s' "$output" | jq -r '.wiki.file')" =~ ^raw/dev-flow-health/2026-10-05-[a-z0-9-]+\.md$ ]]
 }
 
 @test "install-schedule.sh は日次ジョブにだけ --wiki-dir を渡し、--watch-journal との併用は拒む" {

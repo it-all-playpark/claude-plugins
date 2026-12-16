@@ -2,8 +2,10 @@
 # wiki-digest.sh - dev-flow-health の 1 日分の要約を、agent が共有する git の wiki（raw / pages / index / log の形）に書いて push する
 #
 # LLM を使わない決定論スクリプト。daily.sh が --wiki-dir を受けたときだけ呼ぶ（opt-in。既定では何も書かない）。
-# 窓は (--now の 24 時間前, --now]。1 日 1 ファイル <wiki-dir>/raw/dev-flow-health/<--now の現地日付>.md を作り、
-# 既にあれば何もしない — raw は書いた後で書き換えない約束なので、同じ日の 2 回目以降の実行（即時トリガなど）は足さない。
+# 窓は (--now の 24 時間前, --now]。1 日 1 端末 1 ファイル <wiki-dir>/raw/dev-flow-health/<--now の現地日付>-<host>.md を作り、
+# 既にあれば何もしない — raw は書いた後で書き換えない約束なので、同じ日の 2 回目以降の実行は足さない。
+# host をファイル名に入れるのは、dev-flow を複数の端末で回すと端末ごとに別の run と別のレポートを持つため
+# （日付だけのファイル名だと、先に書いた端末の分しか残らない）。
 #
 # 書く中身は数と識別子だけ:
 #   - 窓に generated_at が入るレポート（<out-dir>/YYYY-MM-DDTHHMMSSZ*.json）の new / regressed の signature
@@ -19,10 +21,11 @@
 # 次の実行の pull --rebase と push で送られる。
 #
 # Usage:
-#   wiki-digest.sh --wiki-dir DIR [--out-dir DIR] [--now ISO8601]
+#   wiki-digest.sh --wiki-dir DIR [--out-dir DIR] [--now ISO8601] [--host NAME]
 #
 #   --wiki-dir  wiki の git checkout（必須）
 #   --out-dir   daily.sh の出力先。既定 ~/.claude/logs/dev-flow-health
+#   --host      ファイル名と見出しに入れる端末の名前。既定は `hostname -s`。英小文字・数字・- 以外は - にする
 #   --now       窓の終点（UTC, YYYY-MM-DDTHH:MM:SSZ）。既定は現在時刻。ファイル名の日付はこの時刻の現地日付（TZ に従う）
 #
 # 出力: stdout に {status, file, error} の JSON 1 行。
@@ -33,12 +36,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WIKI_DIR=""
 OUT_DIR="$HOME/.claude/logs/dev-flow-health"
 NOW=""
+HOST=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --wiki-dir) WIKI_DIR="${2:?}"; shift 2 ;;
         --out-dir) OUT_DIR="${2:?}"; shift 2 ;;
         --now) NOW="${2:?}"; shift 2 ;;
+        --host) HOST="${2:?}"; shift 2 ;;
         -h|--help) sed -n '/^# Usage:/,/^# 出力:/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) jq -n --arg e "unknown option: $1" '{error: $e}' >&2; exit 2 ;;
     esac
@@ -56,9 +61,13 @@ result() {
     jq -n --arg e "--now must be YYYY-MM-DDTHH:MM:SSZ: $NOW" '{error: $e}' >&2; exit 2; }
 git -C "$WIKI_DIR" rev-parse --git-dir >/dev/null 2>&1 || result failed "" "wiki dir is not a git checkout"
 
+[[ -n "$HOST" ]] || HOST="$(hostname -s 2>/dev/null || true)"
+HOST="$(printf '%s' "$HOST" | tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -c 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40)"
+[[ -n "$HOST" ]] || HOST="unknown"
+
 SINCE="$(jq -rn --arg n "$NOW" '$n | fromdateiso8601 - 86400 | todateiso8601')"
 DAY="$(jq -rn --arg n "$NOW" '$n | fromdateiso8601 | localtime | strftime("%Y-%m-%d")')"
-REL="raw/dev-flow-health/$DAY.md"
+REL="raw/dev-flow-health/$DAY-$HOST.md"
 
 export GIT_TERMINAL_PROMPT=0
 g() { git -C "$WIKI_DIR" "$@"; }
@@ -101,11 +110,11 @@ TOTAL_RUNS="$(jq -n --argjson m "$METRICS" '[$m[] | .runs] | add // 0')"
 NOTABLE="$(jq -n --argjson h "$HEALTH" '($h.signatures | length) + ($h.model_changes | length)')"
 [[ "$TOTAL_RUNS" -gt 0 || "$NOTABLE" -gt 0 ]] || result empty
 
-BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --arg since "$SINCE" --arg now "$NOW" '
+BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --arg host "$HOST" --arg since "$SINCE" --arg now "$NOW" '
     def id: if type == "string" and test("^[A-Za-z0-9._:/-]{1,120}$") then . else "?" end;
     def counts: if (. // {}) == {} then "なし" else (to_entries | map("\(.key | id) \(.value)") | join(", ")) end;
     def num: if . == null then "-" else tostring end;
-    "# dev-flow-health \($day)",
+    "# dev-flow-health \($day) \($host)",
     "",
     "窓 (\($since), \($now)]。daily.sh の wiki-digest.sh が書いた数だけの記録（書いた後は書き換えない）。",
     "",
@@ -133,7 +142,7 @@ printf -- '- %s ingest dev-flow-health %s — run %s 本、new / regressed %s �
     "$(jq -n --argjson h "$HEALTH" '$h.model_changes | length')" >> "$WIKI_DIR/$LOG_REL"
 
 g add -- "$REL" "$LOG_REL" >/dev/null 2>&1 || result failed "$REL" "git add failed"
-g commit --quiet -m "ingest: dev-flow-health $DAY" >/dev/null 2>&1 || result failed "$REL" "git commit failed"
+g commit --quiet -m "ingest: dev-flow-health $DAY $HOST" >/dev/null 2>&1 || result failed "$REL" "git commit failed"
 if g push --quiet >/dev/null 2>&1; then
     result pushed "$REL"
 fi
