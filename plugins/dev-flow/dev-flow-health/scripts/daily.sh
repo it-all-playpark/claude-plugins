@@ -19,8 +19,8 @@
 #    claude -p の Bash は sandbox 内で動き、~/.claude/logs は組み込みの書き込み保護で skill から書けないため。
 #    検証と行の形は record-classification.sh だけが持つ — ここで行を組み立てたり JSONL に直接書いたりしない。
 #    ブロックが無い・記録に失敗しても実行は止めず、理由を classification_error に出す。
-# 5. --wiki-dir を受けたときだけ、wiki-digest.sh で直近 24 時間の要約を wiki の raw/dev-flow-health/<日付>.md に書いて push する
-#    （1 日 1 ファイル。その日のファイルが既にあれば何もしない）。記録用なので、失敗しても実行は止めない。
+# 5. --wiki-dir を受けたときだけ、wiki-digest.sh で直近 24 時間の要約を wiki の raw/dev-flow-health/<日付>-<host>.md に書いて push する
+#    （1 日 1 端末 1 ファイル。その日のファイルが既にあれば何もしない）。記録用なので、失敗しても実行は止めない。
 #
 # 1〜5 は <out-dir>/.lock（pid を書いた lock ファイル）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
 # 待ち、前の実行のレポートを窓の始点にして走る。

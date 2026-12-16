@@ -21,7 +21,7 @@
 #   --repo            skills repo の git checkout（plugins/dev-flow/dev-flow-health/scripts/daily.sh を含むこと）
 #   --watch-journal   日次ジョブの代わりに即時トリガを対象にする
 #   --wiki-dir DIR    日次ジョブの daily.sh に --wiki-dir を渡し、1 日分の要約を wiki に push させる（opt-in。--watch-journal とは併用不可 —
-#                     wiki には 1 日 1 ファイルなので、日次ジョブだけが書けば足りる）
+#                     wiki には 1 日 1 端末 1 ファイルなので、日次ジョブだけが書けば足りる）
 set -euo pipefail
 
 DAILY_LABEL="com.playpark.dev-flow-health"
