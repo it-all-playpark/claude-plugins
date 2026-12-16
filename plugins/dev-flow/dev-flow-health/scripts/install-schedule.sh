@@ -14,12 +14,14 @@
 # （jq / git / claude を daily.sh から解決するため）。
 #
 # Usage:
-#   install-schedule.sh --print --repo DIR [--watch-journal]     # plist を stdout に出力（登録しない・CI/テスト用）
-#   install-schedule.sh --install --repo DIR [--watch-journal]   # ~/Library/LaunchAgents へ書き込み + bootstrap
+#   install-schedule.sh --print --repo DIR [--watch-journal | --wiki-dir DIR]     # plist を stdout に出力（登録しない・CI/テスト用）
+#   install-schedule.sh --install --repo DIR [--watch-journal | --wiki-dir DIR]   # ~/Library/LaunchAgents へ書き込み + bootstrap
 #   install-schedule.sh --uninstall [--watch-journal]            # bootout + plist 削除
 #
 #   --repo            skills repo の git checkout（plugins/dev-flow/dev-flow-health/scripts/daily.sh を含むこと）
 #   --watch-journal   日次ジョブの代わりに即時トリガを対象にする
+#   --wiki-dir DIR    日次ジョブの daily.sh に --wiki-dir を渡し、1 日分の要約を wiki に push させる（opt-in。--watch-journal とは併用不可 —
+#                     wiki には 1 日 1 ファイルなので、日次ジョブだけが書けば足りる）
 set -euo pipefail
 
 DAILY_LABEL="com.playpark.dev-flow-health"
@@ -29,13 +31,14 @@ DAILY_REL="plugins/dev-flow/dev-flow-health/scripts/daily.sh"
 JOURNAL_DIR="${CLAUDE_JOURNAL_DIR:-$HOME/.claude/journal}"
 
 usage() {
-    echo "Usage: install-schedule.sh --print --repo DIR [--watch-journal] | --install --repo DIR [--watch-journal] | --uninstall [--watch-journal]" >&2
+    echo "Usage: install-schedule.sh --print --repo DIR [--watch-journal | --wiki-dir DIR] | --install --repo DIR [--watch-journal | --wiki-dir DIR] | --uninstall [--watch-journal]" >&2
     exit 1
 }
 
 MODE=""
 REPO_ARG=""
 WATCH=false
+WIKI_ARG=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --print|--install|--uninstall)
@@ -45,10 +48,17 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 && -n "$2" ]] || usage
             REPO_ARG="$2"; shift 2 ;;
         --watch-journal) WATCH=true; shift ;;
+        --wiki-dir)
+            [[ $# -ge 2 && -n "$2" ]] || usage
+            WIKI_ARG="$2"; shift 2 ;;
         *) usage ;;
     esac
 done
 [[ -n "$MODE" ]] || usage
+if [[ -n "$WIKI_ARG" && "$WATCH" == true ]]; then
+    echo "error: --wiki-dir は日次ジョブにだけ渡せます（--watch-journal と併用不可）" >&2
+    exit 1
+fi
 
 if [[ "$WATCH" == true ]]; then
     LABEL="$WATCH_LABEL"
@@ -93,6 +103,16 @@ print_plist() {
     <string>${JOURNAL_DIR}</string>
   </array>"
     else
+        if [[ -n "$WIKI_ARG" ]]; then
+            local wiki
+            if ! wiki="$(git -C "$WIKI_ARG" rev-parse --show-toplevel 2>/dev/null)"; then
+                echo "error: --wiki-dir が git checkout ではありません: $WIKI_ARG" >&2
+                return 1
+            fi
+            extra_args="
+    <string>--wiki-dir</string>
+    <string>${wiki}</string>"
+        fi
         trigger="  <key>StartCalendarInterval</key>
   <dict>
     <key>Hour</key><integer>7</integer>
