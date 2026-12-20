@@ -813,10 +813,17 @@ function ghApiRepo(repo) {
   return repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
 }
 
-// 作成した PR に label を付けるコマンド（空・null なら空文字）。`<N>` は PR 作成の応答の number。
-export function prLabelCommand({ repo, label }) {
+// 自由文を shell の 1 引数にする。title は issue 由来の文を含み、subagent の Bash と人の端末（fish を含む）の両方で実行される。
+// 単一引用符で囲んで $・backtick を展開させず、`'` と `\` は引用の外の `\` エスケープにする — fish は単一引用符の中でも
+// `\'` と `\\` をエスケープとして読むので、`\` を引用の中に残すと引用が閉じずに後ろが別のコマンドになり得る。
+function shellQuote(text) {
+  return `'${str(text).replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
+}
+
+// 作成した PR に label を付けるコマンド（空・null なら空文字）。prNumber を省くと `<N>`（PR 作成の応答の number）のまま。
+export function prLabelCommand({ repo, label, prNumber = '<N>' }) {
   const l = str(label).trim();
-  return l ? `gh api -X POST ${ghApiRepo(repo)}/issues/<N>/labels -f "labels[]=${l.replace(/"/g, '\\"')}"` : '';
+  return l ? `gh api -X POST ${ghApiRepo(repo)}/issues/${prNumber}/labels -f ${shellQuote(`labels[]=${l}`)}` : '';
 }
 
 // label（issue #861）: ci の AC（repo の ci_verify で CI の check が判定する AC）がある run だけ ci_verify.label を渡し、
@@ -864,9 +871,9 @@ const PR_BARE_NOTE = '（cd 前置・`bash` 前置・環境変数代入前置・
 // draft PR を REST（gh api の POST。gh の porcelain は GraphQL を使い、GraphQL を拒否する環境で動かない）で作る。
 // 本文は -F body=@<file> でファイルから読ませ、stdout は PR 番号と URL だけにする。bodyFile は worktree の絶対パスか相対パス。
 function prCreateCommand({ wt, base, branch, repo, commitMessage }) {
-  const title = str(commitMessage).split('\n')[0].replace(/"/g, '\\"');
+  const title = shellQuote(`title=${str(commitMessage).split('\n')[0]}`);
   const bodyFile = wt ? `${wt}/.devflow-tmp/pr-body.md` : '.devflow-tmp/pr-body.md';
-  return `gh api -X POST ${ghApiRepo(repo)}/pulls -f title="${title}" -f head=${branch} -f base=${base} -F draft=true -F body=@${bodyFile} --jq '{number, html_url}'`;
+  return `gh api -X POST ${ghApiRepo(repo)}/pulls -f ${title} -f head=${branch} -f base=${base} -F draft=true -F body=@${bodyFile} --jq '{number, html_url}'`;
 }
 
 // PR 作成の stdout（{number, html_url}）の読み方と、label がある run の label 付与の手順。
@@ -981,15 +988,17 @@ export async function prPhaseJob({ wt, issue, label = `pr#${issue}`, prompt, cre
 // pushHook は push の失敗を pre-push hook の単体実行（_lib/pre-push-hook.mjs）で確かめた run だけが渡す
 // {result, exit_code, log, reimpl}。単体実行の結果と dev-implementer へ差し戻したかを push_hook に載せる
 // （実行していない run はキーごと持たない）。
+// step が pr-create なら pr_url / pr_number が有効でも失敗にする: PR は作れたが label の付与に失敗した形（prCreatedStep）で、
+// 先へ進めると label で起動する CI が走らず、ci の AC が待機上限まで pending になる。作成済みの PR は pr_url / pr_number に載せる。
 export const PR_FAILED_STEP_VALUES = ['commit', 'push', 'pr-create'];
 export const PR_PHASE_FAILED_CATEGORY = 'pr_phase_failed';
 
 export function prPhaseFailureFacts(pr, { pushLog, pushHook = null } = {}) {
   const prUrl = str(pr?.pr_url).trim();
   const prNumber = Number(pr?.pr_number);
-  const failed = pr?.committed === false || prUrl === '' || !(Number.isInteger(prNumber) && prNumber > 0);
-  if (!failed) return null;
   const failedStep = str(pr?.failed_step).trim();
+  const prCreated = prUrl !== '' && Number.isInteger(prNumber) && prNumber > 0;
+  if (pr?.committed !== false && prCreated && failedStep !== 'pr-create') return null;
   const step = PR_FAILED_STEP_VALUES.includes(failedStep) ? failedStep : 'unknown';
   const headSha = str(pr?.head_sha).trim();
   const pushNotInvoked = step === 'push' && !isPrPushResult(pr?.push_result);
@@ -1001,6 +1010,7 @@ export function prPhaseFailureFacts(pr, { pushLog, pushHook = null } = {}) {
     failure_reason: reason,
     committed: pr?.committed === true,
     ...(headSha ? { head_sha: headSha } : {}),
+    ...(step === 'pr-create' && prCreated ? { pr_url: prUrl, pr_number: prNumber } : {}),
     ...(step === 'push' && log ? { push_log: log } : {}),
     ...(pushHook ? { push_hook: { result: pushHook.result, exit_code: pushHook.exit_code ?? null, log: str(pushHook.log), reimpl: pushHook.reimpl === true } } : {}),
   };
@@ -1020,8 +1030,10 @@ export function prPhaseFailure(pr, { pushLog } = {}) {
 // それ以外（push / unknown）は push から — 再 push は up-to-date で終わるので、段が不明でも飛ばさない。
 // push は remote と HEAD を明示する: upstream を `.git/config` に書かず（sandbox 内の Claude からも実行できる）、
 // push.default に依らず同名 branch へ届く（人間の端末でも同じ形で通る）。
-// `<N>` は PR 作成（gh api の POST）の応答の number。
-export function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null }) {
+// `<N>` は PR 作成（gh api の POST）の応答の number。prNumber は PR を作成済みで label の付与に失敗した run だけが渡し、
+// PR 作成を省いてその番号への label の付与から始める（作り直すと同じ branch の PR が既にあって失敗する）。
+export function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null, prNumber = null }) {
+  if (prNumber) return [prLabelCommand({ repo, label, prNumber }), `/pr-iterate ${prNumber}`].filter(Boolean);
   const cmds = [];
   if (committed !== true) cmds.push(...PR_STAGE_COMMANDS, 'git commit -F .devflow-tmp/commit-msg.txt');
   if (committed !== true || failedStep !== 'pr-create') cmds.push('git push origin HEAD');
@@ -1083,10 +1095,11 @@ export function prPhaseFailureComment({ worktree, branch, facts, commands }) {
     + `- commit: ${commit}\n`
     + `- branch: \`${branch}\`\n`
     + `- worktree: \`${worktree}\`\n`
+    + (facts.pr_number ? `- PR: ${facts.pr_url}（作成済み。label の付与に失敗した）\n` : '')
     + (facts.push_log ? `- push 出力全文: \`${facts.push_log}\`\n` : '')
     + pushHookLines(facts.push_hook)
     + `\n### 理由\n\n${reasonFence}\n${facts.failure_reason}\n${reasonFence}\n\n`
     + `### 回収手順（worktree で上から順に実行）\n\n${cmdFence}\n${cmdText}\n${cmdFence}\n\n`
-    + `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
-    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`;
+    + (facts.pr_number ? 'PR は作成済みなので作り直さない。\n' : `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
+    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`);
 }

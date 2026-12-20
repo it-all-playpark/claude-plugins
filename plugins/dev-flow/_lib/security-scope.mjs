@@ -43,8 +43,17 @@ export function securityScopePrompt({ worktree, base, head = null, saveDiff = fa
 export const SECURITY_PR_HEAD_SCHEMA = {
   type: 'object',
   properties: {
-    baseRefOid: { type: 'string' },
+    baseRefName: { type: 'string' },
     headRefOid: { type: 'string' },
+    ok: { type: 'boolean' },
+    error: { type: 'string' },
+  },
+};
+
+export const SECURITY_PR_BASE_SCHEMA = {
+  type: 'object',
+  properties: {
+    baseRefOid: { type: 'string' },
     ok: { type: 'boolean' },
     error: { type: 'string' },
   },
@@ -52,16 +61,27 @@ export const SECURITY_PR_HEAD_SCHEMA = {
 
 export const SECURITY_PR_HEAD_RELAY_FAILED = { ok: false, error: 'relay_failed' };
 
-// REST の pulls の応答（GraphQL を使わない gh api の GET）から head と base の sha を取る jq。base は pulls の base.sha
-// （PR 側の更新時点の base。今の tip より古いことがある）: scope は <base>...<head> の merge-base からの diff を取るので、古い base は
-// review する diff を広げる側にしか働かない。hooks/pretool-codex-invocation-guard.sh の PR_HEAD_RE と同じ文字列にする。
-export const SECURITY_PR_HEAD_JQ = '{baseRefOid: .base.sha, headRefOid: .head.sha}';
+// REST の pulls の応答（GraphQL を使わない gh api の GET）から head の sha と base branch 名を取る jq。pulls の base.sha は使わない:
+// PR 側の更新時点の値で今の tip より古いことがあり、head が今の tip を取り込んだうえで tip の変更（保護処理の追加等）を戻していると、
+// 古い base からの diff にはその取り消しが出ない。base の sha は branch の今の tip を別の GET で取る（securityPrBasePrompt）。
+// どちらの jq も hooks/pretool-codex-invocation-guard.sh の PR_HEAD_RE / PR_BASE_RE と同じ文字列にする。
+export const SECURITY_PR_HEAD_JQ = '{baseRefName: .base.ref, headRefOid: .head.sha}';
+export const SECURITY_PR_BASE_JQ = '{baseRefOid: .object.sha}';
 
-export function securityPrHeadPrompt({ pr, repo }) {
+function securityGhGetPrompt(path, jq) {
   return '次のコマンドを 1 回だけ実行し、**stdout の JSON object をそのまま** 返せ（判定・要約・脚色をしない。'
     + `exit 非0・stdout 空・JSON 不正なら ${JSON.stringify(SECURITY_PR_HEAD_RELAY_FAILED)} で返せ）。先頭トークンが gh の単文で実行し、cd 前置・`
     + '`bash` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは付けない:\n'
-    + `gh api repos/${repo}/pulls/${pr} --jq '${SECURITY_PR_HEAD_JQ}'`;
+    + `gh api ${path} --jq '${jq}'`;
+}
+
+export function securityPrHeadPrompt({ pr, repo }) {
+  return securityGhGetPrompt(`repos/${repo}/pulls/${pr}`, SECURITY_PR_HEAD_JQ);
+}
+
+// base は prHeadOf が返した base branch 名（GitHub の PR の値）
+export function securityPrBasePrompt({ base, repo }) {
+  return securityGhGetPrompt(`repos/${repo}/git/ref/heads/${base}`, SECURITY_PR_BASE_JQ);
 }
 
 // 返り値は SECURITY_CODEX_RUN_SCHEMA の {"done":true} だけ（fetch の成否は scope が sha の object を読めるかで決まる）
@@ -71,11 +91,23 @@ export function securityPrFetchPrompt({ base, pr }) {
     + `git fetch origin ${base} refs/pull/${pr}/head`;
 }
 
-// 40 桁の hex の sha が 2 つそろったときだけ { base, head }。それ以外（失敗時の JSON・null・形の崩れ）は null
+function prShaOf(v) {
+  return typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v) ? v.toLowerCase() : null;
+}
+
+// head が 40 桁の hex で、base branch 名が hook の通す形（REF_RE。`.` / `..` の要素なし）のときだけ { baseRef, head }。
+// それ以外（失敗時の JSON・null・形の崩れ）は null
 export function prHeadOf(res) {
-  const sha = (v) => typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v);
-  if (res == null || typeof res !== 'object' || !sha(res.baseRefOid) || !sha(res.headRefOid)) return null;
-  return { base: res.baseRefOid.toLowerCase(), head: res.headRefOid.toLowerCase() };
+  const head = prShaOf(res?.headRefOid);
+  const baseRef = res?.baseRefName;
+  if (head == null || typeof baseRef !== 'string' || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(baseRef)) return null;
+  if (baseRef.split('/').some((s) => s === '.' || s === '..')) return null;
+  return { baseRef, head };
+}
+
+// base branch の今の tip の sha（40 桁の hex）。それ以外は null
+export function prBaseOf(res) {
+  return prShaOf(res?.baseRefOid);
 }
 
 // 対象外は ok:true かつ target:false のときだけ。null・throw 由来の null・形の崩れ・取得失敗は対象（fail-closed —

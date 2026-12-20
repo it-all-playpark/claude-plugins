@@ -2052,9 +2052,13 @@ function ghApiRepo(repo) {
   return repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
 }
 
-function prLabelCommand({ repo, label }) {
+function shellQuote(text) {
+  return `'${str(text).replace(/['\\]/g, (c) => `'\\${c}'`)}'`;
+}
+
+function prLabelCommand({ repo, label, prNumber = '<N>' }) {
   const l = str(label).trim();
-  return l ? `gh api -X POST ${ghApiRepo(repo)}/issues/<N>/labels -f "labels[]=${l.replace(/"/g, '\\"')}"` : '';
+  return l ? `gh api -X POST ${ghApiRepo(repo)}/issues/${prNumber}/labels -f ${shellQuote(`labels[]=${l}`)}` : '';
 }
 
 function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, label = null }) {
@@ -2098,9 +2102,9 @@ function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, l
 const PR_BARE_NOTE = '（cd 前置・`bash` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止。cwd は worktree（EnterWorktree 済み））';
 
 function prCreateCommand({ wt, base, branch, repo, commitMessage }) {
-  const title = str(commitMessage).split('\n')[0].replace(/"/g, '\\"');
+  const title = shellQuote(`title=${str(commitMessage).split('\n')[0]}`);
   const bodyFile = wt ? `${wt}/.devflow-tmp/pr-body.md` : '.devflow-tmp/pr-body.md';
-  return `gh api -X POST ${ghApiRepo(repo)}/pulls -f title="${title}" -f head=${branch} -f base=${base} -F draft=true -F body=@${bodyFile} --jq '{number, html_url}'`;
+  return `gh api -X POST ${ghApiRepo(repo)}/pulls -f ${title} -f head=${branch} -f base=${base} -F draft=true -F body=@${bodyFile} --jq '{number, html_url}'`;
 }
 
 function prCreatedStep({ repo, label }) {
@@ -2183,9 +2187,9 @@ const PR_PHASE_FAILED_CATEGORY = 'pr_phase_failed';
 function prPhaseFailureFacts(pr, { pushLog, pushHook = null } = {}) {
   const prUrl = str(pr?.pr_url).trim();
   const prNumber = Number(pr?.pr_number);
-  const failed = pr?.committed === false || prUrl === '' || !(Number.isInteger(prNumber) && prNumber > 0);
-  if (!failed) return null;
   const failedStep = str(pr?.failed_step).trim();
+  const prCreated = prUrl !== '' && Number.isInteger(prNumber) && prNumber > 0;
+  if (pr?.committed !== false && prCreated && failedStep !== 'pr-create') return null;
   const step = PR_FAILED_STEP_VALUES.includes(failedStep) ? failedStep : 'unknown';
   const headSha = str(pr?.head_sha).trim();
   const pushNotInvoked = step === 'push' && !isPrPushResult(pr?.push_result);
@@ -2197,6 +2201,7 @@ function prPhaseFailureFacts(pr, { pushLog, pushHook = null } = {}) {
     failure_reason: reason,
     committed: pr?.committed === true,
     ...(headSha ? { head_sha: headSha } : {}),
+    ...(step === 'pr-create' && prCreated ? { pr_url: prUrl, pr_number: prNumber } : {}),
     ...(step === 'push' && log ? { push_log: log } : {}),
     ...(pushHook ? { push_hook: { result: pushHook.result, exit_code: pushHook.exit_code ?? null, log: str(pushHook.log), reimpl: pushHook.reimpl === true } } : {}),
   };
@@ -2210,7 +2215,8 @@ function prPhaseFailure(pr, { pushLog } = {}) {
   return `dev-flow: PR phase 失敗（step: ${facts.failed_step}、reason: ${facts.failure_reason}${log}）— proxy 応答 ${raw}。closes-check / nested pr-iterate へは進まない`;
 }
 
-function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null }) {
+function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null, prNumber = null }) {
+  if (prNumber) return [prLabelCommand({ repo, label, prNumber }), `/pr-iterate ${prNumber}`].filter(Boolean);
   const cmds = [];
   if (committed !== true) cmds.push(...PR_STAGE_COMMANDS, 'git commit -F .devflow-tmp/commit-msg.txt');
   if (committed !== true || failedStep !== 'pr-create') cmds.push('git push origin HEAD');
@@ -2266,12 +2272,13 @@ function prPhaseFailureComment({ worktree, branch, facts, commands }) {
     + `- commit: ${commit}\n`
     + `- branch: \`${branch}\`\n`
     + `- worktree: \`${worktree}\`\n`
+    + (facts.pr_number ? `- PR: ${facts.pr_url}（作成済み。label の付与に失敗した）\n` : '')
     + (facts.push_log ? `- push 出力全文: \`${facts.push_log}\`\n` : '')
     + pushHookLines(facts.push_hook)
     + `\n### 理由\n\n${reasonFence}\n${facts.failure_reason}\n${reasonFence}\n\n`
     + `### 回収手順（worktree で上から順に実行）\n\n${cmdFence}\n${cmdText}\n${cmdFence}\n\n`
-    + `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
-    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`;
+    + (facts.pr_number ? 'PR は作成済みなので作り直さない。\n' : `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
+    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`);
 }
 // ==== END inline: _lib/pr-artifacts.mjs ====
 
@@ -3867,7 +3874,7 @@ if (prFailure) {
   })
   const recoveryCommands = prPhaseRecoveryCommands({
     committed: prFacts.committed, failedStep: prFacts.failed_step,
-    base: BASE, branch: state.setup.branch, repo: REPO, commitMessage: prCommitMessage, label: PR_LABEL,
+    base: BASE, branch: state.setup.branch, repo: REPO, commitMessage: prCommitMessage, label: PR_LABEL, prNumber: prFacts.pr_number,
   })
   return {
     status: PR_PHASE_FAILED_CATEGORY,
@@ -3883,7 +3890,7 @@ if (prFailure) {
     recovery_commands: recoveryCommands,
     issue_comment: prPhaseFailureComment({ worktree: WT, branch: state.setup.branch, facts: prFacts, commands: recoveryCommands }),
     journal_log_status: prFailJournalStatus,
-    note: `PR phase の ${prFacts.failed_step} で停止（PR 未作成）。呼び出し元セッションは issue_comment を issue #${ISSUE} に投稿し（dev-flow/SKILL.md「PR phase 失敗の扱い」）、回収は人間に委ねる。`
+    note: `PR phase の ${prFacts.failed_step} で停止（${prFacts.pr_number ? `PR #${prFacts.pr_number} は作成済み・label 未付与` : 'PR 未作成'}）。呼び出し元セッションは issue_comment を issue #${ISSUE} に投稿し（dev-flow/SKILL.md「PR phase 失敗の扱い」）、回収は人間に委ねる。`
       + (pushHook?.reimpl ? 'run 内で pre-push hook の失敗を dev-implementer に 1 回差し戻したが PR を作れなかった（これ以上の再試行はしていない）' : 'run 内で push / PR 作成は再試行していない'),
   }
 }

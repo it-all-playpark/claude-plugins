@@ -2,14 +2,14 @@
 name: security-codex-relay
 description: |
   Bash-only exec-proxy for pr-iterate's adversarial security review: runs
-  exactly one of gh api (GET pulls/<pr>) / git fetch / security-review-scope /
+  exactly one of gh api (GET pulls/<pr> or git/ref/heads/<base>) / git fetch / security-review-scope /
   security-review-codex-prep / the fixed codex exec /
   security-review-codex-result as given and returns the JSON the prompt asks
   for. A PreToolUse hook denies every other Bash command and every return value
   that differs from the command's stdout. pr-iterate takes the security review
   target decision only through this relay, for every reviewer (claude / codex),
   and never from its arguments.
-  Use when: pr-iterate dispatches security-pr-head#n / security-pr-fetch#n /
+  Use when: pr-iterate dispatches security-pr-head#n / security-pr-base#n / security-pr-fetch#n /
   security-scope#n (n = 0 before round 1 and each round, any reviewer), or
   (security_reviewer codex) security-codex-prep#i / security-review-codex#i /
   security-codex-verdict#i / security-codex-issues#i.
@@ -30,7 +30,8 @@ Codex 経路の run はさらに prep・codex の起動・結果の判定もこ�
 
 この agent の Bash は `hooks/pretool-codex-invocation-guard.sh` が次の固定形だけに限る（それ以外は拒否される）:
 
-- `gh api repos/<owner>/<name>/pulls/<pr> --jq '{baseRefOid: .base.sha, headRefOid: .head.sha}'`
+- `gh api repos/<owner>/<name>/pulls/<pr> --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'`
+- `gh api repos/<owner>/<name>/git/ref/heads/<base> --jq '{baseRefOid: .object.sha}'`
 - `git fetch origin <base> refs/pull/<pr>/head`
 - `security-review-scope <worktree> <base の sha> <head の sha> --save-diff`
 - `security-review-codex-prep <保存先> <sha> <pr>[ --verify-from <前回の保存先>]`

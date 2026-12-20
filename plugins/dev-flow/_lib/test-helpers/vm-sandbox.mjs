@@ -622,7 +622,7 @@ export function devFlowResponder(overrides = {}, { issue = 1 } = {}) {
 
 /** security-scope 応答の head を省いたときの既定（40 桁）。 */
 export const SECURITY_SCOPE_DEFAULT_HEAD = 'c'.repeat(40);
-/** Codex 経路の security-pr-head#i の応答の baseRefOid の既定（40 桁）。 */
+/** security-pr-base#i の応答の baseRefOid の既定（40 桁）。 */
 export const SECURITY_PR_BASE_DEFAULT = 'd'.repeat(40);
 /** security-scope 応答の review_dir / diff_path の既定（PR の worktree '/tmp/wt' の外）。 */
 export const SECURITY_REVIEW_DIR = '/tmp/dev-flow-security-review-Stub01';
@@ -730,11 +730,12 @@ function defaultPrIterateResponse(overrides, rounds, prHeadNow) {
     // 単体起動がテストを実行するときのテストコマンドの解決（dev-flow-test-commands.js）
     if (label === 'resolve-test-commands') return testCommandsPrepareResponse();
     if (agentType === 'dev-flow:pr-reviewer') return { decision: 'approve', issues: [], summary: 'ok' };
-    // 敵対的 security review（issue #1063）: round 1 の前（#0）と各 round で security-pr-head#n → security-pr-fetch#n →
+    // 敵対的 security review（issue #1063）: round 1 の前（#0）と各 round で security-pr-head#n → security-pr-base#n → security-pr-fetch#n →
     // security-scope#n（GitHub の PR の sha の diff）が走り、対象なら security-review#i。既定は対象・clear（head は prompt の値を写す）
     if (label.startsWith('security-scope#')) return securityScopeResponse({ target: true, head: securityScopeHeadOf(callCtx.prompt) });
-    // GitHub の PR の head と base（gh pr view の stdout と同形）と fetch の中継
-    if (label.startsWith('security-pr-head#')) return { baseRefOid: SECURITY_PR_BASE_DEFAULT, headRefOid: prHeadNow() };
+    // GitHub の PR の head と base branch 名、base の今の tip、fetch の中継
+    if (label.startsWith('security-pr-head#')) return { baseRefName: 'main', headRefOid: prHeadNow() };
+    if (label.startsWith('security-pr-base#')) return { baseRefOid: SECURITY_PR_BASE_DEFAULT };
     if (label.startsWith('security-pr-fetch#')) return { done: true };
     if (agentType === 'dev-flow:security-reviewer') return { reviewed_sha: securityReviewHeadOf(callCtx.prompt), issues: [], summary: 'ok' };
     if (label.startsWith('fix#')) return { applied: true, files: [], summary: 'fixed', deferred_security_ids: [] };

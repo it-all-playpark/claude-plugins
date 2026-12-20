@@ -339,7 +339,7 @@ test('[abort-telemetry] (8) PR phase 失敗: 回収コマンドは committed に
   const { result } = await runWorkflowCapture(src, ctx);
   const cmds = result.recovery_commands;
   assert.equal(cmds[0], 'git push origin HEAD', `push 失敗（commit 済み）は push から: ${JSON.stringify(cmds)}`);
-  assert.ok(cmds[1].startsWith('gh api -X POST repos/{owner}/{repo}/pulls -f title="') && cmds[1].endsWith(`-f head=feature/issue-1 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`), cmds[1]);
+  assert.ok(cmds[1].startsWith('gh api -X POST repos/{owner}/{repo}/pulls -f \'title=') && cmds[1].endsWith(`-f head=feature/issue-1 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`), cmds[1]);
   assert.equal(cmds[2], '/pr-iterate <N>');
   assert.equal(cmds.length, 3);
   for (const s of ['step: push', PUSH_REASON, '/tmp/wt/.devflow-tmp/push-output.log', 'git push origin HEAD', '/pr-iterate <N>', '.devflow-tmp/pr-body.md', 'b'.repeat(40)]) {

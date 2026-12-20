@@ -1,7 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { applyCiAcResults } from './ac-actor.mjs';
 import {
@@ -1108,16 +1108,16 @@ test('[pr-artifacts] prompt: 本文を verbatim 転写させ bare 単文の git 
   assert.ok(p.includes(`3. \`pr-push start /tmp/wt/.devflow-tmp/push-output.log\` → \`pr-push wait /tmp/wt/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), '手順 3 の push が bare 名 pr-push の start → wait でない');
   assert.ok(p.includes('`git rev-parse HEAD`'), '手順 6 の rev-parse が bare 形でない');
   assert.ok(p.includes('cwd は worktree（EnterWorktree 済み）'), 'bare 注記が cwd=worktree 前提の文言になっていない');
-  assert.ok(p.includes(`4. \`gh api -X POST repos/o/r/pulls -f title="refactor(dev-flow): PR phase を純関数で生成する (#642)" -f head=feature/issue-642 -f base=main -F draft=true -F body=@/tmp/wt/.devflow-tmp/pr-body.md --jq '{number, html_url}'\``), p);
+  assert.ok(p.includes(`4. \`gh api -X POST repos/o/r/pulls -f 'title=refactor(dev-flow): PR phase を純関数で生成する (#642)' -f head=feature/issue-642 -f base=main -F draft=true -F body=@/tmp/wt/.devflow-tmp/pr-body.md --jq '{number, html_url}'\``), p);
   // PR 番号は応答の number から取る（URL の末尾を読ませない）。label の無い run は label の POST を指示しない
   assert.ok(p.includes('5. 手順 4 の stdout の JSON の html_url を pr_url、number を pr_number として返す。\n'), p);
   assert.ok(!p.includes('/labels'));
   assert.ok(p.includes('pr_url') && p.includes('pr_number') && p.includes('committed'));
 });
 
-test('[pr-artifacts] prompt: repo 未解決なら repos/{owner}/{repo} の placeholder を使い、title の二重引用符はエスケープする', () => {
+test('[pr-artifacts] prompt: repo 未解決なら repos/{owner}/{repo} の placeholder を使う', () => {
   const p = prPhasePrompt({ wt: '/w', base: 'dev', branch: 'b', repo: null, issue: 1, commitMessage: 'fix: say "hi" (#1)\n', prBody: 'Closes #1' });
-  assert.ok(p.includes('`gh api -X POST repos/{owner}/{repo}/pulls -f title="fix: say \\"hi\\" (#1)" -f head=b -f base=dev '), p);
+  assert.ok(p.includes(`\`gh api -X POST repos/{owner}/{repo}/pulls -f 'title=fix: say "hi" (#1)' -f head=b -f base=dev `), p);
 });
 
 test('[pr-artifacts] prompt: 同一入力 → 同一出力（決定論）', () => {
@@ -1295,7 +1295,7 @@ test('[pr-artifacts] prPhaseFailureFacts: 成功は null、失敗は failed_step
 
 test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて保存済みの .devflow-tmp の本文を使う回収コマンドだけを返す', () => {
   const common = { base: 'main', branch: 'feature/issue-9', repo: 'o/r', commitMessage: 'fix(x): "q" (#9)\n\nbody' };
-  const create = `gh api -X POST repos/o/r/pulls -f title="fix(x): \\"q\\" (#9)" -f head=feature/issue-9 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`;
+  const create = `gh api -X POST repos/o/r/pulls -f 'title=fix(x): "q" (#9)' -f head=feature/issue-9 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`;
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: false, failedStep: 'commit' }),
     ['devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD', create, '/pr-iterate <N>']);
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'push' }),
@@ -1308,7 +1308,35 @@ test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて
   assert.ok(prPhaseRecoveryCommands({ ...common, repo: null, committed: true, failedStep: 'push' })[1].startsWith('gh api -X POST repos/{owner}/{repo}/pulls '));
   // label のある run は、作成の後に label の POST を足す（<N> は作成の応答の number）
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'pr-create', label: 'full-ci' }),
-    [create, 'gh api -X POST repos/o/r/issues/<N>/labels -f "labels[]=full-ci"', '/pr-iterate <N>']);
+    [create, "gh api -X POST repos/o/r/issues/<N>/labels -f 'labels[]=full-ci'", '/pr-iterate <N>']);
+});
+
+test('[pr-artifacts] PR 作成の後の label の付与の失敗: URL と番号が有効でも pr-create の失敗にし、回収は実番号への label の付与から始める', () => {
+  const pr = { pr_url: 'http://x/pull/7', pr_number: 7, committed: true, failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)' };
+  const facts = prPhaseFailureFacts(pr);
+  assert.deepEqual(facts, { failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)', committed: true, pr_url: 'http://x/pull/7', pr_number: 7 });
+  assert.ok(prPhaseFailure(pr).includes('step: pr-create、reason: gh: Not Found (HTTP 404)'));
+  const commands = prPhaseRecoveryCommands({ committed: true, failedStep: 'pr-create', base: 'main', branch: 'b', repo: 'o/r', commitMessage: 'x (#1)', label: 'full-ci', prNumber: facts.pr_number });
+  assert.deepEqual(commands, ["gh api -X POST repos/o/r/issues/7/labels -f 'labels[]=full-ci'", '/pr-iterate 7']);
+  const body = prPhaseFailureComment({ worktree: '/wt', branch: 'b', facts, commands });
+  assert.ok(body.includes('- PR: http://x/pull/7（作成済み'), body);
+  assert.ok(!body.includes('<N>'), body);
+});
+
+test('[pr-artifacts] PR 作成と label のコマンドは、title・label のシェル展開構文を評価せず 1 引数として渡す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-quote-'));
+  try {
+    const gh = join(dir, 'gh');
+    writeFileSync(gh, '#!/bin/sh\nprintf \'%s\\n\' "$@"\n', { mode: 0o755 });
+    const text = `fix: $(touch pwned) \`touch pwned\` "\${HOME}" it's \\'; touch pwned; ' \\`;
+    const [create, label] = prPhaseRecoveryCommands({ committed: true, failedStep: 'pr-create', base: 'main', branch: 'b', repo: 'o/r', commitMessage: `${text}\n\nbody`, label: text });
+    const argsOf = (cmd) => execFileSync('bash', ['-c', cmd], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' }).split('\n');
+    assert.ok(argsOf(create).includes(`title=${text}`), create);
+    assert.ok(argsOf(label.replace('<N>', '7')).includes(`labels[]=${text}`), label);
+    assert.ok(!existsSync(join(dir, 'pwned')), 'title か label の中のコマンドが実行された');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- `.devflow-tmp/` を ignore していない対象 repo で scratch を commit しない（issue #1178） ----

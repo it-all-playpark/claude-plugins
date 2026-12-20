@@ -181,14 +181,15 @@ workflow・スクリプトで動き、PR 自身が書き換えられるため、
 ## PR phase 失敗の扱い（`error_category: "pr_phase_failed"`）
 
 PR phase（commit / push / PR の作成）が失敗した run は throw せず、`status` / `error_category` が
-`"pr_phase_failed"` の返り値で終わる（PR は無く、pr-iterate・Merge tier・終端サマリは走っていない）。push は
+`"pr_phase_failed"` の返り値で終わる（PR は無いか label の付与に失敗したままで、pr-iterate・Merge tier・終端サマリは走っていない）。push は
 `pr-push start <log>` で切り離して `pr-push wait <log> --wait-sec <n>` で待ち（lock の待ち上限 1800 秒）、待機の累計が 3600 秒に
 達したら `pr-push stop <log>` で止めて同じ終端になる。返り値には
 `failed_step`（`commit` / `push` / `pr-create` / `unknown`）・`failure_reason`（失敗コマンドの stderr 末尾 verbatim。push は pr-push が
 返した末尾行の verbatim か固定文言）・
 `committed`・`head_sha`（取れた場合）・`push_log`（push 失敗時。pr-push が出力全文を残したファイル。proxy が
 pr-push を経ずに push した場合は載らず、`failure_reason` が `pr-push not invoked` で始まる固定文言になる）・`branch`・
-`worktree`・`shape`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。
+`worktree`・`shape`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。PR を作成した後の label の付与の失敗も
+`pr-create` の失敗で、作成済みの PR の `pr_url`・`pr_number` が載る。
 
 push が pr-push の `failed` で終わった run だけ、workflow が `pre-push-hook start <worktree>` → `wait` で対象 repo の pre-push hook を
 push せずに単体実行する。結果が `failed`（hook が exit 非 0）なら exit code とログのパスを渡して dev-implementer に 1 回だけ差し戻し、
@@ -208,8 +209,8 @@ commit・PR の作成の失敗は単体実行もしない。単体実行した r
 
 `issue_comment` の回収コマンドは `committed` と `failed_step` から決まる。commit 未了なら `devflow-stage`（作業ツリーの変更を stage し、
 `.devflow-tmp` とブランチの付け替えで消せなかった残骸を外す）→ `git commit -F .devflow-tmp/commit-msg.txt` から、push で止まった run は `git push origin HEAD` から、
-pr-create で止まった run は `gh api -X POST repos/<repo>/pulls ... -F draft=true -F body=@.devflow-tmp/pr-body.md ...` から始まり、最後は
-`/pr-iterate <N>`。commit message と PR body は run が `.devflow-tmp/` に保存済みのものを使い、再生成しない
+pr-create で止まった run は `gh api -X POST repos/<repo>/pulls ... -F draft=true -F body=@.devflow-tmp/pr-body.md ...` から（PR を作成済みなら作成を省き、
+その番号への label の付与から）始まり、最後は `/pr-iterate <N>`。commit message と PR body は run が `.devflow-tmp/` に保存済みのものを使い、再生成しない
 （run が決定論で組んだ Closes 行・AC・設計判断と食い違うため）。wrapper は回収コマンドを自分で実行しない —
 push / PR 作成を wrapper は再試行せず、run 内の再試行も上の pre-push hook の失敗の差し戻し 1 回だけ（それ以外の失敗は原因を人間が判断する）で、
 コメント投稿の後に失敗段・理由と issue コメントの URL を人間に報告して終える。

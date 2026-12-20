@@ -108,8 +108,8 @@ run_case "api comments -f" 'gh api repos/o/r/issues/12/comments -f body=x' "allo
 # dev-flow の subagent が使う書き込みの形（REST。issue の起票ではない）
 run_case "api コメントの POST" 'gh api -X POST repos/o/r/issues/12/comments -F body=@/w/.devflow-tmp/dev-flow-summary.md --jq .html_url' "allow"
 run_case "api コメントの POST（placeholder）" 'gh api -X POST repos/{owner}/{repo}/issues/12/comments -F body=@b.md --jq .html_url' "allow"
-run_case "api label の POST" 'gh api -X POST repos/o/r/issues/12/labels -f "labels[]=e2e"' "allow"
-run_case "api PR の作成" $'gh api -X POST repos/o/r/pulls -f title="fix: issue の起票を直す" -f head=feature/issue-1 -f base=main -F draft=true -F body=@/w/.devflow-tmp/pr-body.md --jq \'{number, html_url}\'' "allow"
+run_case "api label の POST" $'gh api -X POST repos/o/r/issues/12/labels -f \'labels[]=e2e\'' "allow"
+run_case "api PR の作成" $'gh api -X POST repos/o/r/pulls -f \'title=fix: issue の起票を直す\' -f head=feature/issue-1 -f base=main -F draft=true -F body=@/w/.devflow-tmp/pr-body.md --jq \'{number, html_url}\'' "allow"
 run_case "api PR 本文の PATCH" 'gh api -X PATCH repos/o/r/pulls/12 -F body=@b.md --jq .html_url' "allow"
 run_case "api issue の読み取り" "gh api repos/o/r/issues/12 --jq '[.labels[].name]'" "allow"
 run_case "api issues GET" 'gh api repos/o/r/issues' "allow"

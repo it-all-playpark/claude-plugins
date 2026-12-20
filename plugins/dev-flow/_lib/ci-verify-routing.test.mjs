@@ -60,9 +60,22 @@ test('[ci-verify-routing] (L) ci の AC がある run は PR に label を付け
     iterate: { ci_verify: { status: 'passed', checks: ['e2e'], urls: [E2E_LINK] } },
   });
   const prCall = calls.find((c) => c.label === 'pr#1');
-  assert.ok(prCall.prompt.includes('/issues/<N>/labels -f "labels[]=full-ci"`'), `作成した PR に label を付ける: ${prCall.prompt}`);
+  assert.ok(prCall.prompt.includes("/issues/<N>/labels -f 'labels[]=full-ci'`"), `作成した PR に label を付ける: ${prCall.prompt}`);
   assert.equal(iterateArgs.length, 1);
   assert.deepEqual(iterateArgs[0].ci_verify, { label: 'full-ci', checks: ['e2e'], wait_ceiling_seconds: 1500 });
+});
+
+test('[ci-verify-routing] (L) label の付与に失敗した run は pr_phase_failed で止まり、作成済みの PR の番号で回収コマンドを返す', async () => {
+  const { result, iterateArgs } = await run({
+    acs: [CODE_AC, E2E_AC], ciVerify: CI_VERIFY,
+    overrides: { 'pr#1': { pr_url: 'http://x/pull/7', pr_number: 7, committed: true, head_sha: 'a'.repeat(40), failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)' } },
+  });
+  assert.equal(result.status, 'pr_phase_failed');
+  assert.equal(result.failure_reason, 'gh: Not Found (HTTP 404)');
+  assert.match(result.recovery_commands[0], /\/issues\/7\/labels -f 'labels\[\]=full-ci'$/);
+  assert.equal(result.recovery_commands.length, 2);
+  assert.ok(!result.note.includes('PR 未作成'), result.note);
+  assert.equal(iterateArgs.length, 0);
 });
 
 test('[ci-verify-routing] (L) ci の AC が無い run（ci_verify あり / 無し）は label を付けず ci_verify も渡さない', async () => {

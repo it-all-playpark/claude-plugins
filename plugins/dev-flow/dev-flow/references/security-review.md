@@ -64,9 +64,11 @@
 - dev-flow の Diff triage は security-scope（merge-base と検証用の commit の diff）で判定し、lite route の入口と Merge tier が読む。
   pr-iterate は判定を引数で受け取らず（`args.security_review` は明示 error）、round 1 の前（`security-scope#0`）と round ごと
   （`security-scope#i`）に、reviewer に関わらず `security-codex-relay` で取る: `security-pr-head#n`（`gh api repos/<repo>/pulls/<PR>
-  --jq '{baseRefOid: .base.sha, headRefOid: .head.sha}'`）→ `security-pr-fetch#n`（`git fetch origin <base> refs/pull/<PR>/head`）→ `security-scope#n`
-  （`security-review-scope <wt> <base の sha> <head の sha> --save-diff`）。どれか 1 回でも対象なら run の終わりまで対象、
-  `reviewer_context_changed` も一度 true なら戻さない。pr-head・scope の失敗（null・失敗時の JSON・`ok:false`）と、scope の head_sha が
+  --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'`）→ `security-pr-base#n`（`gh api repos/<repo>/git/ref/heads/<base>
+  --jq '{baseRefOid: .object.sha}'`。base branch の今の tip。pulls の `base.sha` は更新時点の古い値で、head が今の tip の変更を
+  戻していても diff に出ないので使わない）→ `security-pr-fetch#n`（`git fetch origin <base> refs/pull/<PR>/head`）→ `security-scope#n`
+  （`security-review-scope <wt> <base の tip の sha> <head の sha> --save-diff`）。どれか 1 回でも対象なら run の終わりまで対象、
+  `reviewer_context_changed` も一度 true なら戻さない。pr-head・pr-base・scope の失敗（null・失敗時の JSON・`ok:false`）と、scope の head_sha が
   GitHub の PR head・`shaNow` と食い違う判定は使わず対象として扱う（`security-scope#0` では `reviewer_context_changed` も true）
 - security-scope の CLI は stdout・stderr に PR 由来の文字列（ファイルパス・git の stderr）を出さない。reasons は固定 code と
   件数、error は固定 code だけ。stdout を写す exec-proxy の agent に判定を書き換える文を渡さないため
@@ -77,7 +79,7 @@
 pr-iterate      → 対象の run は各 round で、review#i（・ci-check#i）と同じ parallel() で review と同じ head に対して
                   security-scope#i → security-review#i を起動する（review の decision を待たない）。対象でない run は
                   CI gate を通り conflict も無い round（LGTM の候補）でだけ security-scope#i を取り直す:
-                  security-pr-head#i → security-pr-fetch#i → security-scope#i（security-codex-relay。GitHub の PR の base と head の
+                  security-pr-head#i → security-pr-base#i → security-pr-fetch#i → security-scope#i（security-codex-relay。GitHub の PR の base と head の
                     sha で取る — 上の「対象の判定」）
                     → worktree の外の新しい保存先 `dev-flow-security-review-XXXXXX/pr.diff` に diff を書く
                   対象なら security-review#i（security-reviewer を毎回新しく spawn。pr.diff のパスと head sha と
@@ -135,7 +137,7 @@ opt-in（`"dev-flow".security_reviewer = "codex"`）。
 /dev-flow       → dev-flow-prerun が同じ規則（devflow-config.sh を共有）で解決した base から読み、
                   setup.security_reviewer に載せる（claude / codex 以外・欠落は prerun-setup.mjs が明示 error）
                   → prIterateArgs() が nested pr-iterate の args.security_reviewer で渡す
-pr-iterate      → security-pr-head#i → security-pr-fetch#i → security-scope#i（Claude 経路と同じ。上の「対象の判定」）
+pr-iterate      → security-pr-head#i → security-pr-base#i → security-pr-fetch#i → security-scope#i（Claude 経路と同じ。上の「対象の判定」）
                     → 返り値（stdout に縛られる）の 2 つの sha が review の基準。取れない・head_sha が GitHub の PR head か shaNow と食い違えば止める
                   の前提チェックを通った round で（指示ファイルを変える PR も止めずに review する — 判定者の codex は空の cwd で動き、
                   中継のコマンドと返り値は hook が縛るので、中継が PR の CLAUDE.md を受け取っても判定を偽れない）:

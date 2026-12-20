@@ -2327,8 +2327,17 @@ function securityScopePrompt({ worktree, base, head = null, saveDiff = false }) 
 const SECURITY_PR_HEAD_SCHEMA = {
   type: 'object',
   properties: {
-    baseRefOid: { type: 'string' },
+    baseRefName: { type: 'string' },
     headRefOid: { type: 'string' },
+    ok: { type: 'boolean' },
+    error: { type: 'string' },
+  },
+};
+
+const SECURITY_PR_BASE_SCHEMA = {
+  type: 'object',
+  properties: {
+    baseRefOid: { type: 'string' },
     ok: { type: 'boolean' },
     error: { type: 'string' },
   },
@@ -2336,13 +2345,22 @@ const SECURITY_PR_HEAD_SCHEMA = {
 
 const SECURITY_PR_HEAD_RELAY_FAILED = { ok: false, error: 'relay_failed' };
 
-const SECURITY_PR_HEAD_JQ = '{baseRefOid: .base.sha, headRefOid: .head.sha}';
+const SECURITY_PR_HEAD_JQ = '{baseRefName: .base.ref, headRefOid: .head.sha}';
+const SECURITY_PR_BASE_JQ = '{baseRefOid: .object.sha}';
 
-function securityPrHeadPrompt({ pr, repo }) {
+function securityGhGetPrompt(path, jq) {
   return '次のコマンドを 1 回だけ実行し、**stdout の JSON object をそのまま** 返せ（判定・要約・脚色をしない。'
     + `exit 非0・stdout 空・JSON 不正なら ${JSON.stringify(SECURITY_PR_HEAD_RELAY_FAILED)} で返せ）。先頭トークンが gh の単文で実行し、cd 前置・`
     + '`bash` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは付けない:\n'
-    + `gh api repos/${repo}/pulls/${pr} --jq '${SECURITY_PR_HEAD_JQ}'`;
+    + `gh api ${path} --jq '${jq}'`;
+}
+
+function securityPrHeadPrompt({ pr, repo }) {
+  return securityGhGetPrompt(`repos/${repo}/pulls/${pr}`, SECURITY_PR_HEAD_JQ);
+}
+
+function securityPrBasePrompt({ base, repo }) {
+  return securityGhGetPrompt(`repos/${repo}/git/ref/heads/${base}`, SECURITY_PR_BASE_JQ);
 }
 
 function securityPrFetchPrompt({ base, pr }) {
@@ -2351,10 +2369,20 @@ function securityPrFetchPrompt({ base, pr }) {
     + `git fetch origin ${base} refs/pull/${pr}/head`;
 }
 
+function prShaOf(v) {
+  return typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v) ? v.toLowerCase() : null;
+}
+
 function prHeadOf(res) {
-  const sha = (v) => typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v);
-  if (res == null || typeof res !== 'object' || !sha(res.baseRefOid) || !sha(res.headRefOid)) return null;
-  return { base: res.baseRefOid.toLowerCase(), head: res.headRefOid.toLowerCase() };
+  const head = prShaOf(res?.headRefOid);
+  const baseRef = res?.baseRefName;
+  if (head == null || typeof baseRef !== 'string' || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(baseRef)) return null;
+  if (baseRef.split('/').some((s) => s === '.' || s === '..')) return null;
+  return { baseRef, head };
+}
+
+function prBaseOf(res) {
+  return prShaOf(res?.baseRefOid);
 }
 
 function isSecurityScopeExempt(res) {
@@ -3538,7 +3566,7 @@ async function recaptureVisualSnapshotsOnce(iteration) {
 // cycle を足さない）。対象でない run は LGTM の候補の round でだけ判定を取り直す。security review の結果は件数だけを
 // 返り値・終端サマリーに出し、指摘の本文（攻撃経路）は公開コメントにも history にも載せない（fix の prompt にだけ渡す）。
 //
-// GitHub の PR の head と base の sha を取り（security-pr-head#<n>）、その object を fetch して（security-pr-fetch#<n>）、scope も
+// GitHub の PR の head の sha と base branch 名（security-pr-head#<n>）、base の今の tip（security-pr-base#<n>）を取り、その object を fetch して（security-pr-fetch#<n>）、scope も
 // その 2 つの sha で取る（security-scope#<n>）。中継はすべて security-codex-relay（hook がコマンドを prompt の最終行に、返り値を
 // 実 stdout に縛る — PR の worktree を cwd に起動しても、PR が書いた指示文で判定を偽れない）。手元の HEAD・origin/<base>・shaNow は
 // PR の worktree で動く中継の操作や自由な返り値で変わるので、review する tree の基準にしない。返り値は { prHead, scope }
@@ -3554,12 +3582,17 @@ async function securityScopeOf(n) {
     { agentType: 'security-codex-relay', schema: SECURITY_PR_HEAD_SCHEMA, label: `security-pr-head#${n}`, phase: 'Iterate' },
   ))
   if (prHead == null) return { prHead: null, scope: null }
+  const baseTip = prBaseOf(await failOpenAgent(
+    securityPrBasePrompt({ base: prHead.baseRef, repo: REPO }),
+    { agentType: 'security-codex-relay', schema: SECURITY_PR_BASE_SCHEMA, label: `security-pr-base#${n}`, phase: 'Iterate' },
+  ))
+  if (baseTip == null) return { prHead: null, scope: null }
   await failOpenAgent(
-    securityPrFetchPrompt({ base, pr: PR }),
+    securityPrFetchPrompt({ base: prHead.baseRef, pr: PR }),
     { agentType: 'security-codex-relay', schema: SECURITY_CODEX_RUN_SCHEMA, label: `security-pr-fetch#${n}`, phase: 'Iterate' },
   )
   const scope = await failOpenAgent(
-    securityScopePrompt({ worktree: isoWt, base: prHead.base, head: prHead.head, saveDiff: true }),
+    securityScopePrompt({ worktree: isoWt, base: baseTip, head: prHead.head, saveDiff: true }),
     { agentType: 'security-codex-relay', schema: SECURITY_SCOPE_SCHEMA, label: `security-scope#${n}`, phase: 'Iterate' },
   )
   return { prHead, scope }
