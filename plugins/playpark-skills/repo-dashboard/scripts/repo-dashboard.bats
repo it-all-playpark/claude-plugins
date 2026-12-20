@@ -1,6 +1,5 @@
 #!/usr/bin/env bats
-# repo-dashboard.sh のテスト。fixtures/ は gh repo view / gh issue list / gh pr list / gh api .../milestones の
-# 出力形式を模した架空の repo（acme/widgets）。基準時刻 2026-12-02T00:00:00Z・4 週で集計すると期間は 11/04 から。
+# repo-dashboard.sh のテスト。fixtures/ は fetch_raw が REST から作る生 JSON の形を模した架空の repo（acme/widgets）。基準時刻 2026-12-02T00:00:00Z・4 週で集計すると期間は 11/04 から。
 #   - open issue 3 件（期間前・2 週目・4 週目に作成）、close した issue 4 件（1 件は期間の直前に close）
 #   - open PR 8 件（各段階を 1 件以上。止まっている PR は conflict・CI 失敗・その両方）
 #   - merge した PR 5 件（1 件は期間の前に merge、1 件は bot、1 件は Conventional Commits 以外のタイトル）
@@ -217,4 +216,110 @@ VALID_NOTES='{"headline":"4 週で open PR が 8 件に溜まった","as_is":["c
   run bash "$SCRIPT" bundle "$OUT"
   [ "$status" -eq 2 ]
   [[ "$output" == *"notes.json がありません"* ]]
+}
+
+# ---- REST（gh api の GET）からの収集 ----
+# PATH 先頭の gh スタブが `gh api <path>` に $REST/<path の英数字以外を _ にした名前> を返す（無いパスは失敗）。
+# search/issues は q の is:issue / is:pr で件数を返す。呼び出しは $REST/calls に 1 行ずつ残す
+
+rest() {
+  printf '%s\n' "$2" >"$REST/$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')"
+}
+
+setup_rest() {
+  REST="$BATS_TEST_TMPDIR/rest"
+  mkdir -p "$REST/bin"
+  cat >"$REST/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$REST/calls"
+[[ "$1" == api ]] || { echo "gh $1 は GraphQL を使う" >&2; exit 1; }
+if [[ "$*" == *search/issues* ]]; then
+  [[ "$*" == *is:issue* ]] && echo 5 || echo 2
+  exit 0
+fi
+f="$REST/$(printf '%s' "$2" | tr -c 'A-Za-z0-9' '_')"
+[[ -f "$f" ]] || { echo "gh: Not Found (HTTP 404): $2" >&2; exit 1; }
+if [[ "${3:-}" == --jq ]]; then jq -r "$4" "$f"; else cat "$f"; fi
+STUB
+  chmod +x "$REST/bin/gh"
+  export REST
+  local day sha1 sha2
+  day() { jq -nr --argjson d "$1" 'now - $d * 86400 | todateiso8601'; }
+  SINCE="$(jq -nr 'now - 4 * 604800 | strftime("%Y-%m-%d")')T00:00:00Z"
+  sha1="$(printf '1%.0s' {1..40})"
+  sha2="$(printf '2%.0s' {1..40})"
+  local user='{"login":"alice","type":"User"}' bot='{"login":"dependabot[bot]","type":"Bot"}'
+  rest 'repos/acme/widgets' '{"full_name":"acme/widgets","description":null,"html_url":"https://github.com/acme/widgets","default_branch":"main"}'
+  rest 'repos/acme/widgets/issues?state=open&per_page=100&page=1' "[
+    {\"number\":1,\"title\":\"bug\",\"html_url\":\"u1\",\"created_at\":\"$(day 3)\",\"updated_at\":\"$(day 1)\",\"labels\":[{\"name\":\"bug\",\"color\":\"f00\"}],\"milestone\":{\"title\":\"v1\"},\"assignees\":[{\"login\":\"alice\"}],\"user\":$user},
+    {\"number\":30,\"title\":\"a PR\",\"html_url\":\"u30\",\"created_at\":\"$(day 3)\",\"updated_at\":\"$(day 1)\",\"labels\":[],\"milestone\":null,\"assignees\":[],\"user\":$user,\"pull_request\":{}}]"
+  rest "repos/acme/widgets/issues?state=closed&since=$SINCE&sort=updated&direction=desc&per_page=100&page=1" "[
+    {\"number\":2,\"title\":\"dup\",\"html_url\":\"u2\",\"created_at\":\"$(day 9)\",\"closed_at\":\"$(day 2)\",\"state_reason\":\"not_planned\",\"labels\":[],\"user\":$user},
+    {\"number\":3,\"title\":\"old\",\"html_url\":\"u3\",\"created_at\":\"$(day 90)\",\"closed_at\":\"$(day 60)\",\"state_reason\":\"completed\",\"labels\":[],\"user\":$user},
+    {\"number\":31,\"title\":\"closed PR\",\"html_url\":\"u31\",\"created_at\":\"$(day 9)\",\"closed_at\":\"$(day 2)\",\"state_reason\":null,\"labels\":[],\"user\":$user,\"pull_request\":{}}]"
+  rest 'repos/acme/widgets/pulls?state=open&per_page=100&page=1' "[
+    {\"number\":30,\"title\":\"fix: a\",\"html_url\":\"u30\",\"draft\":false,\"created_at\":\"$(day 3)\",\"user\":$user,\"labels\":[]},
+    {\"number\":32,\"title\":\"fix: b\",\"html_url\":\"u32\",\"draft\":false,\"created_at\":\"$(day 2)\",\"user\":$user,\"labels\":[]}]"
+  rest 'repos/acme/widgets/pulls/30' "{\"number\":30,\"mergeable\":false,\"head\":{\"sha\":\"$sha1\"},\"requested_reviewers\":[],\"requested_teams\":[]}"
+  rest "repos/acme/widgets/commits/$sha1/check-runs?per_page=100&page=1" '{"total_count":1,"check_runs":[{"name":"test","status":"completed","conclusion":"failure"}]}'
+  rest "repos/acme/widgets/commits/$sha1/status?per_page=100" '{"state":"pending","statuses":[]}'
+  rest 'repos/acme/widgets/pulls/30/reviews?per_page=100&page=1' '[]'
+  rest 'repos/acme/widgets/pulls/32' "{\"number\":32,\"mergeable\":true,\"head\":{\"sha\":\"$sha2\"},\"requested_reviewers\":[],\"requested_teams\":[]}"
+  rest "repos/acme/widgets/commits/$sha2/check-runs?per_page=100&page=1" '{"total_count":1,"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}'
+  rest "repos/acme/widgets/commits/$sha2/status?per_page=100" '{"state":"success","statuses":[{"context":"deploy","state":"success"}]}'
+  # 同じ reviewer の承認の後の変更要求が最後の判定
+  rest 'repos/acme/widgets/pulls/32/reviews?per_page=100&page=1' "[
+    {\"user\":{\"login\":\"bob\"},\"state\":\"APPROVED\",\"submitted_at\":\"$(day 2)\"},
+    {\"user\":{\"login\":\"bob\"},\"state\":\"CHANGES_REQUESTED\",\"submitted_at\":\"$(day 1)\"},
+    {\"user\":{\"login\":\"bob\"},\"state\":\"COMMENTED\",\"submitted_at\":\"$(day 0)\"}]"
+  rest 'repos/acme/widgets/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1' "[
+    {\"number\":40,\"title\":\"feat(api): x\",\"html_url\":\"u40\",\"created_at\":\"$(day 5)\",\"merged_at\":\"$(day 4)\",\"updated_at\":\"$(day 4)\",\"user\":$bot,\"labels\":[]},
+    {\"number\":41,\"title\":\"closed without merge\",\"html_url\":\"u41\",\"created_at\":\"$(day 5)\",\"merged_at\":null,\"updated_at\":\"$(day 4)\",\"user\":$user,\"labels\":[]},
+    {\"number\":42,\"title\":\"fix: old\",\"html_url\":\"u42\",\"created_at\":\"$(day 99)\",\"merged_at\":\"$(day 90)\",\"updated_at\":\"$(day 90)\",\"user\":$user,\"labels\":[]}]"
+  rest 'repos/acme/widgets/milestones?state=open&per_page=100' '[]'
+}
+
+collect_rest() {
+  PATH="$REST/bin:$PATH" run bash "$SCRIPT" collect --out "$OUT" --weeks 4 "$@"
+}
+
+@test "--repo は REST の gh api だけで集め、--from と同じ形の生 JSON にして集計する" {
+  setup_rest
+  collect_rest --repo acme/widgets
+  [ "$status" -eq 0 ]
+  # gh の呼び出しはすべて api（GraphQL を使う gh repo / gh issue / gh pr を呼ばない）
+  run grep -cv '^api ' "$REST/calls"
+  [ "$output" = "0" ]
+  [ "$(data '.repo')" = '{"name_with_owner":"acme/widgets","url":"https://github.com/acme/widgets","description":"","default_branch":"main"}' ]
+  # 件数は search/issues の total_count。issues の一覧に混ざる PR は issue に数えない
+  [ "$(data '[.kpi.open_issues, .kpi.open_prs]')" = "[5,2]" ]
+  [ "$(data '[.kpi.opened_issues, .kpi.closed_issues, .kpi.closed_not_planned]')" = "[2,1,1]" ]
+  # merge した PR は期間内に merge したものだけ（merge せず close・期間前の merge は外す）。bot は user.type で見分ける
+  [ "$(data '[.kpi.merged_prs, .kpi.merged_prs_bot]')" = "[1,1]" ]
+}
+
+@test "--repo の open PR は mergeable・check・review を REST から読んで段階を決める" {
+  setup_rest
+  collect_rest --repo acme/widgets
+  [ "$status" -eq 0 ]
+  # #30: mergeable=false と失敗した check-run → 止まっている。#32: check は成功、最後の review が変更要求
+  [ "$(data '[.open_prs[] | {number, stage, reasons}]')" = '[{"number":32,"stage":"changes_requested","reasons":[]},{"number":30,"stage":"blocked","reasons":["conflict","ci_failing"]}]' ]
+}
+
+@test "--repo を省くと repos/{owner}/{repo} で cwd の repo を解決する" {
+  setup_rest
+  rest 'repos/{owner}/{repo}' '{"full_name":"acme/widgets"}'
+  collect_rest
+  [ "$status" -eq 0 ]
+  [ "$(head -1 "$REST/calls")" = 'api repos/{owner}/{repo} --jq .full_name' ]
+  [ "$(data '.repo.name_with_owner')" = '"acme/widgets"' ]
+}
+
+@test "--repo の GET が 1 つでも失敗したら exit 3 で data.json を書かない" {
+  setup_rest
+  rm "$REST/$(printf '%s' 'repos/acme/widgets/pulls/32/reviews?per_page=100&page=1' | tr -c 'A-Za-z0-9' '_')"
+  collect_rest --repo acme/widgets
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"PR #32 の review の取得に失敗しました"* ]]
+  [ ! -e "$OUT/data.json" ]
 }

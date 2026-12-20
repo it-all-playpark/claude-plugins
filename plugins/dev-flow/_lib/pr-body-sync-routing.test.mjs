@@ -94,7 +94,7 @@ test('[pr-body-sync-routing] 既定 run: closes-check / closes-recheck / closes-
   // PR phase の spawn は PR 作成 proxy だけで、PR body を読み直す spawn を持たない
   const prPhase = calls.filter((c) => c.opts?.phase === 'PR');
   assert.deepEqual(prPhase.map((c) => c.label), ['pr#1'], `PR phase の spawn: ${prPhase.map((c) => c.label).join(', ')}`);
-  assert.ok(!prPhase.some((c) => c.prompt.includes('--json body')), 'PR phase に gh pr view --json body が残っている');
+  assert.ok(!prPhase.some((c) => c.prompt.includes('--json body')), 'PR phase に PR 本文の読み取りが残っている');
 
   const facts = calls.filter((c) => c.label === 'merge-tier-facts');
   assert.equal(facts.length, 1);
@@ -119,8 +119,8 @@ test('[pr-body-sync-routing] Closes 欠落 → Merge tier の closes-reinject 1 
   assert.equal(reinject[0].agentType, 'dev-flow:dev-runner-haiku');
   assert.equal(reinject[0].opts.phase, 'Merge tier');
   assert.ok(calls.indexOf(reinject[0]) > calls.findIndex((c) => c.label === 'merge-tier-facts'), 'closes-reinject は merge-tier-facts の後');
-  assert.ok(reinject[0].prompt.includes('gh pr edit 1'), 'closes-reinject prompt に gh pr edit 1 が無い');
-  assert.ok(reinject[0].prompt.includes('--body-file /tmp/wt/.devflow-tmp/pr-body-reinject.md'), 'closes-reinject prompt に --body-file 指示が無い');
+  assert.ok(reinject[0].prompt.includes('gh api -X PATCH repos/'), 'closes-reinject prompt に本文の PATCH が無い');
+  assert.ok(reinject[0].prompt.includes('/pulls/1 -F body=@/tmp/wt/.devflow-tmp/pr-body-reinject.md'), 'closes-reinject prompt に -F body=@ 指示が無い');
   assert.ok(reinject[0].prompt.includes('<<<PR_BODY_BEGIN>>>'), 'closes-reinject prompt に PR_BODY delimiter が無い');
   assert.ok(reinject[0].prompt.includes('Closes #1\n<<<PR_BODY_END>>>'), 'closes-reinject prompt の本文が Closes #1 で終わらない');
   assert.ok(reinject[0].prompt.includes(CLOSES_CHECK), `再投入後の Closes 再確認（pr-closes-check）が同じ spawn に無い:\n${reinject[0].prompt}`);
@@ -197,7 +197,7 @@ test('[pr-body-sync-routing] ac-checkbox-sync 後に Closes 欠落 → 再投入
 
 // ---- 6. AC checkbox 同期: fix 適用 + lgtm 終端 + Final AC reconcile reverified ----
 
-test('[pr-body-sync-routing] fix 適用 + lgtm + Final AC reconcile reverified → ac-checkbox-sync が PR body を再生成して gh pr edit', async () => {
+test('[pr-body-sync-routing] fix 適用 + lgtm + Final AC reconcile reverified → ac-checkbox-sync が PR body を再生成して本文を更新する', async () => {
   const { result, calls } = await run(
     {
       ...FINAL_SYNC,
@@ -217,8 +217,8 @@ test('[pr-body-sync-routing] fix 適用 + lgtm + Final AC reconcile reverified �
   assert.equal(sync[0].agentType, 'dev-flow:dev-runner-haiku');
   assert.equal(sync[0].opts.phase, 'Final reconcile');
   assert.ok(sync[0].prompt.includes('- [x] a\n- [ ] b'), `ac-checkbox-sync prompt に AC checkbox の充足状況が反映されていない:\n${sync[0].prompt}`);
-  assert.ok(sync[0].prompt.includes('gh pr edit 1'), 'ac-checkbox-sync prompt に gh pr edit 1 が無い');
-  assert.ok(sync[0].prompt.includes('--body-file /tmp/wt/.devflow-tmp/pr-body-final.md'), 'ac-checkbox-sync prompt に --body-file 指示が無い');
+  assert.ok(sync[0].prompt.includes('gh api -X PATCH repos/'), 'ac-checkbox-sync prompt に本文の PATCH が無い');
+  assert.ok(sync[0].prompt.includes('/pulls/1 -F body=@/tmp/wt/.devflow-tmp/pr-body-final.md'), 'ac-checkbox-sync prompt に -F body=@ 指示が無い');
   assert.ok(sync[0].prompt.includes('Closes #1'), 'ac-checkbox-sync prompt の本文に Closes #1 が無い');
   // 表は修正前の review の判定（既定応答は両 AC satisfied）ではなく finalAcResults で作る
   assert.deepEqual(acTable(bodyOf(sync[0])), ['| AC-1 | — | ✅ | ok |', '| AC-2 | — | ❌ | ng |']);
@@ -234,7 +234,7 @@ test('[pr-body-sync-routing] 判定が得られない run（review の判定な�
   assert.equal(result?.final_ac_reconcile, 'unavailable');
   assert.equal(result?.ac_judged_by, null);
   assert.equal(calls.filter((c) => c.label === 'ac-checkbox-sync').length, 0);
-  assert.equal(calls.filter((c) => c.prompt.includes('gh pr edit')).length, 0, 'PR 本文を書き換える spawn が無い');
+  assert.equal(calls.filter((c) => c.prompt.includes('gh api -X PATCH')).length, 0, 'PR 本文を書き換える spawn が無い');
   assert.equal(result?.pr_body_synced, null);
   assert.deepEqual(acTable(bodyOf(calls.find((c) => c.label === 'pr#1'))), UNVERIFIED_ROWS);
   assert.ok(!calls.find((c) => c.label === 'post-summary').prompt.includes(PR_BODY_STALE_NOTE));
@@ -252,7 +252,7 @@ test('[pr-body-sync-routing] fixes_applied>0 + lgtm + Final AC reconcile unavail
   assert.deepEqual(acTable(body), STALE_ROWS);
   assert.ok(body.includes('- [ ] a\n- [ ] b'), `修正前の checkbox が残っている:\n${body}`);
   assert.ok(!body.includes('✅') && !body.includes('❌'), `修正前の ✅ / ❌ が残っている:\n${body}`);
-  assert.ok(sync[0].prompt.includes('gh pr edit 1'));
+  assert.ok(sync[0].prompt.includes('gh api -X PATCH repos/'));
   assert.equal(result?.pr_body_synced, true);
 });
 

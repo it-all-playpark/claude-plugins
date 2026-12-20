@@ -33,7 +33,7 @@
 
 // mergeTierFactsPrompt({ wt, base, pr, repo, issue }): 統合 exec-proxy の prompt。
 // subagent は merge-tier-facts を bare 単文で 1 回実行して stdout を返すだけ。PR の読み取り（mergeable・
-// mergeStateStatus・headRefOid・statusCheckRollup・本文の Closes 有無）はスクリプトが自分で gh pr view を 1 回
+// mergeStateStatus・headRefOid・statusCheckRollup・本文の Closes 有無）はスクリプトが自分で snapshot（gh-rest.sh の pr-view。REST の GET）を 1 枚
 // 実行して取る（check-ci と同じ形）。gh の stdout を argv に写す段を持たないので、入力側の転写の破損で判定が変わらない。
 // base は origin/ 無しの branch 名を受け、prompt 側で origin/ を付ける（既存 call site と同じ）。
 export function mergeTierFactsPrompt({ wt, base, pr, repo, issue }) {
@@ -156,12 +156,13 @@ export const CLOSES_REINJECT = {
 
 // PR #<pr> の本文を run が決定論で組んだ prBody で上書きし、同じ spawn の中で pr-closes-check を
 // 実行して再投入後の Closes 有無を返させる（再確認のための別 spawn を持たない）。本文は Write で
-// `.devflow-tmp/pr-body-reinject.md` へ verbatim 保存し、bare 単文の gh pr edit --body-file で渡す。
-// pr-closes-check は gh pr view を 1 回実行して本文を true / false に畳み、本文そのものは stdout に出さない
+// `.devflow-tmp/pr-body-reinject.md` へ verbatim 保存し、bare 単文の gh api（PATCH repos/<repo>/pulls/<N>、-F body=@<file>）で渡す。
+// pr-closes-check は PR を 1 回読んで本文を true / false に畳み、本文そのものは stdout に出さない
 // （本文を haiku に転写させると転写のゆれで Closes 行を見落とし偽の pr_closes_missing HOLD を出す。issue #713）。
 export function closesReinjectPrompt({ wt, pr, repo, issue, prBody }) {
   const bodyFile = `${wt}/.devflow-tmp/pr-body-reinject.md`;
   const repoArg = repo ? ` --repo ${repo}` : '';
+  const apiRepo = repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
   const bare = '（cd 前置・bash 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止）';
   return `## Objective\n`
     + `PR #${pr} の本文を渡された内容で上書きし、上書き後の本文に Closes #${Number(issue)} があるかを返す。\n\n`
@@ -170,7 +171,7 @@ export function closesReinjectPrompt({ wt, pr, repo, issue, prBody }) {
     + `\`${bodyFile}\` へ保存せよ。\n`
     + `<<<PR_BODY_BEGIN>>>\n${prBody}<<<PR_BODY_END>>>\n\n`
     + `## Steps\n`
-    + `1. \`gh pr edit ${pr}${repoArg} --body-file ${bodyFile}\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ${bare}。`
+    + `1. \`gh api -X PATCH ${apiRepo}/pulls/${pr} -F body=@${bodyFile} --silent\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ${bare}。`
     + `失敗したら手順 2 へ進まず \`{"edited": false, "error": "<stderr の要約>"}\` を返せ。\n`
     + `2. \`pr-closes-check --pr ${pr}${repoArg} --issue ${Number(issue)}\` を先頭トークンが pr-closes-check の bare 単文で 1 回だけ実行せよ${bare}。\n`
     + `3. \`{"edited": true, "closes": "<手順2の stdout（true または false）をそのまま>"}\` を返せ。`

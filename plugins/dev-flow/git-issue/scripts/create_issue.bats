@@ -98,16 +98,17 @@ setup() {
 #   api repos/.../milestones?... → $GH_STUB_MILESTONES（無ければ []）
 #   api repos/.../issues/N → {"id": N+9000}（GH_STUB_MISSING に含む番号は 404）
 #   api --method POST .../dependencies/blocked_by → 成功（GH_STUB_DEP_FAIL で失敗）
-#   issue view → $GH_STUB_ISSUE_JSON の中身（analyze-issue.sh に読ませる issue JSON）
+#   GH_STUB_ISSUE_JSON があれば api の GET → その issue view 形 JSON から作った REST 応答（gh-rest-stub.sh。analyze-issue.sh が gh-rest.sh 経由で読む）
 # 起票の呼び出しは $GH_LOG で '^api --method POST [^ ]*/issues --input ' に当たる（CREATE_RE）
 CREATE_RE='^api --method POST [^ ]*/issues --input '
 use_gh_stub() {
     local bin="$BATS_TEST_TMPDIR/bin"
     mkdir -p "$bin"
+    export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
     cat >"$bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
-[[ "$1 $2" == "issue view" ]] && { cat "$GH_STUB_ISSUE_JSON"; exit 0; }
+[[ -n "${GH_STUB_ISSUE_JSON:-}" && "$1" == "api" && "$2" != "--method" ]] && GH_STUB_STDOUT="$GH_STUB_ISSUE_JSON" exec bash "$GH_REST_STUB" "$@"
 [[ "$1" == "api" ]] || { echo "unexpected gh call: $*" >&2; exit 1; }
 if [[ "$2" == "--method" ]]; then
     case "$4" in
@@ -354,7 +355,7 @@ write_human_body() {
     [ "$status" -eq 0 ]
     ! grep -vq '^api ' "$GH_LOG"
     [ "$(jq -c '{labels, assignees, milestone}' "$SENT_PAYLOAD")" = '{"labels":["bug","ops"],"assignees":["alice"],"milestone":7}' ]
-    diff <(cat "$BODY") "$SENT_BODY"
+    diff "$BODY" "$SENT_BODY"
 }
 
 @test "(13c) --milestone の名前が無い -> exit 1、起票しない" {

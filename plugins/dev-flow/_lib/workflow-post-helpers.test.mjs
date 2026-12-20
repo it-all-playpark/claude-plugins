@@ -9,7 +9,7 @@
 // (削除) L104 'shell（echo/printf/heredoc 等）へ' — 唯一の assert だった test ごと削除
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { bodySaveInstr, ghBareStepInstr, POST_RESULT } from './workflow-post-helpers.mjs';
+import { bodySaveInstr, ghBareStepInstr, ghCommentCommand, POST_RESULT } from './workflow-post-helpers.mjs';
 
 const SAMPLE_BODY = '## PR サマリー\n\nこれはサンプル本文です。\n```js\nconst x = 1;\n```';
 const BODY_FILE = '/wt/.devflow-tmp/dev-flow-summary.md';
@@ -84,11 +84,22 @@ test('bodySaveInstr(saveDir) — mktemp を指示せず、固定ファイル名�
 // -----------------------------------------------------------------------
 
 test('ghBareStepInstr — コマンドを bare 単文 1 回・禁止句付きで指示する', () => {
-  const cmd = 'gh pr comment 5 --repo acme/skills --body-file /wt/.devflow-tmp/x.md';
+  const cmd = ghCommentCommand({ number: 5, repo: 'acme/skills', bodyFile: '/wt/.devflow-tmp/x.md' });
   assert.equal(
     ghBareStepInstr(cmd),
     `\`${cmd}\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ`
       + '（cd 前置・bash 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止）。\n',
+  );
+});
+
+test('ghCommentCommand — コメントは REST の POST（-F body=@<file>）で、repo が無ければ gh api の placeholder を使う', () => {
+  assert.equal(
+    ghCommentCommand({ number: 5, repo: 'acme/skills', bodyFile: '/wt/.devflow-tmp/x.md' }),
+    'gh api -X POST repos/acme/skills/issues/5/comments -F body=@/wt/.devflow-tmp/x.md --jq .html_url',
+  );
+  assert.equal(
+    ghCommentCommand({ number: 5, repo: null, bodyFile: '/wt/.devflow-tmp/x.md' }),
+    'gh api -X POST repos/{owner}/{repo}/issues/5/comments -F body=@/wt/.devflow-tmp/x.md --jq .html_url',
   );
 });
 

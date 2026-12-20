@@ -69,7 +69,7 @@ test('[routing] CI gate 通過後に mergeable が CONFLICTING なら conflict-r
   );
   const mg = calls.find((c) => c.label === 'mergeable-check#1');
   assert.equal(mg.agentType, 'dev-flow:dev-runner-haiku-ro');
-  assert.ok(mg.prompt.includes('gh pr view 5 --repo acme/skills --json mergeable,mergeStateStatus'), mg.prompt);
+  assert.ok(mg.prompt.includes('`gh api repos/acme/skills/pulls/5 --jq '), mg.prompt);
 
   const resolve = calls.find((c) => c.label === 'conflict-resolve#1');
   assert.equal(resolve.agentType, 'dev-flow:dev-runner-haiku');

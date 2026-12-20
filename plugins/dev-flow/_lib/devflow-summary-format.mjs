@@ -33,7 +33,7 @@ const DEFAULT_TIER_REASON = '標準 — 人間が LGTM して merge';
 // （evaluator-contract.test.mjs が pin）。
 const RESOLVED_ROWS_MAX = 30;
 export const RESOLVED_CELL_MAX = 200;
-// 判定の後に PR 本文を作り直す `gh pr edit` が失敗した run で「あなたが確かめること」に出す 1 行（本文は PR 作成時の「未検証」のまま）。
+// 判定の後に PR 本文を作り直す更新（gh api の PATCH pulls）が失敗した run で「あなたが確かめること」に出す 1 行（本文は PR 作成時の「未検証」のまま）。
 export const PR_BODY_STALE_NOTE = '⚠️ PR 本文: 「受入条件の結果」の表と checkbox が PR 作成時のまま（本文の更新に失敗）— AC の結果は本文ではなくこのコメントで確かめる';
 // 同じ run で PR 本文に構成の変化の図が載っているときの 1 行。図も PR 作成時の未照合のままで、最終 tree の構成とは限らない。
 export const PR_BODY_STALE_NOTE_WITH_DIAGRAM = '⚠️ PR 本文: 「受入条件の結果」の表と checkbox、「構成の変化」の図が PR 作成時のまま（本文の更新に失敗）— AC の結果は本文ではなくこのコメントで、構成は diff で確かめる';
@@ -251,7 +251,7 @@ function resolvedCell(v) {
  * @param {{source:string|null, status:string, commands:Array<{dir:string, full_command:string, files_command:string}>|null, sources:string[], error?:string|null}|null|undefined} [opts.testCommands] -
  *   Setup で解決したテストコマンドと解決元（dev-flow-test-commands の返り値。issue #1278）。「参考」に実行したコマンドと
  *   解決元（user 設定 / tests/run-*.sh / resolver と根拠のファイル）を 1 行出す（表示専用）
- * @param {boolean|null|undefined} [opts.prBodySynced] - 判定の後に PR 本文を作り直した `gh pr edit` の成否
+ * @param {boolean|null|undefined} [opts.prBodySynced] - 判定の後に PR 本文を作り直した更新（gh api の PATCH pulls）の成否
  *   （作り直さない run は null）。false のときだけ「あなたが確かめること」に、PR 本文の受入条件の結果が PR 作成時のままである旨を 1 行出す（表示専用）
  * @param {boolean|null|undefined} [opts.prBodyHasDiagram] - PR 本文に構成の変化の図が載っているか。true なら上の 1 行に図も PR 作成時のままである旨を含める
  * @param {string[]|null|undefined} [opts.reviewPoints] - dev-implementer が review_points[] で申告した、merge 前に人間が確かめる点
@@ -1357,7 +1357,7 @@ function holdReasonDisplay(code, ctx) {
     case 'pr_closes_missing':
       return {
         current: 'PR body に Closes 行が無い（merge しても issue が自動 close されない）',
-        action: `\`gh pr edit ${ctx.pr} --body-file <本文ファイル>\` で Closes 行を含む本文を再投入する`,
+        action: `\`gh api -X PATCH repos/{owner}/{repo}/pulls/${ctx.pr} -F body=@<本文ファイル>\` で Closes 行を含む本文を再投入する`,
         remedy: HOLD_REMEDY_FIX_PR,
       };
     case 'ci_checks_failed':

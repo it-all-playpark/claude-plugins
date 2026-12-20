@@ -8,7 +8,7 @@
 #      message の URL・絶対パス・hash・PR 番号・数値は <*> に置き換える（Drain 系）。
 #      error.category == "needs_clarification"（analyze ゲート等が人間の判断待ちで止めた設計どおりの停止）は
 #      dev-flow の欠陥ではないので signature にしない（1 signature = 1 issue で毎回起票されるのを防ぐ）。
-#      error.category == "pr_phase_failed"（PR phase の commit / push / gh pr create が失敗し、throw せずに終えた run）は
+#      error.category == "pr_phase_failed"（PR phase の commit / push / PR の作成が失敗し、throw せずに終えた run）は
 #      人間の回収が要る失敗なので abort と同じく signature にする（phase は PR）。
 #      merge tier が HOLD の dev-flow run（outcome は success）は、telemetry.hold_reason_codes のうち dev-flow 自身や
 #      実行環境の不具合で出る HOLD 理由を 1 つずつ signature にする（skill | hold | Merge tier | <code>）:

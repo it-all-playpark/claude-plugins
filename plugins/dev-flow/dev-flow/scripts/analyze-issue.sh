@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # analyze-issue.sh - Fetch a GitHub issue via `gh` and emit the analysis JSON
 #
-# The fetch lives INSIDE this script (bare `gh issue view <n> [--repo R] --json ...`,
-# stdout captured in-process, no file relay). The caller passes only the issue
-# number (+ optional --repo); it must NOT be asked to run `gh issue view ... > file`
-# itself: a redirect appended to `gh` changes the command's shape so the caller's
+# The fetch lives INSIDE this script (`gh-rest.sh issue-view <n> [--repo R] --json ...`:
+# REST GETs through `gh api`, because the gh porcelain uses GraphQL and a cloud
+# session rejects it; stdout captured in-process, no file relay). The caller passes
+# only the issue number (+ optional --repo); it must NOT be asked to run a gh fetch
+# redirected to a file itself: a redirect appended to `gh` changes the command's shape so the caller's
 # environment no longer recognises it as the registered bare `gh` form, and the
 # fetch then fails on `~/.config/gh` access. This script's own bare name is what
 # the caller's environment recognises, so the in-process `gh` inherits that.
@@ -57,7 +58,7 @@ done
 # violation, not as "no comments"), so keep `comments` and `author` in it.
 require_cmd "gh" "GitHub CLI (gh) not installed. Install: brew install gh"
 GH_JSON_FIELDS="body,title,labels,assignees,milestone,state,comments,author,updatedAt"
-GH_ARGS=(issue view "$ISSUE_NUMBER")
+GH_ARGS=(issue-view "$ISSUE_NUMBER")
 [[ -n "$REPO" ]] && GH_ARGS+=(--repo "$REPO")
 GH_ARGS+=(--json "$GH_JSON_FIELDS")
 # stderr is captured separately (not merged into stdout) so a gh warning printed
@@ -65,9 +66,9 @@ GH_ARGS+=(--json "$GH_JSON_FIELDS")
 # surfaces gh's own error text in the die_json message.
 GH_STDERR_FILE=$(mktemp "${TMPDIR:-/tmp}/analyze-issue-gh-XXXXXX")
 trap 'rm -f "$GH_STDERR_FILE"' EXIT
-if ! ISSUE_JSON=$(gh "${GH_ARGS[@]}" 2>"$GH_STDERR_FILE"); then
+if ! ISSUE_JSON=$(bash "$SCRIPT_DIR/../../_shared/scripts/gh-rest.sh" "${GH_ARGS[@]}" 2>"$GH_STDERR_FILE"); then
     GH_STDERR=$(tr '\n' ' ' <"$GH_STDERR_FILE")
-    die_json "gh issue view ${ISSUE_NUMBER}${REPO:+ (--repo $REPO)} failed: ${GH_STDERR:-exit non-zero}"
+    die_json "gh-rest issue-view ${ISSUE_NUMBER}${REPO:+ (--repo $REPO)} failed: ${GH_STDERR:-exit non-zero}"
 fi
 
 # Extract fields
@@ -95,7 +96,7 @@ ISSUE_UPDATED_AT=$(echo "$ISSUE_JSON" | jq -r '.updatedAt // ""')
 # Fail closed when the fetched issue JSON has no well-typed "comments" array. This is
 # NOT the same case as "issue has zero comments" — gh's `--json ...,comments` always
 # emits `"comments":[]` for a comment-free issue, so a missing/wrong-typed key means the
-# in-process `gh issue view --json ...` fetch omitted the `comments` field (or produced a
+# in-process `gh-rest.sh issue-view --json ...` fetch omitted the `comments` field (or produced a
 # malformed shape), not that there genuinely are none. Previously `(.comments // [])`
 # treated that ambiguous case as comment_count=0 and let the --contract fast path stay
 # eligible:true with nothing to reconcile against the body — silently reproducing the

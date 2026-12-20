@@ -1,15 +1,15 @@
 // Regression test (issue #712): コメント投稿 prompt が mktemp を指示せず、固定パスへの Write と
-// gh の bare 単文 1 回実行（--repo 付き）を指示することを VM 挙動で保証する。
+// gh の bare 単文 1 回実行（repo 付きの gh api）を指示することを VM 挙動で保証する。
 //
 // 問題: bodySaveInstr が `mktemp` → Write tool を指示していたため、mktemp が作った既存ファイルへの
-//       Write が「未 Read」で必ず拒否され、agent が heredoc へ逸れた上に `gh pr comment ... && echo`
+//       Write が「未 Read」で必ず拒否され、agent が heredoc へ逸れた上に `gh ... && echo`
 //       と連結して投稿に失敗した（PR #711）。posted:false は fail-open の log 1 行だけで人間が気づけない。
 //
 // 検証:
 //   (a-static) bodySaveInstr の canonical に `mktemp` が現れない（2 workflow の全呼び出し元をまとめて pin）。
 //       2 workflow 全文に旧形式 `mktemp /tmp/` も現れない
 //   (b) 投稿 prompt 2 箇所（dev-flow post-summary / pr-iterate post-summary）が
-//       mktemp を含まず、bare 単文の禁止句と `--repo <REPO>` 付きの gh コマンドを渡す
+//       mktemp を含まず、bare 単文の禁止句と repo 付きの gh コマンド（repos/<REPO>/...）を渡す
 //   (c) dev-flow / pr-iterate は worktree の `.devflow-tmp/` 固定パスへ保存させる
 
 import { test } from 'vitest';
@@ -62,26 +62,26 @@ test('[comment-post] (a-static) dev-flow.js / pr-iterate.js 全文に `mktemp /t
 });
 
 // (b)(c) dev-flow post-summary
-test('[comment-post] dev-flow.js post-summary: mktemp 不在・.devflow-tmp 固定パス・bare 単文・--repo 付き gh pr comment', async () => {
+test('[comment-post] dev-flow.js post-summary: mktemp 不在・.devflow-tmp 固定パス・bare 単文・repo 付きのコメント POST', async () => {
   const { calls } = await runDevFlow();
   const post = calls.find((c) => c.label === 'post-summary');
   assert.ok(post, 'post-summary が呼ばれていない');
   assert.doesNotMatch(post.prompt, /mktemp/);
   assert.ok(post.prompt.includes('保存先は固定パス `/tmp/wt/.devflow-tmp/dev-flow-summary.md`'), `固定パス指示が無い:\n${post.prompt.slice(0, 400)}`);
   assert.ok(
-    post.prompt.includes(`\`gh pr comment 1 --repo acme/skills --body-file /tmp/wt/.devflow-tmp/dev-flow-summary.md\` を${BARE_RULE}`),
-    `--repo 付き bare 単文の gh pr comment 指示が無い:\n${post.prompt}`,
+    post.prompt.includes(`\`gh api -X POST repos/acme/skills/issues/1/comments -F body=@/tmp/wt/.devflow-tmp/dev-flow-summary.md --jq .html_url\` を${BARE_RULE}`),
+    `repo 付き bare 単文のコメント POST の指示が無い:\n${post.prompt}`,
   );
 });
 
 // (b)(c) pr-iterate post-summary
-test('[comment-post] pr-iterate.js post-summary: mktemp 不在・.devflow-tmp 固定パス・bare 単文・--repo 付き gh pr comment', async () => {
+test('[comment-post] pr-iterate.js post-summary: mktemp 不在・.devflow-tmp 固定パス・bare 単文・repo 付きのコメント POST', async () => {
   const post = (await runPrIterate()).find((c) => c.label === 'post-summary');
   assert.ok(post, 'post-summary が呼ばれていない');
   assert.doesNotMatch(post.prompt, /mktemp/);
   assert.ok(post.prompt.includes('保存先は固定パス `/tmp/wt/.devflow-tmp/pr-iterate-summary-5.md`'), `固定パス指示が無い:\n${post.prompt.slice(0, 400)}`);
   assert.ok(
-    post.prompt.includes(`\`gh pr comment 5 --repo acme/skills --body-file /tmp/wt/.devflow-tmp/pr-iterate-summary-5.md\` を${BARE_RULE}`),
-    `--repo 付き bare 単文の gh pr comment 指示が無い:\n${post.prompt}`,
+    post.prompt.includes(`\`gh api -X POST repos/acme/skills/issues/5/comments -F body=@/tmp/wt/.devflow-tmp/pr-iterate-summary-5.md --jq .html_url\` を${BARE_RULE}`),
+    `repo 付き bare 単文のコメント POST の指示が無い:\n${post.prompt}`,
   );
 });

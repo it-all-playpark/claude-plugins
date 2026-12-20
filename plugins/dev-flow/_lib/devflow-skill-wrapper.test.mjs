@@ -247,16 +247,16 @@ test('[devflow-skill-wrapper] Workflow args に旧形式 base を渡さない', 
 });
 
 // (l) PR phase 失敗（issue #823）: run は throw せず error_category=pr_phase_failed で返る。wrapper は返り値の
-//     issue_comment を Write で .devflow-tmp に保存し、top-level の bare `gh issue comment --body-file` で issue に投稿する。
+//     issue_comment を Write で .devflow-tmp に保存し、top-level の bare `gh api -X POST …/issues/<issue>/comments -F body=@<file>` で issue に投稿する。
 //     回収コマンドは .devflow-tmp に保存済みの commit message / PR body を使い、wrapper は push / PR 作成を再試行しない。
-test('[devflow-skill-wrapper] PR phase 失敗（pr_phase_failed）は issue_comment を bare gh issue comment で issue に投稿し、push / PR 作成を再試行しない', () => {
+test('[devflow-skill-wrapper] PR phase 失敗（pr_phase_failed）は issue_comment を bare gh api の POST で issue に投稿し、push / PR 作成を再試行しない', () => {
   const start = src.indexOf('## PR phase 失敗の扱い');
   assert.ok(start >= 0, 'dev-flow/SKILL.md に `## PR phase 失敗の扱い` 節が無い');
   const section = src.slice(start, src.indexOf('\n## ', start + 1));
   for (const s of [
     'pr_phase_failed', 'issue_comment', 'Write tool', '.devflow-tmp/pr-phase-failure-comment.md',
-    'bare 単文 `gh issue comment <issue> --repo <repo> --body-file', 'committed', 'failed_step',
-    'git push origin HEAD', 'gh pr create --draft --body-file .devflow-tmp/pr-body.md', '/pr-iterate <N>',
+    'bare 単文 `gh api -X POST repos/<repo>/issues/<issue>/comments -F body=@', 'committed', 'failed_step',
+    'git push origin HEAD', '-F draft=true -F body=@.devflow-tmp/pr-body.md', '/pr-iterate <N>',
     '.devflow-tmp/commit-msg.txt', '再生成しない', '再試行せず',
   ]) {
     assert.ok(section.includes(s), `dev-flow/SKILL.md「PR phase 失敗の扱い」節に '${s}' が無い`);

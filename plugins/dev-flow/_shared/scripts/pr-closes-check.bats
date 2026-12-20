@@ -4,7 +4,7 @@ bats_require_minimum_version 1.5.0
 # Tests for _shared/scripts/pr-closes-check.sh (issue #1311)
 #
 # Strategy: PATH 先頭の gh スタブ (受けた argv を GH_STUB_LOG に 1 行ずつ記録し、GH_STUB_RESPONSE の fixture JSON を
-# 返す。GH_STUB_EXIT を設定するとその exit code で落ちる) で `gh pr view --json body` の応答を差し替え、stdout が
+# 返す。GH_STUB_EXIT を設定するとその exit code で落ちる) で gh-rest.sh が読む `gh api repos/<repo>/pulls/<N>`（REST の GET）の応答を差し替え、stdout が
 # true / false の 1 語だけで、取得失敗・引数不正は stdout を空のまま非 0 exit になることを確かめる。
 
 setup() {
@@ -36,20 +36,20 @@ teardown() {
 }
 
 write_body() {
-    jq -nc --arg body "$1" '{body: $body}' > "$GH_STUB_RESPONSE"
+    jq -nc --arg body "$1" '{number: 5, body: $body, head: {ref: "h"}, base: {ref: "main"}}' > "$GH_STUB_RESPONSE"
 }
 
 gh_call_count() {
     if [[ -f "$GH_STUB_LOG" ]]; then wc -l < "$GH_STUB_LOG" | tr -d ' '; else echo 0; fi
 }
 
-@test "本文に Closes #824 -> stdout は true だけ (本文を出さない)、gh は pr view 5 --repo o/r --json body で 1 回" {
+@test "本文に Closes #824 -> stdout は true だけ (本文を出さない)、gh は repos/o/r/pulls/5 の GET 1 回" {
     write_body "$(printf 'Secret summary line\n\nCloses #824\n')"
     run --separate-stderr bash "$SCRIPT" --pr 5 --repo o/r --issue 824
     [ "$status" -eq 0 ]
     [ "$output" = "true" ]
     [ "$(gh_call_count)" = "1" ]
-    [ "$(cat "$GH_STUB_LOG")" = "pr view 5 --repo o/r --json body" ]
+    [ "$(cat "$GH_STUB_LOG")" = "api repos/o/r/pulls/5" ]
 }
 
 @test "本文が Closes #8240 だけ -> stdout は false" {
@@ -59,12 +59,12 @@ gh_call_count() {
     [ "$output" = "false" ]
 }
 
-@test "--repo 省略 -> gh の argv に --repo を付けない" {
+@test "--repo 省略 -> GET は repos/{owner}/{repo} の placeholder を使う" {
     write_body "Closes #824"
     run --separate-stderr bash "$SCRIPT" --pr 5 --issue 824
     [ "$status" -eq 0 ]
     [ "$output" = "true" ]
-    [ "$(cat "$GH_STUB_LOG")" = "pr view 5 --json body" ]
+    [ "$(cat "$GH_STUB_LOG")" = 'api repos/{owner}/{repo}/pulls/5' ]
 }
 
 @test "gh が失敗 -> stdout は空で非 0 exit (false と同一視しない)" {
@@ -75,7 +75,7 @@ gh_call_count() {
     [[ "$stderr" == *"HTTP 404"* ]]
 }
 
-@test "gh の応答に文字列の body が無い -> stdout は空で非 0 exit" {
+@test "gh の応答が PR の形でない -> stdout は空で非 0 exit" {
     printf '{"body":null}\n' > "$GH_STUB_RESPONSE"
     run --separate-stderr bash "$SCRIPT" --pr 5 --repo o/r --issue 824
     [ "$status" -ne 0 ]

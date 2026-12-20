@@ -29,7 +29,7 @@ async function run({ priorSummary, caller = 'standalone', overrides = {} }) {
 
 const notices = (calls) => calls.filter((c) => c.label === 'post-rereview-notice');
 
-test('[issue #1065] 最後の終端サマリーの head が食い違えば、最初の review の前に再 review 中コメントを gh pr comment --body-file で投稿する', async () => {
+test('[issue #1065] 最後の終端サマリーの head が食い違えば、最初の review の前に再 review 中コメントを gh api の POST（-F body=@<file>）で投稿する', async () => {
   const { result, error, calls } = await run({ priorSummary: { source: 'pr-iterate', url: PRIOR_URL, head_sha: OLD_HEAD, head_mismatch: true } });
   assert.equal(error, null, `error: ${error?.message}`);
   assert.equal(result?.status, 'lgtm');
@@ -41,8 +41,8 @@ test('[issue #1065] 最後の終端サマリーの head が食い違えば、最
   const p = posted[0].prompt;
   assert.ok(p.includes(`head \`${HEAD}\` で再 review 中。${PRIOR_URL} の結論`), `今の head と古いサマリーの URL が無い: ${p.slice(0, 1500)}`);
   assert.ok(p.includes('この head に当てはまらない'), p.slice(0, 1500));
-  assert.ok(p.includes('gh pr comment 5 --repo acme/skills --body-file /repo-wt/pr-5/.devflow-tmp/pr-iterate-rereview-5.md'), `起動形が gh の bare 単文 + --body-file でない: ${p.slice(0, 1500)}`);
-  assert.ok(!/gh pr comment[^\n]*--edit-last|gh api/.test(p), '古いサマリーを編集しない（新しいコメントを足すだけ）');
+  assert.ok(p.includes('`gh api -X POST repos/acme/skills/issues/5/comments -F body=@/repo-wt/pr-5/.devflow-tmp/pr-iterate-rereview-5.md --jq .html_url`'), `起動形が gh の bare 単文 + -F body=@ でない: ${p.slice(0, 1500)}`);
+  assert.ok(!/--edit-last|-X (PATCH|DELETE)|issues\/comments\//.test(p), '古いサマリーを編集しない（新しいコメントを足すだけ）');
 
   // 終端サマリーの marker には、この run が結論を出した head が載る
   const summary = calls.find((c) => c.label === 'post-summary');

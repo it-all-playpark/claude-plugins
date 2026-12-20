@@ -2,7 +2,7 @@
 name: security-codex-relay
 description: |
   Bash-only exec-proxy for pr-iterate's adversarial security review: runs
-  exactly one of gh pr view / git fetch / security-review-scope /
+  exactly one of gh api (GET pulls/<pr>) / git fetch / security-review-scope /
   security-review-codex-prep / the fixed codex exec /
   security-review-codex-result as given and returns the JSON the prompt asks
   for. A PreToolUse hook denies every other Bash command and every return value
@@ -30,7 +30,7 @@ Codex 経路の run はさらに prep・codex の起動・結果の判定もこ�
 
 この agent の Bash は `hooks/pretool-codex-invocation-guard.sh` が次の固定形だけに限る（それ以外は拒否される）:
 
-- `gh pr view <pr> --repo <owner>/<name> --json baseRefOid,headRefOid`
+- `gh api repos/<owner>/<name>/pulls/<pr> --jq '{baseRefOid: .base.sha, headRefOid: .head.sha}'`
 - `git fetch origin <base> refs/pull/<pr>/head`
 - `security-review-scope <worktree> <base の sha> <head の sha> --save-diff`
 - `security-review-codex-prep <保存先> <sha> <pr>[ --verify-from <前回の保存先>]`

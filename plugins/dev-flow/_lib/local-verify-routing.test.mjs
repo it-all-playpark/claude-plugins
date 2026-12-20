@@ -75,7 +75,7 @@ test('[local-verify-routing] (P) exit 0 → ci の AC を satisfied（HOLD し�
   assert.ok(calls.find((c) => c.label === 'local-verify-start#1').prompt.endsWith(` --config-pct ${localVerifyConfigArg(LOCAL_VERIFY)}`));
   assert.equal(result.ci_verify, null);
 
-  assert.ok(calls.find((c) => c.label === 'pr#1').prompt.includes('--label "full-ci"'), 'ローカルで satisfied でも PR に label は付ける');
+  assert.ok(calls.find((c) => c.label === 'pr#1').prompt.includes('/issues/<N>/labels -f "labels[]=full-ci"`'), 'ローカルで satisfied でも PR に label は付ける');
   assert.equal(iterateArgs.length, 1);
   assert.deepEqual(iterateArgs[0].ci_verify, { label: 'full-ci', checks: ['e2e'], wait_ceiling_seconds: 1500, wait: false });
 

@@ -7,7 +7,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { makePrIterateSandbox, runWorkflowCapture, assertNoCrash, ciCounts, securityScopeResponse } from './test-helpers/vm-sandbox.mjs';
-import { mergeableObservation, mergeableAfterAttempt, mergeableCheckPrompt } from './conflict-autoresolve.mjs';
+import { spawnSync } from 'node:child_process';
+import { mergeableObservation, mergeableAfterAttempt, mergeableCheckPrompt, MERGEABLE_CHECK_JQ } from './conflict-autoresolve.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/pr-iterate.js'), 'utf8');
@@ -174,10 +175,25 @@ test('[hold-recovery] mergeable_conflicting は mergeable-check の観測と自�
   assert.deepEqual(pushFailed.rows, ['- `mergeable_conflicting` — ❔ 未確認 — conflict の確認: conflicting — 観測した head が終端 head と同じか確かめられない']);
 });
 
-test('[hold-recovery] mergeable-check#i の prompt は同じ gh pr view で head も読む', () => {
+test('[hold-recovery] mergeable-check#i の prompt は同じ GET で head も読む', () => {
   const prompt = mergeableCheckPrompt({ pr: 5, repo: 'acme/skills' });
-  assert.ok(prompt.includes('`gh pr view 5 --repo acme/skills --json mergeable,mergeStateStatus,headRefOid`'), prompt);
+  assert.ok(prompt.includes('`gh api repos/acme/skills/pulls/5 --jq ') && prompt.includes('headRefOid: .head.sha}'), prompt);
   assert.ok(prompt.includes('"headRefOid": string'), prompt);
+  // --repo の無い run は gh api の placeholder
+  assert.ok(mergeableCheckPrompt({ pr: 5, repo: null }).includes('`gh api repos/{owner}/{repo}/pulls/5 --jq '));
+});
+
+test('[hold-recovery] mergeable-check#i の jq は REST の pulls の応答を mergeableObservation が読む語に写す', () => {
+  const read = (pull) => {
+    const r = spawnSync('jq', ['-c', MERGEABLE_CHECK_JQ], { input: JSON.stringify({ head: { sha: HEAD1 }, ...pull }), encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.deepEqual(read({ mergeable: true, mergeable_state: 'clean' }), { mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: HEAD1 });
+  assert.deepEqual(read({ mergeable: false, mergeable_state: 'dirty' }), { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', headRefOid: HEAD1 });
+  assert.deepEqual(read({ mergeable: null, mergeable_state: 'unknown' }), { mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN', headRefOid: HEAD1 });
+  assert.deepEqual(mergeableObservation(read({ mergeable: false, mergeable_state: 'dirty' })), { state: 'conflicting', head: HEAD1 });
+  assert.deepEqual(mergeableObservation(read({ mergeable: true, mergeable_state: 'clean' })), { state: 'clean', head: HEAD1 });
 });
 
 test('[hold-recovery] mergeableObservation / mergeableAfterAttempt の写像', () => {

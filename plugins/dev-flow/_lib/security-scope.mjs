@@ -39,7 +39,7 @@ export function securityScopePrompt({ worktree, base, head = null, saveDiff = fa
 
 // Codex 経路の run が review する head と base は、GitHub の PR の値で決める。手元の HEAD・origin/<base> は PR の worktree で動く
 // fix#i や commit-ensure#i（PR の CLAUDE.md を受け取り得る）が push しない commit や ref の書き換えで変えられるので、基準にしない。
-// sha は security-codex-relay が bare の gh で取り（hook が返り値を stdout に縛る）、object は同じ中継の git fetch で取る。
+// sha は security-codex-relay が bare の gh api（REST の GET）で取り（hook が返り値を stdout に縛る）、object は同じ中継の git fetch で取る。
 export const SECURITY_PR_HEAD_SCHEMA = {
   type: 'object',
   properties: {
@@ -52,11 +52,16 @@ export const SECURITY_PR_HEAD_SCHEMA = {
 
 export const SECURITY_PR_HEAD_RELAY_FAILED = { ok: false, error: 'relay_failed' };
 
+// REST の pulls の応答（GraphQL を使わない gh api の GET）から head と base の sha を取る jq。base は pulls の base.sha
+// （PR 側の更新時点の base。今の tip より古いことがある）: scope は <base>...<head> の merge-base からの diff を取るので、古い base は
+// review する diff を広げる側にしか働かない。hooks/pretool-codex-invocation-guard.sh の PR_HEAD_RE と同じ文字列にする。
+export const SECURITY_PR_HEAD_JQ = '{baseRefOid: .base.sha, headRefOid: .head.sha}';
+
 export function securityPrHeadPrompt({ pr, repo }) {
   return '次のコマンドを 1 回だけ実行し、**stdout の JSON object をそのまま** 返せ（判定・要約・脚色をしない。'
     + `exit 非0・stdout 空・JSON 不正なら ${JSON.stringify(SECURITY_PR_HEAD_RELAY_FAILED)} で返せ）。先頭トークンが gh の単文で実行し、cd 前置・`
     + '`bash` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは付けない:\n'
-    + `gh pr view ${pr} --repo ${repo} --json baseRefOid,headRefOid`;
+    + `gh api repos/${repo}/pulls/${pr} --jq '${SECURITY_PR_HEAD_JQ}'`;
 }
 
 // 返り値は SECURITY_CODEX_RUN_SCHEMA の {"done":true} だけ（fetch の成否は scope が sha の object を読めるかで決まる）

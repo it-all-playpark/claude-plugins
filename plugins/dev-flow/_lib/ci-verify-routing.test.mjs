@@ -60,7 +60,7 @@ test('[ci-verify-routing] (L) ci の AC がある run は PR に label を付け
     iterate: { ci_verify: { status: 'passed', checks: ['e2e'], urls: [E2E_LINK] } },
   });
   const prCall = calls.find((c) => c.label === 'pr#1');
-  assert.ok(prCall.prompt.includes('--label "full-ci"'), `gh pr create に label を付ける: ${prCall.prompt}`);
+  assert.ok(prCall.prompt.includes('/issues/<N>/labels -f "labels[]=full-ci"`'), `作成した PR に label を付ける: ${prCall.prompt}`);
   assert.equal(iterateArgs.length, 1);
   assert.deepEqual(iterateArgs[0].ci_verify, { label: 'full-ci', checks: ['e2e'], wait_ceiling_seconds: 1500 });
 });
@@ -70,7 +70,7 @@ test('[ci-verify-routing] (L) ci の AC が無い run（ci_verify あり / 無�
     const acs = ciVerify ? [CODE_AC, 'vitest で tenant 分離のテストを追加する'] : [CODE_AC, E2E_AC];
     const { calls, iterateArgs } = await run({ acs, ciVerify });
     const prCall = calls.find((c) => c.label === 'pr#1');
-    assert.ok(!prCall.prompt.includes('--label'), `ci の AC が無いのに label を付けた（ci_verify=${JSON.stringify(ciVerify)}）`);
+    assert.ok(!prCall.prompt.includes('/labels'), `ci の AC が無いのに label を付けた（ci_verify=${JSON.stringify(ciVerify)}）`);
     assert.equal('ci_verify' in iterateArgs[0], false);
   }
 });

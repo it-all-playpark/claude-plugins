@@ -2048,16 +2048,20 @@ function prPushFailureReason(res) {
   return str(res.tail).trim() || PR_PUSH_TAIL_UNAVAILABLE;
 }
 
-function prLabelArg(label) {
+function ghApiRepo(repo) {
+  return repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
+}
+
+function prLabelCommand({ repo, label }) {
   const l = str(label).trim();
-  return l ? ` --label "${l.replace(/"/g, '\\"')}"` : '';
+  return l ? `gh api -X POST ${ghApiRepo(repo)}/issues/<N>/labels -f "labels[]=${l.replace(/"/g, '\\"')}"` : '';
 }
 
 function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, label = null }) {
   const msgFile = `${wt}/.devflow-tmp/commit-msg.txt`;
   const bodyFile = `${wt}/.devflow-tmp/pr-body.md`;
   const pushLog = prPushLogPath(wt);
-  const prCreate = prCreateCommand({ wt, base, branch, repo, commitMessage, label });
+  const prCreate = prCreateCommand({ wt, base, branch, repo, commitMessage });
   return `## Objective\nissue #${issue} の変更を commit + push し draft PR を作成して、PR URL と番号を返す。\n\n`
     + `## 本文の保存\n`
     + `**Write tool** を使い、下記 2 つの delimiter 内の本文を **一字一句そのまま**（要約・整形・追記・改変・shell 経由の書き出し禁止）保存せよ。\n`
@@ -2079,9 +2083,9 @@ function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, l
     + `次は push_result の status で決まる: "passed" なら手順 4 へ進む。`
     + `"running" なら手順 4 を実行せず、wait も再実行せずに、failed_step と failure_reason は空文字、pr_url は空文字、pr_number は 0、committed は true、head_sha は手順 6 の \`git rev-parse HEAD\` の stdout にして返す（待ち続けるのは呼び出し側）。`
     + `それ以外は failed_step:"push" で中断する。failure_reason は空文字にする（push の理由は呼び出し側が push_result から決める。hook の途中経過等から推測・要約して書かない）。`
-    + `push の結果が返るまで手順 4（\`gh pr create\`）を実行しない。push を再発行しない（timeout・background 化した場合も含む）。\`--no-verify\` は付けない）\n`
+    + `push の結果が返るまで手順 4（PR の作成）を実行しない。push を再発行しない（timeout・background 化した場合も含む）。\`--no-verify\` は付けない）\n`
     + `4. \`${prCreate}\`（失敗は failed_step:"pr-create" で中断）\n`
-    + `5. 手順 4 の stdout の PR URL を pr_url、その末尾の数字を pr_number として返す。\n`
+    + `5. ${prCreatedStep({ repo, label })}\n`
     + `6. \`git rev-parse HEAD\` の stdout（40 桁 hex）をそのまま head_sha として返す（失敗時は空文字）。\n\n`
     + `## Output format\n{ "pr_url": string, "pr_number": number, "committed": boolean, "head_sha": string, "failed_step": "" | "commit" | "push" | "pr-create", "failure_reason": string, "push_result": object, "epoch": number }\n`
     + `failed_step / failure_reason は成功時は空文字。failure_reason は失敗コマンドの stderr 末尾 1〜3 行 verbatim（push は手順 3 のとおり空文字）。`
@@ -2093,10 +2097,18 @@ function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, l
 
 const PR_BARE_NOTE = '（cd 前置・`bash` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止。cwd は worktree（EnterWorktree 済み））';
 
-function prCreateCommand({ wt, base, branch, repo, commitMessage, label }) {
+function prCreateCommand({ wt, base, branch, repo, commitMessage }) {
   const title = str(commitMessage).split('\n')[0].replace(/"/g, '\\"');
-  const repoArg = repo ? ` --repo ${repo}` : '';
-  return `gh pr create${repoArg} --draft --base ${base} --head ${branch} --title "${title}" --body-file ${wt}/.devflow-tmp/pr-body.md${prLabelArg(label)}`;
+  const bodyFile = wt ? `${wt}/.devflow-tmp/pr-body.md` : '.devflow-tmp/pr-body.md';
+  return `gh api -X POST ${ghApiRepo(repo)}/pulls -f title="${title}" -f head=${branch} -f base=${base} -F draft=true -F body=@${bodyFile} --jq '{number, html_url}'`;
+}
+
+function prCreatedStep({ repo, label }) {
+  const labelCommand = prLabelCommand({ repo, label });
+  return '手順 4 の stdout の JSON の html_url を pr_url、number を pr_number として返す。'
+    + (labelCommand
+      ? `続けて \`${labelCommand}\` を bare 単文で 1 回だけ実行する（\`<N>\` は pr_number）。失敗したら failed_step:"pr-create"、failure_reason にその stderr 末尾 1〜3 行を一字一句そのまま入れる（pr_url と pr_number は返す）。`
+      : '');
 }
 
 function prPushNoResult(pushLog) {
@@ -2122,8 +2134,9 @@ function prPushStopPrompt(wt) {
 function prCreatePrompt({ wt, base, branch, repo, issue, commitMessage, label = null }) {
   return `## Objective\nissue #${issue} の push 済みの branch から draft PR を作成して、PR URL と番号を返す。\n\n`
     + `## Steps\n以下を順に bare 単文で実行せよ${PR_BARE_NOTE}:\n`
-    + `1. \`${prCreateCommand({ wt, base, branch, repo, commitMessage, label })}\`（失敗したら failed_step:"pr-create"、failure_reason に stderr 末尾 1〜3 行を**一字一句そのまま**入れ、pr_url は空文字、pr_number は 0 にする）。stdout の PR URL を pr_url、その末尾の数字を pr_number とする。\n`
-    + `2. \`git rev-parse HEAD\` の stdout を head_sha とする（失敗時は空文字）。\n\n`
+    + `1. \`${prCreateCommand({ wt, base, branch, repo, commitMessage })}\`（失敗したら failed_step:"pr-create"、failure_reason に stderr 末尾 1〜3 行を**一字一句そのまま**入れ、pr_url は空文字、pr_number は 0 にする）。\n`
+    + `2. ${prCreatedStep({ repo, label }).replace(/手順 4/g, '手順 1')}\n`
+    + `3. \`git rev-parse HEAD\` の stdout を head_sha とする（失敗時は空文字）。\n\n`
     + `## Output format\n{ "pr_url": string, "pr_number": number, "committed": true, "head_sha": string, "failed_step": "" | "pr-create", "failure_reason": string, "epoch": number }\n`
     + `failed_step / failure_reason は成功時は空文字。prose 禁止。JSON のみ返せ。\n\n`
     + `## Boundary\nファイルを書かない。上記以外の git / gh 操作禁止。`;
@@ -2198,12 +2211,12 @@ function prPhaseFailure(pr, { pushLog } = {}) {
 }
 
 function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null }) {
-  const repoArg = repo ? ` --repo ${repo}` : '';
-  const title = str(commitMessage).split('\n')[0].replace(/"/g, '\\"');
   const cmds = [];
   if (committed !== true) cmds.push(...PR_STAGE_COMMANDS, 'git commit -F .devflow-tmp/commit-msg.txt');
   if (committed !== true || failedStep !== 'pr-create') cmds.push('git push origin HEAD');
-  cmds.push(`gh pr create --draft --body-file .devflow-tmp/pr-body.md${repoArg} --base ${base} --head ${branch} --title "${title}"${prLabelArg(label)}`);
+  cmds.push(prCreateCommand({ wt: '', base, branch, repo, commitMessage }));
+  const labelCommand = prLabelCommand({ repo, label });
+  if (labelCommand) cmds.push(labelCommand);
   cmds.push('/pr-iterate <N>');
   return cmds;
 }
@@ -2258,7 +2271,7 @@ function prPhaseFailureComment({ worktree, branch, facts, commands }) {
     + `\n### 理由\n\n${reasonFence}\n${facts.failure_reason}\n${reasonFence}\n\n`
     + `### 回収手順（worktree で上から順に実行）\n\n${cmdFence}\n${cmdText}\n${cmdFence}\n\n`
     + `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
-    + `\`<N>\` は \`gh pr create\` が出力した PR 番号。\n`;
+    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`;
 }
 // ==== END inline: _lib/pr-artifacts.mjs ====
 
@@ -3412,7 +3425,7 @@ async function execValidatePhase(state) {
       const issueLabelsRes = await trackedAgent(
         `次を実行し stdout の JSON 配列を {"ok": true, "labels": <配列>} に包んで返せ`
         + `（exit 非0・stdout 空・JSON 不正・コマンド実行不能なら ok:false/error で返せ。失敗時に ok:true を生成してはならない）:\n`
-        + `gh issue view ${ISSUE}${REPO ? ' --repo ' + REPO : ''} --json labels --jq '[.labels[].name]'`,
+        + `gh api ${REPO ? 'repos/' + REPO : 'repos/{owner}/{repo}'}/issues/${ISSUE} --jq '[.labels[].name]'`,
         { agentType: 'dev-runner-haiku-ro', schema: ISSUE_LABELS, label: 'issue-labels', phase: 'Validate' },
       )
       if (issueLabelsRes?.ok === true && hasCrossRepoLabel(issueLabelsRes.labels)) {
@@ -3778,7 +3791,7 @@ const runPrPhase = async (body, label) => need(await prPhaseJob({
 }), 'PR')
 // push が対象 repo の pre-push hook で落ちた run は、pr_phase_failed で終える前に 1 回だけ dev-implementer に差し戻す
 // （順序と分岐は _lib/pre-push-hook.mjs の runPushHookReimpl）。hook を push せずに単体実行して exit 非 0 と確かめた run
-// だけが対象で、それ以外の push 失敗・commit / gh pr create の失敗は下の pr_phase_failed にそのまま進む。
+// だけが対象で、それ以外の push 失敗・commit / PR 作成の失敗は下の pr_phase_failed にそのまま進む。
 // 差し戻した run は Validate の後で tree が変わるので state.pushHookReimpl を立て、lite route に入れず、Final reconcile が
 // pr-iterate の fix 適用 run と同じ最終 tree の全件テストを行う。
 const pushHookRun = await runPushHookReimpl({
@@ -3933,7 +3946,7 @@ let route
 let iterateEpochRes = null
 if (LITE) {
   const reviewPromptLite = `cd ${WT} で作業。PR #${pr.pr_number} を批判的にレビューせよ。`
-    + `gh pr view / gh pr diff で実 diff を確認し、宣言意図に照合する。\n`
+    + `PR の title・body と gh pr diff の実 diff を確認し、宣言意図に照合する。\n`
     + `summary は結論 1-2 文に留めよ。検証した根拠（テスト実行・diff 照合・edge case 確認等）は`
     + `verification_evidence に 1 項目 1 文の配列で列挙せよ。\n`
     + acceptanceCriteriaBlock(req.acceptance_criteria)

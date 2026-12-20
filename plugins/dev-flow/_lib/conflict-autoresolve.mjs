@@ -10,7 +10,7 @@
 // LLM に解かせると PR 側を黙って捨てる解消が起き得る（incentive-structural）。解けない conflict は従来どおり
 // dev-flow の Merge tier が `mergeable_conflicting` で HOLD にする（判定は変えない）。
 
-// mergeable-check#i（dev-runner-haiku-ro）の応答。gh pr view の値をそのまま写す。headRefOid は終了レポートの回収状況が
+// mergeable-check#i（dev-runner-haiku-ro）の応答。gh api の stdout の値をそのまま写す。headRefOid は終了レポートの回収状況が
 // 「どの head の観測か」を確かめる材料で、欠けても conflict の判定と自動解消は変わらない（回収状況が未確認になるだけ）。
 export const MERGEABLE_STATE = {
   type: 'object',
@@ -59,7 +59,7 @@ export function isConflictingMergeable(meta) {
 }
 
 /**
- * mergeable-check#i の応答を、終了レポートの回収状況が使う conflict の観測にする。head は同じ gh pr view で読んだ値（無ければ null）。
+ * mergeable-check#i の応答を、終了レポートの回収状況が使う conflict の観測にする。head は同じ GET で読んだ値（無ければ null）。
  * 同じ head で自動解消を push した直後は GitHub が UNKNOWN を返しうるので、UNKNOWN・取得失敗では自動解消の観測を消さない。
  * @param {unknown} meta - MERGEABLE_STATE の応答
  * @param {{state: string, head: string|null}|null} [prev] - 直前の観測
@@ -87,17 +87,23 @@ export function mergeableAfterAttempt(seen, rec) {
   return seen;
 }
 
+// mergeable-check#i が REST の pulls の応答（GraphQL を使わない gh api の GET）に当てる jq。値は classifyMergeableState が読む
+// porcelain と同じ語にする（_shared/scripts/gh-rest.sh の写像と同じ: mergeable true / false / null → MERGEABLE / CONFLICTING /
+// UNKNOWN、mergeable_state は大文字）。
+export const MERGEABLE_CHECK_JQ = '{mergeable: (if .mergeable == true then "MERGEABLE" elif .mergeable == false then "CONFLICTING" else "UNKNOWN" end), '
+  + 'mergeStateStatus: ((.mergeable_state // "unknown") | ascii_upcase), headRefOid: .head.sha}';
+
 /**
  * mergeable-check#i の prompt。
  * @param {{pr: number|string, repo?: string|null}} p
  * @returns {string}
  */
 export function mergeableCheckPrompt({ pr, repo }) {
-  const repoArg = repo ? ` --repo ${repo}` : '';
+  const apiRepo = repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
   return `## Objective\nPR #${pr} の base branch との conflict 状態（mergeable / mergeStateStatus）と、その head（headRefOid）を読む。\n\n`
-    + `## Steps\n\`gh pr view ${pr}${repoArg} --json mergeable,mergeStateStatus,headRefOid\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ`
+    + `## Steps\n\`gh api ${apiRepo}/pulls/${pr} --jq '${MERGEABLE_CHECK_JQ}'\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ`
     + `（cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止）。`
-    + `stdout の mergeable・mergeStateStatus・headRefOid の値を一字一句そのまま返す。コマンドが失敗したら 3 つとも空文字で返す。\n\n`
+    + `stdout の JSON の mergeable・mergeStateStatus・headRefOid の値を一字一句そのまま返す。コマンドが失敗したら 3 つとも空文字で返す。\n\n`
     + `## Output format\n{ "mergeable": string, "mergeStateStatus": string, "headRefOid": string }\nprose 禁止。JSON のみ返せ。\n\n`
     + `## Tools\n使用可: Bash のみ\n\n`
     + `## Boundary\n読み取り専用。ファイル変更・git 操作禁止。\n\n`

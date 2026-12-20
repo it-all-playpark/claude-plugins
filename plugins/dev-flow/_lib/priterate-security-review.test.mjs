@@ -152,7 +152,7 @@ test('[security-review][A] security-scope#0 と security-scope#i は reviewer �
     }
     const at = (label) => calls.find((c) => c.label === label).prompt;
     for (const n of [0, 1, 2]) {
-      assert.ok(at(`security-pr-head#${n}`).endsWith('\ngh pr view 5 --repo acme/skills --json baseRefOid,headRefOid'), `${name}: ${at(`security-pr-head#${n}`)}`);
+      assert.ok(at(`security-pr-head#${n}`).endsWith(`\ngh api repos/acme/skills/pulls/5 --jq '{baseRefOid: .base.sha, headRefOid: .head.sha}'`), `${name}: ${at(`security-pr-head#${n}`)}`);
       assert.ok(at(`security-pr-fetch#${n}`).endsWith('\ngit fetch origin main refs/pull/5/head'), `${name}: ${at(`security-pr-fetch#${n}`)}`);
       // 最終行は `security-review-scope <wt> <40 桁 sha> <40 桁 sha> --save-diff`（手元の origin/<base>・HEAD を使わない）
       assert.match(at(`security-scope#${n}`).split('\n').at(-1), /^security-review-scope \/tmp\/wt [0-9a-f]{40} [0-9a-f]{40} --save-diff$/, `${name}: security-scope#${n}`);

@@ -152,7 +152,7 @@ function checkCiRuns(prompt, { waits }) {
   add('error（gh の取得失敗）', [], { ...sleepOk, gh: STUB_FAIL }, (out, r) => {
     assert.equal(r.status, 1);
     assert.equal(out.status, 'error');
-    assert.match(out.message, /gh pr view: exit 1/);
+    assert.match(out.message, /gh-rest pr-view: exit 1/);
   });
   add('epoch:null（date の失敗）', ROLLUPS.passed, { ...sleepOk, date: STUB_FAIL }, (out) => {
     assert.equal(out.status, 'passed');

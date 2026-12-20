@@ -43,7 +43,7 @@ async function run(overrides) {
 
 // AC-3 の文言 pin（ciFixPrompt / 合流 prompt の両方に同じ helper で入る）
 function assertCiFixGuidance(prompt, label) {
-  assert.ok(prompt.includes('`gh pr checks 5`'), `${label} prompt に \`gh pr checks 5\` の指示が無い。prompt: ${prompt}`);
+  assert.ok(prompt.includes('`gh api repos/{owner}/{repo}/commits/<sha>/check-runs --jq '), `${label} prompt に失敗した check を REST で読む指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('--log-failed'), `${label} prompt に \`gh run view <run-id> --log-failed\` の指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('失敗ログを取得'), `${label} prompt に失敗ログ取得の指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('マージ結果を検証'), `${label} prompt に「CI は base とのマージ結果を検証している」前提が無い。prompt: ${prompt}`);
@@ -179,7 +179,7 @@ test('[AC-3d] 既存 ciFixPrompt（approve + ci_gate failed）にも同じ失敗
   assert.equal(result?.status, 'lgtm');
 });
 
-test('[AC-3d] base_ref を取得できない（pr-meta の base_ref 空）ときは base 名を gh pr view で確認する指示に落ちる', async () => {
+test('[AC-3d] base_ref を取得できない（pr-meta の base_ref 空）ときは base 名を REST で確認する指示に落ちる', async () => {
   const { calls } = await run({
     'pr-meta': { url: 'https://github.com/acme/skills/pull/5', head_ref: 'feature/x', base_ref: '', cwd: '/tmp/wt', epoch: 999 },
     'review#1': blockingReview(),
@@ -190,7 +190,7 @@ test('[AC-3d] base_ref を取得できない（pr-meta の base_ref 空）とき
   assert.ok(fix1, 'fix#1 が dispatch されていない');
   assert.ok(fix1.prompt.includes('--log-failed'), 'base 不明でも失敗ログ取得の指示は入る');
   assert.ok(fix1.prompt.includes('`git merge origin/<base branch>`'), `base 不明時は origin/<base branch> のプレースホルダで merge を指示すべき。prompt: ${fix1.prompt}`);
-  assert.ok(fix1.prompt.includes('--json baseRefName'), `base 不明時は gh pr view --json baseRefName で確認する指示が要る。prompt: ${fix1.prompt}`);
+  assert.ok(fix1.prompt.includes('`gh api repos/{owner}/{repo}/pulls/5 --jq .base.ref`'), `base 不明時は pulls の base.ref で確認する指示が要る。prompt: ${fix1.prompt}`);
 });
 
 // ---- AC-2: 全終端で「最終 CI 状態」行（lgtm / 未観測の review_contract_error を代表で pin。7 終端の網羅は pr-comment-format.test.mjs）----

@@ -724,13 +724,13 @@ write_run() {
     [ "$(printf '%s' "$output" | jq '.issue_repo')" = "null" ]
 }
 
-@test "SKILL.md の gh issue 手順は起票先をレポートの issue_repo から取り、null なら起票せずに止まる" {
+@test "SKILL.md の重複確認と起票の手順は起票先をレポートの issue_repo から取り、null なら起票せずに止まる" {
     local skill_md="$SKILL_DIR/SKILL.md"
-    # 重複確認の gh issue list と、起票の dev-flow:git-issue 起動はどちらも --repo <issue_repo>（固定の OWNER/NAME を書かない）
-    run grep -c 'gh issue list' "$skill_md"
+    # 重複確認の検索（REST の search/issues）と、起票の dev-flow:git-issue 起動はどちらも <issue_repo> を対象にする（固定の OWNER/NAME を書かない）
+    run grep -c 'gh api -X GET search/issues' "$skill_md"
     [ "$output" -ge 1 ]
-    run grep -c 'gh issue list --repo <issue_repo> ' "$skill_md"
-    [ "$output" = "$(grep -c 'gh issue list' "$skill_md")" ]
+    run grep -c "gh api -X GET search/issues -f q='repo:<issue_repo> " "$skill_md"
+    [ "$output" = "$(grep -c 'gh api -X GET search/issues' "$skill_md")" ]
     run grep -c '^ *dev-flow:git-issue .* --repo <issue_repo> ' "$skill_md"
     [ "$output" -ge 1 ]
     # 参照するキーを script が実際に出す

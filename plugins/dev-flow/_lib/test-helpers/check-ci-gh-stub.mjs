@@ -1,6 +1,6 @@
 // check-ci.sh / merge-tier-facts.sh を PATH 先頭の gh スタブ経由で走らせる test helper。どちらも内部で
-// `gh pr view <N> --json ...` を 1 回実行するので、スタブはその応答として
-// {"headRefOid": <40 桁 sha>, "statusCheckRollup": <rollup>} を返す（同じ rollup を両方に渡せる）。
+// gh-rest.sh の pr-view（REST の `gh api` GET）で snapshot を 1 枚取るので、スタブ（gh-rest-stub.sh）は pr view 形の
+// {"headRefOid": <40 桁 sha>, "statusCheckRollup": <rollup>} から各 GET の応答を作る（同じ rollup を両方に渡せる）。
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CHECK_CI = join(pluginRoot, 'pr-iterate', 'scripts', 'check-ci.sh');
 const MERGE_TIER_FACTS = join(pluginRoot, '_shared', 'scripts', 'merge-tier-facts.sh');
 const CORE_BIN = join(pluginRoot, '..', 'playpark-core', 'bin');
+const GH_REST_STUB = join(pluginRoot, '_lib', 'test-helpers', 'gh-rest-stub.sh');
 export const CHECK_CI_STUB_HEAD_SHA = '0123456789abcdef0123456789abcdef01234567';
 
 // gh スタブが rollup を返す状態で script を 1 回実行する。rollup は JSON 文字列のまま応答に埋めるので、
@@ -22,7 +23,7 @@ function runWithRollupStub(script, args, rollupText, stubs = {}) {
   try {
     const response = join(dir, 'response.json');
     writeFileSync(response, `{"headRefOid":"${CHECK_CI_STUB_HEAD_SHA}","statusCheckRollup":${rollupText}}`);
-    writeFileSync(join(dir, 'gh'), '#!/usr/bin/env bash\ncat "$CHECK_CI_GH_STUB_RESPONSE"\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'gh'), `#!/usr/bin/env bash\nGH_STUB_STDOUT="$CHECK_CI_GH_STUB_RESPONSE" exec bash "${GH_REST_STUB}" "$@"\n`, { mode: 0o755 });
     for (const [name, body] of Object.entries(stubs)) writeFileSync(join(dir, name), body, { mode: 0o755 });
     return spawnSync('bash', [script, ...args], {
       encoding: 'utf8',

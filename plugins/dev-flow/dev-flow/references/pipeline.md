@@ -148,7 +148,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 ## PR
 
 - **判定**: commit message と PR 本文を state から純関数で組み（`buildCommitMessage` / `buildPrBody`）、proxy に verbatim で保存・
-  commit・push・`gh pr create` させる。PR 本文の見える部分は人間向けの要約（`behavior_changes` / `review_points` / `out_of_scope` と
+  commit・push・PR を作成させる。PR 本文の見える部分は人間向けの要約（`behavior_changes` / `review_points` / `out_of_scope` と
   `Closes #N`）に限り、受入条件・設計判断・検証・`pr_sections` は `<details>` に畳む。ci AC がある run は PR に `ci_verify.label` を付ける。
   受入条件の結果は全件「未検証」で作る（Final reconcile が判定の結果で作り直す）
   - push は `pr-push start <log>` → `wait <log> --wait-sec <n>`（lock 上限 1800 秒）

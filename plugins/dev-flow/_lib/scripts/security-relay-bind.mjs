@@ -55,7 +55,7 @@ function promptCommand(entries) {
 
 // prompt のコマンドの種類と、その prompt が定める失敗時の JSON
 function failedOutputOf(command) {
-  if (command.startsWith('gh pr view ')) return SECURITY_PR_HEAD_RELAY_FAILED
+  if (command.startsWith('gh api repos/')) return SECURITY_PR_HEAD_RELAY_FAILED
   if (command.startsWith('git fetch ')) return SECURITY_CODEX_RUN_DONE
   if (command.startsWith('security-review-scope ')) return SECURITY_SCOPE_RELAY_FAILED
   if (command.startsWith('security-review-codex-prep ')) return SECURITY_CODEX_RELAY_FAILED

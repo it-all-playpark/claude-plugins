@@ -191,7 +191,7 @@ run_cmd "--wait の秒数を変えたら deny" deny "${WAIT_CMD/--wait 45/--wait
 run_cmd "--wait を落としたら deny" deny "${WAIT_CMD% --wait 45}"
 
 echo "[最終行と一致しても先頭トークンが check-ci でない・shell の記号を含むなら deny]"
-run_bash "先頭トークンが check-ci でない（gh）" deny "$RELAY" "gh pr view 5 --repo acme/skills --json headRefOid,statusCheckRollup"
+run_bash "先頭トークンが check-ci でない（gh）" deny "$RELAY" "gh api repos/acme/skills/pulls/5"
 run_bash "先頭トークンが check-ci でない（merge-tier-facts）" deny "$RELAY" "merge-tier-facts --worktree /tmp/wt --base origin/main --pr 5 --issue 1"
 run_bash "check-ci をパス付きで起動" deny "$RELAY" "/usr/local/bin/${CHECK_CMD}"
 run_bash "env 前置の check-ci" deny "$RELAY" "env ${CHECK_CMD}"
@@ -296,7 +296,7 @@ add_bash "$WAIT_CMD" "$SLEPT_FALSE_OUT"
 run_so "wait: 待機が成立しなかった stdout はそのまま通す" silent "$(as_stdout "$SLEPT_FALSE_OUT")"
 run_so "wait: 待機が成立しなかった stdout を slept:true にしたら deny" deny "$(as_stdout "${SLEPT_FALSE_OUT/false/true}")"
 
-new_transcript "$(framed "$(relay_prompt "gh pr view 5 --json statusCheckRollup")")"
+new_transcript "$(framed "$(relay_prompt "gh api repos/acme/skills/commits/0123456789abcdef0123456789abcdef01234567/check-runs")")"
 run_so "返り値: prompt の最終行が check-ci でなければ {\"stdout\": \"\"} も deny" deny "$RELAY_FAILED"
 run_raw "返り値: transcript が見つからなければ deny" deny "$(hook_input StructuredOutput "$RELAY" "$RELAY_FAILED" | jq -c '.agent_id = "aother"')"
 run_so "返り値: 他の agent は対象外" silent '{"status":"passed","passed":1,"failed":0,"pending":0,"skipped":0}' "$OTHER"
