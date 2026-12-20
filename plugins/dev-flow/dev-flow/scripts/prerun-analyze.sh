@@ -119,7 +119,9 @@ printf '%s' "$BLOCKERS_JSON" | jq -e 'type == "array"' >/dev/null 2>&1 \
 TITLE="$(printf '%s' "$CONTRACT" | jq -r '.title')"
 ISSUE_BODY="$(printf '%s' "$CONTRACT" | jq -r '.issue_body // ""')"
 ISSUE_AUTHOR="$(printf '%s' "$CONTRACT" | jq -r '.issue_author // ""')"
-ISSUE_UPDATED_AT="$(printf '%s' "$CONTRACT" | jq -r '.issue_updated_at // ""')"
+# issue_updated_at は comment のファイルの時系列欄（区切りの外）に載るので、ISO 8601（UTC）の形でなければ空にする。
+# jq の ^ / $ は行頭・行末にも一致するので、文字列全体の両端は \A / \z で縛る（改行の後の命令文を通さない）
+ISSUE_UPDATED_AT="$(printf '%s' "$CONTRACT" | jq -r '.issue_updated_at | if type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then . else "" end')"
 BREAKING_KW="$(printf '%s' "$CONTRACT" | jq -r '.breaking_keyword_scan')"
 TITLE_BANG="$(printf '%s' "$CONTRACT" | jq -r '.title_breaking_marker // false')"
 
@@ -194,15 +196,16 @@ fi
 # 権限のある comment のうち目印を持たないものだけを実装役が読む file に書く（目印付きは dev-flow 自身の失敗の記録）。
 # author / author_association / created_at は uncertain の文言（wrapper と analyze-clarify に届く）に載るので、GitHub の
 # login・association の enum・ISO 8601（UTC）の形に合わないものは空にする（改行や命令文を文言に通さない）。空の author は
-# 報告者と一致しないので、形の崩れた comment は権限の無い comment として止まる。
+# 報告者と一致しないので、形の崩れた comment は権限の無い comment として止まる。形の検査は \A / \z で文字列全体を縛る
+# （jq の ^ / $ は改行の前後にも一致し、1 行目だけが形に合えば改行の後ろが残る）。
 ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg ia "$ISSUE_AUTHOR" '
     def str: if type == "string" then . else "" end;
-    def login: str | if test("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot\\])?$") then . else "" end;
+    def login: str | if test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot\\])?\\z") then . else "" end;
     [(.comments // []) | to_entries[]
      | {n: (.key + 1), author: (.value.author | login),
         author_association: (.value.author_association | str
           | if IN("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE") then . else "" end),
-        created_at: (.value.created_at | str | if test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") then . else "" end),
+        created_at: (.value.created_at | str | if test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then . else "" end),
         body: (.value.body // "")}
      | . + {trusted: ((.author != "" and $ia != "" and .author == $ia)
                       or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))),

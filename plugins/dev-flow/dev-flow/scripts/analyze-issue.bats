@@ -662,7 +662,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 
 # ---------------------------------------------------------------------------
 # (aa1c) contract mode carries the issue updatedAt as issue_updated_at (issue #728):
-#        prerun-analyze.sh compares it with the latest comment createdAt so the judge can
+#        prerun-analyze.sh compares it with the latest comment createdAt so the implementer can
 #        tell "issue was updated after the comment". Missing key -> "".
 # ---------------------------------------------------------------------------
 @test "contract mode: issue_updated_at mirrors gh updatedAt (missing -> \"\") (issue #728)" {

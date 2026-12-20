@@ -87,9 +87,9 @@ MILESTONE=$(echo "$ISSUE_JSON" | jq -r '.milestone.title // null')
 # "unknown reporter" with a JSON null of some other origin.
 ISSUE_AUTHOR=$(echo "$ISSUE_JSON" | jq -r '.author.login // ""')
 # Issue updatedAt (body edit / comment / label change のいずれかの最終時刻。gh の issue
-# JSON に本文だけの編集時刻は無い)。prerun-analyze.sh が comment 判定の state に
+# JSON に本文だけの編集時刻は無い)。prerun-analyze.sh が実装役の読む comment のファイルに
 # 最新 comment の createdAt と並べて載せ、「comment の後に issue が更新された」前後関係を
-# 判定役の state file に渡す (issue #728)。
+# 渡す (issue #728)。
 ISSUE_UPDATED_AT=$(echo "$ISSUE_JSON" | jq -r '.updatedAt // ""')
 
 # Fail closed when the fetched issue JSON has no well-typed "comments" array. This is
@@ -107,8 +107,8 @@ echo "$ISSUE_JSON" | jq -e 'has("comments") and (.comments | type == "array")' >
     || die_json "issue JSON missing required \"comments\" array field (fetch must include --json ...,comments)"
 
 # issue comments. Comments are part of the requirement-extraction input alongside body
-# (issue #573); every comment is passed on, body kept in full (judge per-comment
-# choice in dev-flow's prerun-analyze.sh). author_association is passed through verbatim
+# (issue #573); every comment is passed on, body kept in full (dev-flow's
+# prerun-analyze.sh writes the trusted ones to the file the implementer reads). author_association is passed through verbatim
 # (gh's authorAssociation, e.g. OWNER/MEMBER/COLLABORATOR/NONE) so the consumer can
 # stop on comments from posters without repo permission instead of trusting any commenter
 # (issue #573 review on PR #578: without this, an arbitrary external comment on this
