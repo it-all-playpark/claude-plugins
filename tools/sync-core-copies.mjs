@@ -19,8 +19,8 @@
 //   planCopies(root)                             - [{ path, content }]（コピー先の絶対パスと期待する中身）
 //   syncCoreCopies(root, { write })              - { results: [{ file, changed }], stray: [file] }
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, chmodSync } from 'node:fs';
-import { join, dirname, relative } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, lstatSync, chmodSync } from 'node:fs';
+import { join, dirname, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CORE_PLUGIN = 'playpark-core';
@@ -36,12 +36,27 @@ export function renderCopy(src, rel) {
   return [header, ...lines].join('\n');
 }
 
+// 正本・コピー先の root より下の経路に symlink があれば止める。辿ると --write が repo の外のファイルを上書きして
+// 権限を変え、repo の外の中身をコピーに取り込む。
+function assertNoSymlink(root, path) {
+  let p = root;
+  for (const part of relative(root, path).split(sep)) {
+    p = join(p, part);
+    if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new Error(`${relative(root, p)} が symlink（正本とコピー先は repo の中の実ファイルに限る）`);
+    }
+  }
+}
+
 export function planCopies(root) {
   const plans = [];
   for (const plugin of CONSUMER_PLUGINS) {
     for (const rel of CORE_FILES) {
-      const src = readFileSync(join(root, 'plugins', CORE_PLUGIN, rel), 'utf8');
-      plans.push({ path: join(root, 'plugins', plugin, '_lib', 'core', rel), content: renderCopy(src, rel) });
+      const srcPath = join(root, 'plugins', CORE_PLUGIN, rel);
+      const path = join(root, 'plugins', plugin, '_lib', 'core', rel);
+      assertNoSymlink(root, srcPath);
+      assertNoSymlink(root, path);
+      plans.push({ path, content: renderCopy(readFileSync(srcPath, 'utf8'), rel) });
     }
   }
   return plans;
@@ -49,9 +64,9 @@ export function planCopies(root) {
 
 function listFiles(dir) {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((name) => {
-    const p = join(dir, name);
-    return statSync(p).isDirectory() ? listFiles(p) : [p];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const p = join(dir, entry.name);
+    return entry.isDirectory() ? listFiles(p) : [p];
   });
 }
 

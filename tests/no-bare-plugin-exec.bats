@@ -99,3 +99,19 @@ EOF
     [[ "$output" == *"plugins/p/scripts/my-tool.sh:3:"* ]]
     [ "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" = "8" ]
 }
+
+@test "fixture: symlink のファイル・ディレクトリは辿らず、リンク先の行を出力しない" {
+    make_fixture
+    outside="$BATS_TEST_TMPDIR/outside"
+    mkdir -p "$outside/dir"
+    printf '%s\n' 'my-tool SECRET' > "$outside/config"
+    printf '%s\n' 'my-tool SECRET' > "$outside/dir/a.sh"
+    ln -s "$outside/config" "$F/plugins/p/scripts/linked.sh"
+    ln -s "$outside/dir" "$F/plugins/p/linked-dir"
+    ln -s "$outside/dir" "$F/plugins/linked-plugin"
+
+    run --separate-stderr node "$SCAN" --root "$F"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+}

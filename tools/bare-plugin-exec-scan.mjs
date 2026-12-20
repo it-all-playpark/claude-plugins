@@ -14,11 +14,12 @@
 // 対象外: 人が読む説明（README.md）・dev-flow の pipeline の説明文書（plugins/dev-flow/dev-flow/references/。workflow の
 // 動きを説明する文書で、実行させる文は workflow の prompt が持つ）・テスト（*.test.* / *.bats / test-helpers / tests /
 // fixtures）・実行物そのもの（libexec/）・生成コピー（_lib/core/）・分類表（bin-sandbox.tsv）。引数を伴わない名前だけの
-// 言及は実行させる文とみなさない。
+// 言及は実行させる文とみなさない。symlink は辿らない（一致した行を出力するので、リンク先が repo の外だとその中身が
+// ログに流れる。repo の中を指すリンクの先は、実体の場所で走査される）。
 //
 // stdout に `<path>:<line>: <行>` を 1 件 1 行で出し、1 件でもあれば exit 1。
 
-import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,11 +27,15 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'libexec', 'test-helpers', 't
 const SKIP_FILE = /(\.test\.[a-z]+|\.bats)$|^README\.md$|^bin-sandbox\.tsv$/;
 const DESCRIPTIVE_DOCS = join('plugins', 'dev-flow', 'dev-flow', 'references');
 
+// symlink でない実ディレクトリか
+const isRealDir = (p) => lstatSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
 function walk(dir) {
-  return readdirSync(dir).flatMap((name) => {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) return SKIP_DIRS.has(name) ? [] : walk(p);
-    return SKIP_FILE.test(name) ? [] : [p];
+  if (!isRealDir(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const p = join(dir, entry.name);
+    if (entry.isDirectory()) return SKIP_DIRS.has(entry.name) ? [] : walk(p);
+    return entry.isFile() && !SKIP_FILE.test(entry.name) ? [p] : [];
   });
 }
 
@@ -40,7 +45,7 @@ export function libexecNames(root) {
   const names = new Set();
   for (const plugin of readdirSync(plugins)) {
     const dir = join(plugins, plugin, 'libexec');
-    if (existsSync(dir)) for (const name of readdirSync(dir)) names.add(name);
+    if (isRealDir(join(plugins, plugin)) && isRealDir(dir)) for (const name of readdirSync(dir)) names.add(name);
   }
   return [...names].sort((a, b) => b.length - a.length);
 }

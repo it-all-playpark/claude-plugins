@@ -6,7 +6,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,6 +83,39 @@ test('[sync-core-copies] --check は正本の変更・コピーの手編集・�
     assert.equal(withStray.status, 1);
     assert.ok(withStray.stderr.includes(stray), withStray.stderr);
   });
+});
+
+test('[sync-core-copies] 正本・コピー先の経路に symlink があれば、何も書かずに exit 1 で落ち、リンク先に触れない', () => {
+  // [symlink を置く場所, リンク先がディレクトリか]
+  const copyDir = join('plugins', CONSUMER_PLUGINS.at(-1), '_lib', 'core');
+  const cases = [
+    [join(copyDir, CORE_FILES[0]), false],
+    [copyDir, true],
+    [join('plugins', CORE_PLUGIN, CORE_FILES[0]), false],
+  ];
+  for (const [link, isDir] of cases) {
+    withFixture((root) => {
+      const outside = mkdtempSync(join(tmpdir(), 'core-copies-outside-'));
+      try {
+        const victim = join(outside, 'victim');
+        writeFileSync(victim, 'SECRET\n');
+        chmodSync(victim, 0o600);
+        rmSync(join(root, link), { force: true });
+        mkdirSync(dirname(join(root, link)), { recursive: true });
+        symlinkSync(isDir ? outside : victim, join(root, link));
+
+        const res = cli(root, '--write');
+        assert.equal(res.status, 1, link);
+        assert.ok(res.stderr.includes(`${link} が symlink`), res.stderr);
+        assert.equal(readFileSync(victim, 'utf8'), 'SECRET\n');
+        assert.equal(statSync(victim).mode & 0o777, 0o600);
+        assert.ok(!existsSync(join(outside, CORE_FILES[0])), 'リンク先のディレクトリに書いた');
+        assert.ok(!existsSync(join(root, 'plugins', CONSUMER_PLUGINS[0], '_lib', 'core', CORE_FILES[0])), '検査の前に書いた');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 test('[sync-core-copies] 本 repo の生成コピーは正本と一致し、正本の無いファイルを持たない', () => {
