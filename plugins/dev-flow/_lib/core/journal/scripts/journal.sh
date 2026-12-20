@@ -637,7 +637,10 @@ maybe_auto_prune() {
     if [[ -f "$stamp" && -n "$(find "$stamp" -mtime -1 2>/dev/null)" ]]; then
         return 0
     fi
-    touch "$stamp" 2>/dev/null || return 0
+    # 記録先は sandbox から書けるが、この hook は sandbox 外で動く。touch は symlink を辿って
+    # リンク先を作成・更新するので使わず、stamp の名前を消して排他作成（O_EXCL は辿らない）で作り直す。
+    rm -f -- "$stamp" 2>/dev/null || return 0
+    ( set -o noclobber; : > "$stamp" ) 2>/dev/null || return 0
 
     ( bash "${BASH_SOURCE[0]}" prune --days "$days" >/dev/null 2>&1 </dev/null & )
 }

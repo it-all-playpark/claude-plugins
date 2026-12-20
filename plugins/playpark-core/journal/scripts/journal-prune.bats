@@ -150,3 +150,27 @@ track_skill_no_session() {
     [ ! -f "$CLAUDE_JOURNAL_DIR/.last-prune" ]
     [ -f "$CLAUDE_JOURNAL_DIR/${OLD_DATE}-00-00-00-blog-publish-1.json" ]
 }
+
+@test "track-skill replaces a symlinked stamp without creating or touching its target" {
+    local stamp="$CLAUDE_JOURNAL_DIR/.last-prune"
+    local outside="$BATS_TEST_TMPDIR/outside"
+
+    # 未作成のファイルへの symlink: リンク先を作らない
+    ln -s "$outside" "$stamp"
+    run track_skill_no_session
+    [ "$status" -eq 0 ]
+    [ ! -e "$outside" ]
+    [ ! -L "$stamp" ]
+    [ -f "$stamp" ]
+
+    # 既存ファイルへの古い symlink: リンク先の時刻を変えない
+    rm -f "$stamp"
+    touch -t 200001010000 "$outside"
+    ln -s "$outside" "$stamp"
+    touch -h -t 200001010000 "$stamp"
+    run track_skill_no_session
+    [ "$status" -eq 0 ]
+    [ -n "$(find "$outside" -mtime +1)" ]
+    [ ! -L "$stamp" ]
+    [ -f "$stamp" ]
+}
