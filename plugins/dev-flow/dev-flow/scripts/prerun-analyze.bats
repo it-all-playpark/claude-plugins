@@ -186,6 +186,14 @@ BODY-ONLY-MARKER" "[$(comment mallory NONE 'COMMENT-ONLY-MARKER')]"
     echo "$output" | jq -e '.ok == false and (.reason | test("comment を"))'
 }
 
+@test "本文ファイルを書けない -> ok:false + reason（本文を読めない実装を走らせない）" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY"
+    printf 'file' >"$WORK/not-a-dir"
+    run_analyze "$WORK/i.json" --body-file "$WORK/not-a-dir/issue-body.md"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.reason | test("issue 本文を .*issue-body.md に書けない")) and .analyze_path == "contract"'
+}
+
 @test "AC 見出し無し -> ok:true で acceptance_criteria は空（ゲート判定は Workflow 側）" {
     fixture "$WORK/i.json" "feat: add button" "本文のみ"
     run_analyze "$WORK/i.json"

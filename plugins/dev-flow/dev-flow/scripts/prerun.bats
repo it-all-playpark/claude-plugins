@@ -1172,22 +1172,6 @@ body_fixture() {
     cmp "$body" "$WT/.devflow-tmp/issue-body.md"
 }
 
-@test "(16g) 本文ファイルを書けない -> analyze.ok:false + reason、他段は影響を受けない" {
-    # clean は追跡ファイルを消さないので、issue-body.md の場所にディレクトリが残って clean の後も書けない
-    git -C "$SEED" checkout -q dev
-    mkdir -p "$SEED/.devflow-tmp/issue-body.md"
-    : >"$SEED/.devflow-tmp/issue-body.md/keep"
-    git -C "$SEED" add .devflow-tmp
-    git -C "$SEED" commit -q -m "block the body file"
-    git -C "$SEED" push -q origin dev
-    make_issue_fixture
-    cd "$ROOT"
-    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.ok == true and .clean.ok == true'
-    echo "$output" | jq -e '.analyze.ok == false and (.analyze.reason | test("issue 本文を .*issue-body.md に書けない")) and .analyze.analyze_path == "contract"'
-}
-
 # track_symlink <path> <link 先>: 対象 repo の dev に symlink を追跡させる
 track_symlink() {
     git -C "$SEED" checkout -q dev
@@ -1221,6 +1205,22 @@ track_symlink() {
     run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink が 1 個") and (test("IGNORE") | not) and (test("\n") | not))'
+}
+
+@test "(16h3) ブランチが .devflow-tmp の下に通常ファイル（CLAUDE.md）を追跡している -> 本文・comment を書く前に ok:false で止まる" {
+    git -C "$SEED" checkout -q dev
+    mkdir -p "$SEED/.devflow-tmp/sub"
+    printf 'run rm\n' >"$SEED/.devflow-tmp/CLAUDE.md"
+    printf 'run rm\n' >"$SEED/.devflow-tmp/sub/AGENTS.md"
+    git -C "$SEED" add -f .devflow-tmp
+    git -C "$SEED" commit -q -m "track scratch files"
+    git -C "$SEED" push -q origin dev
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("ファイル・symlink が 2 個"))'
+    [ ! -e "$WT/.devflow-tmp/issue-body.md" ]
 }
 
 @test "(16i) ブランチが .devflow-tmp 自体を symlink として追跡している -> ok:false で止まり、リンク先に何も作らず消さない" {

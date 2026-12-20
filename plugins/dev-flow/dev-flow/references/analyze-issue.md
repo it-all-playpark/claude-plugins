@@ -110,8 +110,9 @@ comment は全件を渡し、件数でも長さでも切らない。総量に上
 ## 本文の全文の渡し方
 
 prerun（`dev-flow-prerun`）は本文の全文を長さに関わらず `<worktree>/.devflow-tmp/issue-body.md` へ byte 一致で
-書く（`.devflow-tmp` の clean の後なので、再利用 worktree の再実行では最新の本文になる。clean の後に symlink が残る
-worktree では、書き込みが worktree の外に届くので prerun が書く前に `ok:false` で止まる）。dev-implementer は
+書く（`.devflow-tmp` の clean の後なので、再利用 worktree の再実行では最新の本文になる。clean の後に追跡済みの
+ファイル・symlink が残る worktree では、書き込みが worktree の外に届くか、配下の CLAUDE.md 等が本文を読む agent に指示として
+届くので prerun が書く前に `ok:false` で止まる）。dev-implementer は
 このファイルを最初に Read する。互換性の明記行の判定も全文を入力にする。
 
 `args.setup.analyze` と REQ には本文・`scope` を載せない。`setup` は wrapper の LLM が Workflow の `args` へ

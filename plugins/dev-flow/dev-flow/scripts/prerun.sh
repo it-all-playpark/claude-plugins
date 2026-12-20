@@ -526,18 +526,19 @@ if [[ "$SEG2_OK" == true ]]; then
         clean_json="$(jq -n --arg e "$CLEAN_ERR" '{ok:false, error:$e}')"
     fi
     hooks_not_running="$(hooks_not_running_json "$WT")"
-    # clean は追跡済みのファイルを消さない。対象ブランチが .devflow-tmp の下に symlink を持つと、issue 本文・comment・
-    # setup の書き込みがリンク先（worktree の外）に届くので、1 つでも残れば書く前に止める。
-    # 診断には symlink の名前を入れず件数だけ出す — 名前はブランチの作者が決める文字列で、改行や命令文を含めると
+    # clean は追跡済みのファイルを消さない。対象ブランチが .devflow-tmp の下に何かを追跡していると、symlink なら issue 本文・
+    # comment・setup の書き込みがリンク先（worktree の外）に届き、通常ファイル（CLAUDE.md 等）なら配下の本文・comment を Read した
+    # agent にディレクトリ固有の指示として届く。scratch は prerun が書く場所なので、clean の後に 1 つでも残れば書く前に止める。
+    # 診断には名前を入れず件数だけ出す — 名前はブランチの作者が決める文字列で、改行や命令文を含めると
     # worktree_error を読む wrapper の LLM に届く
     # （1 件ごとに x を 1 文字出して数える。名前を読まないので改行入りの名前でも数がずれない）
-    if [[ -d "$WT/.devflow-tmp" ]] && { ! SCRATCH_LINKS="$(find "$WT/.devflow-tmp" -type l -exec printf x \; 2>/dev/null)" || [[ -n "$SCRATCH_LINKS" ]]; }; then
+    if [[ -d "$WT/.devflow-tmp" ]] && { ! SCRATCH_LEFT="$(find "$WT/.devflow-tmp" -mindepth 1 ! -type d -exec printf x \; 2>/dev/null)" || [[ -n "$SCRATCH_LEFT" ]]; }; then
         SEG2_OK=false
         worktree_status="error"
-        if [[ -n "$SCRATCH_LINKS" ]]; then
-            worktree_error="${WT}/.devflow-tmp に clean で消えない symlink が ${#SCRATCH_LINKS} 個残っていて、worktree の外に書く恐れがある。ブランチから取り除いてから dev-flow を再実行せよ"
+        if [[ -n "$SCRATCH_LEFT" ]]; then
+            worktree_error="${WT}/.devflow-tmp に clean で消えない追跡済みのファイル・symlink が ${#SCRATCH_LEFT} 個残っていて、worktree の外に書くか、本文を読む agent に指示を届ける恐れがある。ブランチから取り除いてから dev-flow を再実行せよ"
         else
-            worktree_error="${WT}/.devflow-tmp の symlink の検査に失敗した（find が失敗）。worktree の外に書く恐れがあるので止める"
+            worktree_error="${WT}/.devflow-tmp の残りのファイルの検査に失敗した（find が失敗）。worktree の外に書く恐れがあるので止める"
         fi
     fi
 else
