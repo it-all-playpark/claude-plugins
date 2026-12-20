@@ -51,6 +51,13 @@ bin_sandbox_errors() {
     [ "$found" -eq 1 ]
 }
 
+# 記録先は sandbox の中から書けるので、外で読むと置かれた symlink の先（sandbox が読ませないファイル）が stdout に出る
+@test "journal はどの plugin でも inside に分類する" {
+    run awk -F'\t' '$1 == "journal" { n++; if ($2 != "inside") { print FILENAME; bad = 1 } } END { exit (bad || n < 1) }' "$REPO_ROOT"/plugins/*/bin-sandbox.tsv
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "libexec/ の無い plugin は bin-sandbox.tsv を持たない" {
     for dir in "$REPO_ROOT"/plugins/*/; do
         [ -d "$dir/libexec" ] && continue

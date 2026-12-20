@@ -3,4 +3,4 @@
 #   inside  : sandbox の中で動かす。excludedCommands に入れない（repo の任意コードを実行するものは外に出すと脱出口になる）
 #   outside : sandbox の中では動かない。plugin の場所の絶対パス `<plugin の場所>/libexec/<name>` と `<plugin の場所>/libexec/<name> *` を excludedCommands に入れる（名前だけの指定は一致しない）
 # 列はタブ区切り: <name> TAB <inside|outside> TAB <理由>
-journal	outside	journal の記録先に追記・集計するだけで、repo のコードを実行しない
+journal	inside	記録先は sandbox の中から書けるので、外で query すると置かれた symlink の先（sandbox が読ませない認証情報）を stdout に出す。記録先は sandbox の書き込み許可に入れて使う
