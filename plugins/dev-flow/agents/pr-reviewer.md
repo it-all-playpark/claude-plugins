@@ -60,9 +60,10 @@ git show --remerge-diff <sha>         # conflict 自動解消の merge commit �
 
 PR の宣言意図（title/body）と実 diff を突き合わせる。stack を検出し、関連する best-practice 観点を
 ロードする（言語・framework 固有のルール）。`git diff` が sha を解決できなければ
-`gh api repos/{owner}/{repo}/pulls/<pr> --jq .head.ref` で head branch 名を取り、
-`git fetch origin <その値>` を 1 回だけ実行してから再試行する。stack の検出と sha を解決する手順は
-正当化クラス: capability-bound（読む diff を round ごとに限る規則は下の「反復レビュー」）。
+`git fetch origin refs/pull/<pr>/head`（`<pr>` は渡された PR 番号）を 1 回だけ実行してから再試行する。
+stack の検出と sha を解決する手順は正当化クラス: capability-bound（読む diff を round ごとに限る規則は下の
+「反復レビュー」）。head branch 名は取得もコマンドへの転写もしない — PR 作者が決める値で、有効なブランチ名にも
+シェルのコマンド置換を含められる（正当化クラス: blast-radius）。
 
 ### 読まないもの（生成物 — CI が一致を保証している）
 
