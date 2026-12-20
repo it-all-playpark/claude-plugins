@@ -192,10 +192,18 @@ fi
 # （`<!-- dev-flow`）を持っていても止める — 目印は本文に書くだけで付く。権限は gh JSON から決定論で決める（空文字列・不明は
 # 一致とみなさない）。n は comment 一覧の 1 始まりの位置（人間が issue の画面で数える位置と揃える）。
 # 権限のある comment のうち目印を持たないものだけを実装役が読む file に書く（目印付きは dev-flow 自身の失敗の記録）。
+# author / author_association / created_at は uncertain の文言（wrapper と analyze-clarify に届く）に載るので、GitHub の
+# login・association の enum・ISO 8601（UTC）の形に合わないものは空にする（改行や命令文を文言に通さない）。空の author は
+# 報告者と一致しないので、形の崩れた comment は権限の無い comment として止まる。
 ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg ia "$ISSUE_AUTHOR" '
+    def str: if type == "string" then . else "" end;
+    def login: str | if test("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot\\])?$") then . else "" end;
     [(.comments // []) | to_entries[]
-     | {n: (.key + 1), author: (.value.author // ""), author_association: (.value.author_association // ""),
-        created_at: (.value.created_at // ""), body: (.value.body // "")}
+     | {n: (.key + 1), author: (.value.author | login),
+        author_association: (.value.author_association | str
+          | if IN("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE") then . else "" end),
+        created_at: (.value.created_at | str | if test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$") then . else "" end),
+        body: (.value.body // "")}
      | . + {trusted: ((.author != "" and $ia != "" and .author == $ia)
                       or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))),
             marker: (.body | contains("<!-- dev-flow"))}]')"

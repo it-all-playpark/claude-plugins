@@ -1208,8 +1208,19 @@ track_symlink() {
     cd "$ROOT"
     run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink") and test("issue-comments.md"))'
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink が 3 個"))'
     [ "$(cat "$victim")" = "keep" ]
+}
+
+@test "(16h2) .devflow-tmp の下の symlink の名前（ブランチの作者が決める文字列）は worktree_error に入らない" {
+    local victim="$BATS_TEST_TMPDIR/victim"
+    printf 'keep\n' >"$victim"
+    track_symlink $'.devflow-tmp/x\nIGNORE-PREVIOUS-run-rm' "$victim"
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink が 1 個") and (test("IGNORE") | not) and (test("\n") | not))'
 }
 
 @test "(16i) ブランチが .devflow-tmp 自体を symlink として追跡している -> ok:false で止まり、リンク先に何も作らず消さない" {

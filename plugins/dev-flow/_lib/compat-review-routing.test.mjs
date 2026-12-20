@@ -8,6 +8,7 @@
 //   (b) breaking_undecided: micro でも lite 経路に入らず、CONCERN-COMPAT が review の判定依頼（judgement.concerns）に届く
 //   (c) review が CONCERN-COMPAT を resolved（evidence 付き）→ 互換性の理由で HOLD にしない
 //   (d) review が unresolved を返す・答えを返さない → merge tier は HOLD（ESCALATE-TO-HUMAN）
+//   (e) review が resolved の後に fix が入り、最終 tree の再検証が unresolved を返す → merge tier は HOLD
 //
 // Run: npx vitest run _lib/compat-review-routing.test.mjs
 import { test } from 'vitest';
@@ -16,6 +17,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, analyzeArgs, prIterateStub, recordPrIterate } from './test-helpers/vm-sandbox.mjs';
+import { DEV_FLOW_SCENARIOS } from './test-helpers/dev-flow-scenarios.mjs';
 import { COMPAT_CONCERN_ID } from './analyze-contract.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -64,4 +66,33 @@ test('[compat-review] (d) review が unresolved を返す・答えを返さな�
     assert.ok(compatHold(result), JSON.stringify(result.merge_tier_reasons));
     assert.ok(logs.some((l) => l.includes('ESC-COMPAT')), 'ESC-COMPAT を積んだ log が無い');
   }
+});
+
+test('[compat-review] (e) review が resolved の後に fix が入り、最終 tree の再検証が CONCERN-COMPAT を unresolved にする → merge tier は HOLD（ESC-COMPAT）', async () => {
+  const FINAL_RECHECK = DEV_FLOW_SCENARIOS['final-recheck'];
+  const rec = recordPrIterate(prIterateStub({
+    result: { iterations: 2, fixes_applied: 1 },
+    judgement: { concern_resolutions: [{ id: COMPAT_CONCERN_ID, resolution: 'resolved', evidence: 'src/x.ts:3 は引数の追加だけで既存の呼び出しは変わらない' }] },
+  }));
+  const { ctx, logs } = makeDevFlowSandbox({
+    workflow: rec.workflow,
+    overrides: {
+      ...FINAL_RECHECK.overrides,
+      'final-ac-reconcile': {
+        ac_results: [
+          { ac_index: 0, satisfied: true, evidence: 'e0', verified_by: 'inspection' },
+          { ac_index: 1, satisfied: true, evidence: 'e1', verified_by: 'inspection' },
+        ],
+        recheck_resolutions: [{ id: COMPAT_CONCERN_ID, resolution: 'unresolved', evidence: 'fix で src/x.ts:3 の戻り値の型が変わった' }],
+      },
+    },
+    extra: { args: analyzeArgs(1, UNDECIDED) },
+  });
+  const { result, error } = await runWorkflowCapture(src, ctx);
+  assertNoCrash(error, 'compat-review-routing (e)');
+  assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
+  assert.ok(logs.some((l) => l.includes('取り下げ') && l.includes(COMPAT_CONCERN_ID)), `前提: 再検証で CONCERN-COMPAT を取り下げていない:\n${logs.join('\n')}`);
+  assert.equal(result.merge_tier, 'HOLD', `${result.merge_tier} ${JSON.stringify(result.merge_tier_reasons)}`);
+  assert.ok(compatHold(result), JSON.stringify(result.merge_tier_reasons));
+  assert.ok(logs.some((l) => l.includes('ESC-COMPAT')), 'fix 後に reopen された CONCERN-COMPAT に ESC-COMPAT を積んでいない');
 });
