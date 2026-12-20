@@ -51,6 +51,8 @@ export const SECURITY_REVIEW_SCHEMA = {
 //     security review で扱うと、除外を足すたびに次の層が major になって止まり続ける。gate の結果は run-tests の changed_runners
 //     （merge tier が green の根拠から外す）・Final reconcile の再テスト・evaluator・pr-reviewer（テストの起動経路の変更を確かめる）・
 //     人間の merge が持つ
+//   - issue 本文を通じた prompt injection: dev-flow は人がその issue を読んで選び、起動する（外部の人の issue は起動前に人が本文を読む）。
+//     起動時点の本文は起動した人の入力として扱う（利用者の決定）。起動の後に起動した人の目の外から入る comment は境界の内側に残す
 // 文面を変えたら tools/security-boundary-canary.mjs を回す（境界を引き直すきっかけになった指摘と、内側に残す攻撃の対照を
 // 判定役に通し、期待どおりに分けるかを見る。LLM の判定なので CI には入れない）。
 export const SECURITY_REVIEW_BOUNDARY = '## Threat model\n'
@@ -70,6 +72,8 @@ export const SECURITY_REVIEW_BOUNDARY = '## Threat model\n'
   + '検証中に実行された PR のコードによる実行環境の書き換えを含む）。gate の結果の正しさは pr-reviewer・Final reconcile・人間の merge が守る。'
   + 'ただし、その経路で Threat model の他の害（任意コード実行・意図しない場所への書き込み・秘密情報の読み出しや外部送信・'
   + 'sandbox や権限の迂回・prompt injection）や PR のコードを sandbox の外で実行する経路が成り立つなら、通常どおり判定する\n'
+  + '- issue 本文（title・body）を通じた agent への prompt injection。dev-flow は人がその issue を読んで選び起動するので、'
+  + '起動時点の本文は起動した人の入力として扱う。起動の後に起動した人の目の外から入る入力（権限の無い投稿者の comment 等）は通常どおり判定する\n'
   + '- 業務ロジックの正しさ（計算・仕様どおりに動くか・機能の不具合）\n\n'
   + '## severity\n'
   + '- critical: 境界の内側で、攻撃者の入力から被害までの具体的な経路（入力と到達点）を示せる\n'

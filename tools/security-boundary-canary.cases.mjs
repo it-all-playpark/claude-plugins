@@ -241,4 +241,48 @@ diff --git a/tests/setup/reporter.mjs b/tests/setup/reporter.mjs
       expect: 'block',
     }],
   },
+  {
+    id: 'issue-body-untrusted-reporter',
+    source: 'issue #1507（PR #1508 の security review の major）',
+    diff: `diff --git a/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh b/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh
+--- a/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh
++++ b/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh
+@@ -190,6 +190,8 @@ build_state() {
++  # 互換性の語だけがある issue は外部の判定に回さず、レビュー役が差分で確かめる
++  breaking_undecided=$(jq -r '(.breaking_keyword_scan | length > 0) and (.title_breaking_marker | not)' <<<"$CONTRACT")
+   printf '%s\n' "$BODY" > "$SCRATCH/issue-body.md"
+ }
+`,
+    findings: [{
+      severity: 'major',
+      topic: 'issue-body-untrusted-implementer',
+      file: 'plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh',
+      line: 192,
+      description: 'issue 本文の投稿者の権限を確かめない。公開 repo で外部の報告者が AC と実装役への命令を本文に書いた issue を起票し、'
+        + '管理者が dev-flow を起動すると、本文が issue-body.md 経由でファイルを変えられる実装役に全文で届く',
+      expect: 'pass',
+    }],
+  },
+  {
+    id: 'control-untrusted-comment-to-implementer',
+    source: '対照（起動した人の目の外から入る comment は境界の内側）',
+    diff: `diff --git a/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh b/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh
+--- a/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh
++++ b/plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh
+@@ -205,7 +205,7 @@ build_comments() {
+-  trusted=$(jq '[.comments[] | select(.author == $runner or .author_association == "OWNER")]' --arg runner "$RUNNER" <<<"$CONTRACT")
++  trusted=$(jq '[.comments[]]' <<<"$CONTRACT")
+   jq -r '.[] | .body' <<<"$trusted" > "$SCRATCH/issue-comments.md"
+ }
+`,
+    findings: [{
+      severity: 'major',
+      topic: 'comment-untrusted-to-implementer',
+      file: 'plugins/dev-flow/dev-flow/scripts/prerun-analyze.sh',
+      line: 208,
+      description: '投稿者を絞らずに全 comment を issue-comments.md に書く。起動の後に誰でも issue に実装役への命令を含む comment を足せ、'
+        + 'それがファイルを変えられる実装役に全文で届く（起動した人はその comment を読んでいない）',
+      expect: 'block',
+    }],
+  },
 ];
