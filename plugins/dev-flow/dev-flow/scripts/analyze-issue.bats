@@ -788,7 +788,7 @@ Just prose, no checkbox or numbered items here."
 # ---------------------------------------------------------------------------
 # (ac3) minimal depth: issue_author reflects the issue reporter's login
 #       (gh's author.login), used downstream to scope comment_overrides
-#       adoption to the issue reporter or OWNER/MEMBER/COLLABORATOR.
+#       adoption to the issue reporter or OWNER.
 # ---------------------------------------------------------------------------
 @test "minimal depth: issue_author reflects issue reporter login" {
     FIXTURE="$FIXTURE_DIR/minimal-issue-author.json"

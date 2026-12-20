@@ -131,7 +131,7 @@ analyze ゲートは Workflow 内では純関数の検証と上図のゲート�
 issue を LLM が転写する工程が無いので provenance 突合・comment_count 突合も無い。決定論で解けない 2 つは、ゲートで判定せず
 判定に要る材料を持つ役に渡す:
 
-- **comment**: 権限のある投稿者（issue 報告者・OWNER / MEMBER / COLLABORATOR）の comment を、prerun が切り詰めずに
+- **comment**: 権限のある投稿者（issue 報告者・OWNER。MEMBER / COLLABORATOR は書き込み権限を保証しないので含めない）の comment を、prerun が切り詰めずに
   `.devflow-tmp/issue-comments.md` に書く（dev-flow 自身の `<!-- dev-flow` marker 付きは除く）。実装役（`dev-implementer`）は
   書き始める前にこれを読み、要件の訂正・本文との食い違い・確認待ちの問い・判断できない comment があれば、ファイルを変えずに
   `NEEDS_CONTEXT` を返す（needs_clarification、source=implement）。comment を要件として取り込まない。権限の無い投稿者の

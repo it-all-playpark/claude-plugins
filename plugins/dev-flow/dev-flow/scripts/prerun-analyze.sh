@@ -32,9 +32,10 @@
 #                                 「後方互換を保たない API / 形式の変更: あり|なし」「既存データの変換: 要|不要」が
 #                                 2 行とも規定の値で 1 通りに読めればその値で決める（`!` marker が優先）。
 #                                 片方だけ・規定外・食い違う重複は breaking_undecided=true（breaking_change は false）
-#   権限の無い comment           → author が issue の報告者でなく、author_association が OWNER / MEMBER /
-#                                 COLLABORATOR でもない comment は uncertain に積んで止める（dev-flow の目印付きも同じ。
-#                                 LLM は権限の無い人の訂正を通すことがあるので、投稿者の権限は決定論で見る）
+#   権限の無い comment           → author が issue の報告者でなく、author_association が OWNER でもない comment は
+#                                 uncertain に積んで止める（dev-flow の目印付きも同じ。LLM は権限の無い人の訂正を通すことが
+#                                 あるので、投稿者の権限は決定論で見る。MEMBER / COLLABORATOR は repo への書き込み権限を
+#                                 保証しない — 組織の member や read 権限だけの collaborator も付く — ので信頼しない）
 #   権限のある comment           → dev-flow の目印付きを除いて comments file に書き、件数を impl_comment_count に載せる
 #
 # AC の観測型判定はここでは行わない。analyze ゲート（dev-flow.js）が全 AC を AC の文面と title だけを読む分類 agent に
@@ -190,7 +191,7 @@ elif [[ "$BREAKING_KW" == "true" ]]; then
 fi
 
 # ---- comments ----
-# 権限の無い投稿者（issue の報告者でも OWNER / MEMBER / COLLABORATOR でもない）の comment は、dev-flow の目印
+# 権限の無い投稿者（issue の報告者でも OWNER でもない）の comment は、dev-flow の目印
 # （`<!-- dev-flow`）を持っていても止める — 目印は本文に書くだけで付く。権限は gh JSON から決定論で決める（空文字列・不明は
 # 一致とみなさない）。n は comment 一覧の 1 始まりの位置（人間が issue の画面で数える位置と揃える）。
 # 権限のある comment のうち目印を持たないものだけを実装役が読む file に書く（目印付きは dev-flow 自身の失敗の記録）。
@@ -208,7 +209,7 @@ ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg ia "$ISSUE_AUTHOR" '
         created_at: (.value.created_at | str | if test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then . else "" end),
         body: (.value.body // "")}
      | . + {trusted: ((.author != "" and $ia != "" and .author == $ia)
-                      or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))),
+                      or .author_association == "OWNER"),
             marker: (.body | contains("<!-- dev-flow"))}]')"
 IMPL_COMMENTS="$(printf '%s' "$ALL_COMMENTS" | jq -c '[.[] | select(.trusted and (.marker | not))]')"
 IMPL_COUNT="$(printf '%s' "$IMPL_COMMENTS" | jq -r 'length')"
@@ -217,7 +218,7 @@ IMPL_COUNT="$(printf '%s' "$IMPL_COMMENTS" | jq -r 'length')"
 while IFS= read -r LINE; do
     [[ -n "$LINE" ]] && UNCERTAIN+=("$LINE")
 done <<<"$(printf '%s' "$ALL_COMMENTS" | jq -r '.[] | select(.trusted | not)
-    | "comment #\(.n) by \(if .author == "" then "unknown" else .author end)（\(if .author_association == "" then "?" else .author_association end), \(if .created_at == "" then "?" else .created_at end)）: issue の報告者でも repo の権限を持つ投稿者（OWNER / MEMBER / COLLABORATOR）でもない人の comment — 報告者か権限を持つ人が内容を確かめ、要件に関わるなら issue body に反映し、この comment を削除してから再実行せよ"')"
+    | "comment #\(.n) by \(if .author == "" then "unknown" else .author end)（\(if .author_association == "" then "?" else .author_association end), \(if .created_at == "" then "?" else .created_at end)）: issue の報告者でも repo の所有者（OWNER）でもない人の comment — 報告者か repo の所有者が内容を確かめ、要件に関わるなら issue body に反映し、この comment を削除してから再実行せよ"')"
 
 # ---- comments file（実装役の入力）----
 if [[ "$IMPL_COUNT" -gt 0 ]]; then

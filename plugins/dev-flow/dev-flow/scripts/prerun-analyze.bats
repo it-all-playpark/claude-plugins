@@ -139,14 +139,14 @@ BODY-TAIL-MARKER" "$comments"
 }
 
 @test "comment の file: comment の author・author_association・created_at と issue の updated_at が載り、件数だけを返す" {
-    fixture "$WORK/i.json" "feat: add thing" "$AC_BODY" "[$(comment alice MEMBER 'hello')]" reporter "2026-01-02T00:00:00Z"
+    fixture "$WORK/i.json" "feat: add thing" "$AC_BODY" "[$(comment alice OWNER 'hello')]" reporter "2026-01-02T00:00:00Z"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.impl_comment_count == 1 and .comment_count == 1'
     grep -q 'issue の updated_at: 2026-01-02T00:00:00Z' "$STATE"
     grep -qx '## comment #1' "$STATE"
     grep -qx -- '- author: alice' "$STATE"
-    grep -qx -- '- author_association: MEMBER' "$STATE"
+    grep -qx -- '- author_association: OWNER' "$STATE"
     grep -qx -- '- created_at: 2026-01-01T00:00:00Z' "$STATE"
 }
 
@@ -359,13 +359,24 @@ ${decl}"
 
 # ---- comment: 権限（決定論）と実装役が読む file ----
 
-@test "権限のある comment（報告者本人 / OWNER / MEMBER / COLLABORATOR）-> 全件を comment の file に書き、uncertain は空" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE '訂正: 30 箇所'), $(comment alice OWNER 'A'), $(comment bob MEMBER 'B'), $(comment carol COLLABORATOR 'C')]" reporter
+@test "権限のある comment（報告者本人 / OWNER）-> 全件を comment の file に書き、uncertain は空" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE '訂正: 30 箇所'), $(comment alice OWNER 'A')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.impl_comment_count == 4 and .uncertain == [] and .comment_count == 4'
+    echo "$output" | jq -e '.impl_comment_count == 2 and .uncertain == [] and .comment_count == 2'
     grep -q '訂正: 30 箇所' "$STATE"
-    [ "$(grep -c '^## comment #' "$STATE")" -eq 4 ]
+    [ "$(grep -c '^## comment #' "$STATE")" -eq 2 ]
+}
+
+@test "MEMBER / COLLABORATOR の comment（書き込み権限を保証しない）-> uncertain に積み、実装役の file に書かない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'ok'), $(comment bob MEMBER 'MEMBER-SAYS'), $(comment carol COLLABORATOR 'COLLAB-SAYS')]" reporter
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '(.uncertain | length) == 2
+        and (.uncertain[0] | test("comment #2 by bob（MEMBER"))
+        and (.uncertain[1] | test("comment #3 by carol（COLLABORATOR"))
+        and .impl_comment_count == 1'
+    ! grep -q -e 'MEMBER-SAYS' -e 'COLLAB-SAYS' "$STATE"
 }
 
 @test "権限の無い comment（報告者でなく NONE / CONTRIBUTOR / 空）が 1 件でもある -> uncertain に積み、その comment は実装役の file に書かない" {
