@@ -51,8 +51,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   （install は repo の任意コードを走らせるので prerun の子にしない）。`EnterWorktree` → `Workflow({ args: {issue, plugin_root, setup} })` の順で起動し、
   Setup は `args.setup` を検証して REQ を組み、次を順に行う:
   - blocked_by ゲート — `args.setup.analyze.blockers` に open な issue が 1 つでもあれば止める
-  - 判定役 — `judge_requests` があれば Read だけの agent が comment・互換性を判定。失敗・`unsure`・本文の訂正は止める
-  - analyze ゲート — AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC。引いたら missing_context を書く agent を 1 spawn。
+  - analyze ゲート — AC 空 / AC が上限超え / uncertain 非空 / repo 内外が混ざった AC。引いたら missing_context を書く agent を 1 spawn。
     repo 内外の混在（`classifyAcScope` が決定論で `mixed`）は、repo 外の作業を `human-task` ラベルの別 issue に切り出し、実装 issue の AC を repo 内で検証できるものだけにするよう求める
     （1 issue = 1 PR・単一 worktree では repo 外を満たせず、判定で agent AC の取りこぼしと誤分類されるため）。`Blocked by` の
     向きは `mixedScopeAcReasons` の文言が示す。

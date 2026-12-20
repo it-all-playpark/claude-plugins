@@ -16,7 +16,7 @@
 # 起点(base)一致検証 + 既存 branch の判定（独自コミット無しなら base へ fast-forward、squash / rebase で merge 済みなら
 # ok:false）→（cwd が worktree の中なら）作業ブランチへの付け替え + 書き込み probe →.devflow-tmp を info/exclude に足す
 # （対象 repo が ignore していなければ）→ .devflow-tmp の git clean -fdx → analyze
-# （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + 判定役への依頼（state file）。prerun-analyze.sh。detect-stack と並列）‖
+# （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + 実装役が読む comment の file。prerun-analyze.sh。detect-stack と並列）‖
 # detect-stack。各段は独立に ok/error を報告し、後続段を巻き込まない。
 # 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、付け替え前の commit にだけあって消せない
 # ファイルは一覧に書いて付け替えを終え、未ステージの削除が残る再利用 worktree は ok:false で止める
@@ -526,7 +526,7 @@ if [[ "$SEG2_OK" == true ]]; then
         clean_json="$(jq -n --arg e "$CLEAN_ERR" '{ok:false, error:$e}')"
     fi
     hooks_not_running="$(hooks_not_running_json "$WT")"
-    # clean は追跡済みのファイルを消さない。対象ブランチが .devflow-tmp の下に symlink を持つと、issue 本文・state file・
+    # clean は追跡済みのファイルを消さない。対象ブランチが .devflow-tmp の下に symlink を持つと、issue 本文・comment・
     # setup の書き込みがリンク先（worktree の外）に届くので、1 つでも残れば書く前に止める
     if [[ -d "$WT/.devflow-tmp" ]] && { ! SCRATCH_LINKS="$(find "$WT/.devflow-tmp" -type l 2>&1)" || [[ -n "$SCRATCH_LINKS" ]]; }; then
         SEG2_OK=false
@@ -543,8 +543,8 @@ fi
 
 # analyze-issue --contract の決定論 parse（prerun-analyze.sh）を detect-stack 等と同時に始める。
 # issue 取得を prerun の中で終えるため、Workflow 側（Setup 末尾の analyze ゲート）は args.setup.analyze の
-# whitelist 検証とゲート判定になる。決定論で決まらない判定（comment・互換性）は prerun-analyze.sh が state file に材料を
-# 書いて judge_requests で依頼し、ゲートが判定役を 1 回起動する（依頼が無い issue は analyze の spawn 0）。
+# whitelist 検証とゲート判定になる（analyze の spawn 0）。決定論で決まらない判定は後ろの役に渡す: comment は
+# prerun-analyze.sh が実装役の読む file に書き、互換性が本文で決まらない issue は PR のレビュー役が差分で確かめる。
 # 失敗（GitHub 到達不能 / JSON 不正）は analyze.ok:false + reason で報告し、Workflow が
 # needs_clarification（source=analyze_prerun）に倒す。所要は duration_seconds に載せ、Workflow の
 # telemetry では prerun_durations.analyze として記録する（Workflow 側のゲートは phase_durations に区間を持たない）。
@@ -553,8 +553,7 @@ ANALYZE_OUT="$(mktemp "${TMPDIR:-/tmp}/dev-flow-prerun-analyze-out.XXXXXX")"
 ANALYZE_ARGS=(--issue "$ISSUE")
 [[ -n "$repo" ]] && ANALYZE_ARGS+=(--repo "$repo")
 # Segment 3 の clean の後に書くので、再利用 worktree の再実行でも最新の本文になる。worktree が無ければ書き先も無い（ok:false）
-# state file の場所は hooks/pretool-issue-intent-judge-read-scope.sh の STATE_FILE_REL と揃える（判定役が Read できる唯一のパス）
-[[ "$SEG2_OK" == true ]] && ANALYZE_ARGS+=(--body-file "$WT/.devflow-tmp/issue-body.md" --state-file "$WT/.devflow-tmp/issue-intent-state.md")
+[[ "$SEG2_OK" == true ]] && ANALYZE_ARGS+=(--body-file "$WT/.devflow-tmp/issue-body.md" --comments-file "$WT/.devflow-tmp/issue-comments.md")
 (
     if [[ "$ENTER_REQUIRED" == true ]]; then
         printf '%s' '{"ok":false,"reason":"skipped: enter_required","analyze_path":"contract","duration_seconds":0}'

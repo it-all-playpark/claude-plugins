@@ -76,10 +76,9 @@ branch `worktree-<ディレクトリ名>` で作る）で入ってから同じ�
 任意コード）を走らせるので、repo の任意コードを実行しない prerun の子にせず、wrapper が別の Bash 呼び出し
 `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` で回す。その stdout JSON（prerun の出力に
 `deps` / `epoch_end` を足したもの）を `args.setup` として渡す。analyze 段（`prerun-analyze.sh`:
-`analyze-issue --contract` の決定論 parse。決定論で決まらない判定は state file に材料を書いて判定役への依頼にする）は
+`analyze-issue --contract` の決定論 parse。権限のある投稿者の comment は実装役が読むファイルに書く）は
 stack 検出（detect-stack）と並列に走る。
-Setup phase の spawn は末尾の analyze ゲートだけ: prerun が判定を依頼した issue は `issue-intent-judge#N` を 1 本、
-ゲートが引いたときは `analyze-clarify#N` 1 本で終端し、
+Setup phase の spawn は末尾の analyze ゲートだけ: ゲートが引いたときは `analyze-clarify#N` 1 本で終端し、
 通過したときは全 AC を渡す `ac-observational#N` を 1 本、続けて isolation probe を 1 本。
 
 ```mermaid
@@ -114,16 +113,12 @@ top-level の Bash では意味が変わる。
 
 ```mermaid
 flowchart TD
-    PA["prerun（stack 検出と並列）: prerun-analyze.sh<br/>analyze-issue --contract → 決定論 parse<br/>breaking keyword hit（明記行なし）・comments present →<br/>state file を書き judge_requests に載せる<br/>権限の無い人の comment → uncertain"] --> IN["args.setup.analyze"]
+    PA["prerun（stack 検出と並列）: prerun-analyze.sh<br/>analyze-issue --contract → 決定論 parse<br/>権限のある人の comment → .devflow-tmp/issue-comments.md（件数だけ JSON へ）<br/>breaking keyword hit（明記行なし）→ breaking_undecided<br/>権限の無い人の comment（marker 付きも）→ uncertain"] --> IN["args.setup.analyze"]
     IN --> A0{"analyze.ok ?"}
     A0 -->|no| NC["needs_clarification<br/>source=analyze_prerun<br/>spawn 0"]
     A0 -->|yes| A1["buildReqFromContract<br/>whitelist 検証 → REQ"]
     A1 -->|"不合格"| AB["throw（prerun 出力の契約違反）"]
-    A1 --> AJ{"judge_requests 非空 ?"}
-    AJ -->|yes| AJ1["issue-intent-judge（sonnet・Read だけ）1 spawn<br/>state file を読み選択肢で答える<br/>失敗・無効・unsure → uncertain<br/>override・conflict → comment_conflicts"]
-    AJ1 --> A2
-    AJ -->|no| A2
-    A2{"AC 空 / comment_conflicts 非空 /<br/>uncertain 非空 / repo 内外が混ざった AC ?"}
+    A1 --> A2{"AC 空 / AC が上限超え /<br/>uncertain 非空 / repo 内外が混ざった AC ?"}
     A2 -->|yes| A3["analyze-clarify（dev-runner）1 spawn<br/>人間向け missing_context を生成"]
     A3 --> NC2["needs_clarification<br/>source=analyze<br/>isolation-probe / 実装 agent は spawn しない"]
     A2 -->|no| AOA["ac-observational（dev-runner）1 spawn<br/>全 AC を AC の文面だけで観測型か判定<br/>失敗・判定不能・応答なしは観測型"]
@@ -132,21 +127,22 @@ flowchart TD
     A4 --> OUT["Implement へ"]
 ```
 
-analyze ゲートは Workflow 内では純関数の検証と上図のゲート判定で、prerun が判定を依頼しなかった issue ではゲート自体の spawn は 0。
-issue を LLM が転写する工程が無いので provenance 突合・comment_count 突合も無い。決定論で解けない 2 理由だけを、prerun が
-state file（`.devflow-tmp/issue-intent-state.md`。title・本文の全文・判定対象の comment・時刻を切り詰めずに書く）と
-`judge_requests` で依頼し、ゲートが Read だけを持つ判定役 `issue-intent-judge#N`（sonnet）を 1 回起動して聞く:
-breaking keyword hit（title の `!` marker と本文の明記行で決まらないとき）は 2 問（後方互換を保たない API / 形式の変更か・
-既存データの変換を要するか。どちらかが yes で `breaking_change=true`、両方 no で false、unsure を含めば `uncertain`）、
-comments present は comment ごとに `override` / `conflict` / `resolved` / `unrelated` / `unsure`（進むのは resolved と
-unrelated だけ。override は投稿者の権限によらず止めて、訂正を本文に反映してから再実行するよう返す）。判定役の失敗・
-schema 違反・質問 id の欠け・選択肢外は `uncertain` に倒す（fail-closed）。issue 報告者でも OWNER / MEMBER / COLLABORATOR でも
-ない人の comment は、判定役の答えによらず prerun が `uncertain` に積む。dev-flow 自身の comment（`<!-- dev-flow` の marker）は
-判定の対象から外す。ゲートが引いたときだけ sonnet を
-1 spawn（`analyze-clarify#N`）して人間向けの質問文を作る。ゲートを通過した run は、全 AC を AC の文面と issue タイトルだけを読む
-`ac-observational#N`（dev-runner）に 1 回で渡して観測型かを判定する（正規表現・判定役で候補を絞らない。失敗・判定不能・
-応答に無い AC は観測型として扱う）。telemetry の `analyze_path` は `contract` / `judge` /
-`sonnet`（ゲート後のみ）の 3 値。
+analyze ゲートは Workflow 内では純関数の検証と上図のゲート判定で、ゲートを引かない run ではゲート自体の spawn は 0。
+issue を LLM が転写する工程が無いので provenance 突合・comment_count 突合も無い。決定論で解けない 2 つは、ゲートで判定せず
+判定に要る材料を持つ役に渡す:
+
+- **comment**: 権限のある投稿者（issue 報告者・OWNER / MEMBER / COLLABORATOR）の comment を、prerun が切り詰めずに
+  `.devflow-tmp/issue-comments.md` に書く（dev-flow 自身の `<!-- dev-flow` marker 付きは除く）。実装役（`dev-implementer`）は
+  書き始める前にこれを読み、要件の訂正・本文との食い違い・確認待ちの問い・判断できない comment があれば、ファイルを変えずに
+  `NEEDS_CONTEXT` を返す（needs_clarification、source=implement）。comment を要件として取り込まない。権限の無い投稿者の
+  comment は marker の有無によらず prerun が `uncertain` に積んで止め、実装役にも渡さない
+- **互換性**: title の `!` marker と本文の明記行で決まらない breaking keyword hit は `breaking_undecided` になり、lite 経路に
+  入れず、Diff triage が concern `CONCERN-COMPAT` を積んで PR のレビュー役に差分で確かめさせる。resolved（evidence 付き）だけが
+  通り、それ以外は Final reconcile が `ESC-COMPAT` を積んで merge tier を HOLD にする（fail-closed）
+
+ゲートが引いたときだけ sonnet を 1 spawn（`analyze-clarify#N`）して人間向けの質問文を作る。ゲートを通過した run は、全 AC を
+AC の文面と issue タイトルだけを読む `ac-observational#N`（dev-runner）に 1 回で渡して観測型かを判定する（正規表現で候補を
+絞らない。失敗・判定不能・応答に無い AC は観測型として扱う）。
 
 ### 1.3 Implement
 
@@ -516,7 +512,6 @@ pr-iterate の `MAX`（review ⇄ fix 反復、既定 10）は `args.max_iterati
 | `pr-reviewer` | PR レビューと、dev-flow から頼まれた判定（受入条件・seed の解除・concern・図の照合・人間が決める論点） | opus / high |
 | `security-reviewer` | 敵対的 security review（LGTM の前。PR 全 diff を worktree の外で読み取り専用に読む） | opus / high |
 | `pr-fixer` | pr-iterate の fix（`fix#i` / `fix#i-retry`。maxTurns 100） | opus / medium |
-| `issue-intent-judge` | Setup 末尾の analyze ゲートの判定役（`issue-intent-judge#N`。comment が本文の要件を変えるか・互換性を壊す変更かを、prerun が書いた state file だけを読んで選択肢で答える。prerun が依頼した issue だけ 1 回） | sonnet / medium |
 | `dev-runner` | Setup 末尾の analyze ゲート後の `analyze-clarify#N`（missing_context 生成。ゲートが引いたときだけ）と `ac-observational#N`（全 AC の観測型の分類。ゲート通過後に毎 run 1 回） | sonnet / high |
 | `dev-runner-haiku` | 書き込み・Skill 呼び出しを伴う exec-proxy | haiku / low |
 | `dev-runner-haiku-ro` | read-only exec-proxy | haiku / low |

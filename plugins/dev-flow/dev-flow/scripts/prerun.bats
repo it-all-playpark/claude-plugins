@@ -109,7 +109,7 @@ commit_reviewer_config() {
     git -C "$SEED" push -q origin "$1"
 }
 
-# issue fixture（AC あり・comment 無し・breaking 無し → 判定役への依頼が無い contract 経路）
+# issue fixture（AC あり・comment 無し・breaking 無し → ゲートを引かない contract 経路）
 make_issue_fixture() {
     jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one\n- [ ] AC two", labels: [], assignees: [], milestone: null, comments: [], author: {login: "reporter"}}' \
         >"$BATS_TEST_TMPDIR/issue.json"
@@ -1080,12 +1080,12 @@ assert_not_switched() {
     echo "$output" | jq -e '.ok == true'
     echo "$output" | jq -e '.analyze.ok == true and .analyze.analyze_path == "contract"'
     echo "$output" | jq -e '.analyze.acceptance_criteria == ["AC one", "AC two"] and .analyze.issue_type == "feat" and .analyze.issue_title == "feat: add thing"'
-    echo "$output" | jq -e '.analyze.breaking_change == false and .analyze.judge_requests == [] and .analyze.uncertain == []'
+    echo "$output" | jq -e '.analyze.breaking_change == false and .analyze.impl_comment_count == 0 and .analyze.uncertain == []'
     echo "$output" | jq -e '.analyze.blockers == []'
     echo "$output" | jq -e '(.analyze.duration_seconds | type) == "number" and .analyze.duration_seconds >= 0'
 }
 
-@test "(16a2) analyze 段: comment のある issue -> 判定役の state file を worktree の .devflow-tmp に書き、judge_requests がそのパスを指す" {
+@test "(16a2) analyze 段: 報告者の comment のある issue -> 実装役が読む comment の file を worktree の .devflow-tmp に書き、件数だけを返す" {
     jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one", labels: [], assignees: [], milestone: null,
             comments: [{author: {login: "reporter"}, authorAssociation: "NONE", createdAt: "2026-01-01T00:00:00Z", body: "STATE-COMMENT-MARKER"}], author: {login: "reporter"}}' \
         >"$BATS_TEST_TMPDIR/issue.json"
@@ -1093,10 +1093,9 @@ assert_not_switched() {
     cd "$ROOT"
     run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
     [ "$status" -eq 0 ]
-    # state file の場所は hooks/pretool-issue-intent-judge-read-scope.sh が判定役に読ませる唯一のパス
-    echo "$output" | jq -e --arg f "$WT/.devflow-tmp/issue-intent-state.md" \
-        '.analyze.ok == true and .analyze.analyze_path == "judge" and .analyze.judge_requests == [{id: "comment-1", state_file: $f}]'
-    grep -q 'STATE-COMMENT-MARKER' "$WT/.devflow-tmp/issue-intent-state.md"
+    # 実装役の prompt は .devflow-tmp/issue-comments.md を読ませる（dev-flow.js の ISSUE_COMMENTS_FILE）
+    echo "$output" | jq -e '.analyze.ok == true and .analyze.impl_comment_count == 1 and .analyze.uncertain == []'
+    grep -q 'STATE-COMMENT-MARKER' "$WT/.devflow-tmp/issue-comments.md"
     [[ "$output" != *STATE-COMMENT-MARKER* ]]
 }
 
@@ -1202,14 +1201,14 @@ track_symlink() {
 @test "(16h) ブランチが .devflow-tmp の下に symlink を追跡している -> 書く前に ok:false で止まり、リンク先を変えない" {
     local victim="$BATS_TEST_TMPDIR/victim" name
     printf 'keep\n' >"$victim"
-    for name in issue-intent-state.md issue-body.md prerun-setup.json; do
+    for name in issue-comments.md issue-body.md prerun-setup.json; do
         track_symlink ".devflow-tmp/$name" "$victim"
     done
     make_issue_fixture
     cd "$ROOT"
     run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink") and test("issue-intent-state.md"))'
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink") and test("issue-comments.md"))'
     [ "$(cat "$victim")" = "keep" ]
 }
 

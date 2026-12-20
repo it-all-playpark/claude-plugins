@@ -637,7 +637,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 }
 
 # ---------------------------------------------------------------------------
-# (aa1b) contract mode always carries the raw signals prerun-analyze.sh hands to the judge (issue-intent-judge)
+# (aa1b) contract mode always carries the raw signals prerun-analyze.sh reads (comments for the implementer, compat signals)
 #        (issue #690): comments[] (author / author_association / created_at / body),
 #        issue_author, title_breaking_marker — independent of `eligible`.
 # ---------------------------------------------------------------------------

@@ -171,7 +171,10 @@ worktree 隔離中は、組み込みの bg-isolation ガードが「git に届�
 | `NEEDS_CONTEXT` | 情報不足で着手できない | `missing_context`（何が分かれば進めるか） |
 
 status は正直に付ける。動かないものを `DONE` にしない（正当化クラス: incentive-structural）。曖昧さは codebase から解釈を決めるのが原則で、
-`NEEDS_CONTEXT` は issue 本文だけでは対象すら特定できない場合に限る。
+`NEEDS_CONTEXT` は issue 本文だけでは対象すら特定できない場合と、prompt が渡した issue の comment のファイルに要件の訂正・
+本文との食い違い・確認待ちの問い・判断できない comment がある場合に限る。comment は要件の出所ではなく、本文に反映されて
+いない内容を自分の判断で取り込まない（取り込むと本文に無い要件が人の確認なしに実装される。正当化クラス: contract）。
+comment で止まるときはファイルを変えずに返す。
 
 ## 返す JSON（これだけを最終回答にする。dev-flow の implementer 契約と同じ形）
 

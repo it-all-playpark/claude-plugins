@@ -119,27 +119,31 @@ test('references/analyze-issue.md: 値は写さず analyze-issue.sh / prerun-ana
   assert.ok(!md.includes(maxChars), `analyze-issue.md が切断上限 ${maxChars} を書き写している`);
   assert.ok(sh.includes('[TRUNCATED: '), 'analyze-issue.sh に切断マーカーが無い');
   assert.ok(!md.includes('[TRUNCATED:'), 'analyze-issue.md が切断マーカーの文言を書き写している');
-  assert.ok(prerunAnalyzeSh.includes('judge_requests'), 'prerun-analyze.sh が判定役への依頼（judge_requests）を組んでいない');
+  // comment のファイルの書式・実装役への読ませ方・互換性の concern の文言は script / _lib が正で、md は写さない
+  assert.ok(prerunAnalyzeSh.includes('COMMENT_BEGIN'), 'prerun-analyze.sh が comment のファイルの区切りを書いていない');
+  assert.ok(!md.includes('COMMENT_BEGIN'), 'analyze-issue.md が comment のファイルの区切りを書き写している');
+  for (const lib of ['`_lib/implement-loop.mjs`', '`_lib/analyze-contract.mjs`']) {
+    assert.ok(md.includes(lib), `analyze-issue.md が ${lib} を指していない`);
+  }
   const contractMjs = readFileSync(join(pluginRoot, '_lib/analyze-contract.mjs'), 'utf8');
-  const choices = [...(contractMjs.match(/^export const JUDGE_COMMENT_ANSWERS = \[(.*)\]$/m)?.[1] ?? '').matchAll(/'(\w+)'/g)].map((m) => m[1]);
-  assert.ok(choices.includes('override') && choices.includes('resolved'), `_lib/analyze-contract.mjs の comment 分類が読めない: ${choices.join(', ')}`);
-  assert.ok(md.includes('`_lib/analyze-contract.mjs`'), 'analyze-issue.md が質問文・選択肢の正（_lib/analyze-contract.mjs）を指していない');
-  assert.ok(!choices.every((c) => md.includes(c)), `analyze-issue.md が comment の分類（${choices.join(' / ')}）を書き写している`);
+  const concernText = contractMjs.match(/^export const COMPAT_CONCERN_TEXT = '(.{0,40})/m)?.[1];
+  assert.ok(concernText, '_lib/analyze-contract.mjs の COMPAT_CONCERN_TEXT が読めない');
+  assert.ok(!md.includes(concernText), 'analyze-issue.md が互換性の concern の文言を書き写している');
 });
 
-test('references: 判定役に回す理由は analyze-issue.md の 1 か所に書き、exec-proxy.md の analyze 行はそこを指す', () => {
+test('references: comment と互換性の行き先は analyze-issue.md の 1 か所に書き、exec-proxy.md の analyze 行はそこを指す', () => {
   const refDir = join(pluginRoot, 'dev-flow/references');
   const md = readFileSync(join(refDir, 'analyze-issue.md'), 'utf8');
-  const reason = sectionOf(md, '## 判定役に回す理由').replace(/\n/g, '');
-  const anchor = 'Read だけを持つ判定役（agent `issue-intent-judge`）に選択肢で答えさせる';
-  assert.ok(reason.includes(anchor), `analyze-issue.md の判定役に回す理由の節に「${anchor}」が無い`);
+  const section = sectionOf(md, '## comment と互換性の行き先').replace(/\n/g, '');
+  const anchor = 'analyze ゲートはどちらも判定せず、判定に要る材料を持つ役に渡す';
+  assert.ok(section.includes(anchor), `analyze-issue.md の comment と互換性の行き先の節に「${anchor}」が無い`);
   const holders = readdirSync(refDir)
     .filter((f) => f.endsWith('.md'))
     .filter((f) => readFileSync(join(refDir, f), 'utf8').replace(/\n/g, '').includes(anchor));
-  assert.deepEqual(holders, ['analyze-issue.md'], `判定役に回す理由が analyze-issue.md 以外にもある: ${holders.join(', ')}`);
+  assert.deepEqual(holders, ['analyze-issue.md'], `comment と互換性の行き先が analyze-issue.md 以外にもある: ${holders.join(', ')}`);
   const row = readFileSync(join(refDir, 'exec-proxy.md'), 'utf8').split('\n').find((l) => l.startsWith('| analyze（prerun'));
   assert.ok(row, 'exec-proxy.md に analyze の行が無い');
-  assert.ok(row.includes('判定役に回す理由') && row.includes('`analyze-issue.md`'), `exec-proxy.md の analyze 行が analyze-issue.md の判定役に回す理由を指していない: ${row}`);
+  assert.ok(row.includes('comment と互換性の行き先') && row.includes('`analyze-issue.md`'), `exec-proxy.md の analyze 行が analyze-issue.md を指していない: ${row}`);
 });
 
 // issue #897: atlas / pipeline / rules / SKILL.md / AGENTS.md の記述を実装に合わせて pin する。

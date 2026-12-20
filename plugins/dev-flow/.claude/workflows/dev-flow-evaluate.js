@@ -508,6 +508,13 @@ function classifyConcerns(list) {
   return { env, concerns };
 }
 // ==== END inline: _lib/concern-classify.mjs ====
+// ==== BEGIN inline: _lib/analyze-contract.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
+const COMPAT_CONCERN_ID = 'CONCERN-COMPAT'
+const COMPAT_CONCERN_TEXT = '互換性の確認（issue に breaking 系の語があり、本文の明記行で決まらなかった）: '
+  + 'この PR の差分は、既存の API / schema / データ形式 / 設定形式を、既存の呼び出し側・既存データ・既存設定がそのままでは動かなくなる形に変えるか。'
+  + 'また、保存済みの既存データを新しい形式へ書き換える変換を要するか。どちらも無いと差分で確かめられたときだけ resolved（evidence に根拠の file:line）。'
+  + 'どちらかがある・判定できないときは unresolved（merge 前に人が確かめる HOLD になる）。'
+// ==== END inline: _lib/analyze-contract.mjs ====
 // ==== BEGIN inline: _lib/diff-triage.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 function isWellFormedRiskField(unified) {
   const risk = unified?.risk;
@@ -962,7 +969,9 @@ async function execDiffTriagePhase(state) {
   const TRIVIAL = EFFECTIVE_SHAPE === 'micro'
   // フル経路の強制条件（軸A invariant 由来）。micro はこれが 1 つでもあると lite route に入らず、
   // PR 後に pr-iterate（review ⇄ fix と security review）を通る。
+  // 互換性が本文で決まらない issue（breaking_undecided）は、lite の review が判定を返さないので互換性を確かめる人がいない。
   const evalForced = dangerHits.length > 0 || testsurfPatterns.length > 0 || state.greenFixCount > 0 || state.implDroppedCount > 0 || undeclared.length > 0
+    || req.breaking_undecided === true
   log(`shape: ${EFFECTIVE_SHAPE} — ${triage.reason}`)
   if (TRIVIAL && evalForced) {
     const why = [
@@ -971,6 +980,7 @@ async function execDiffTriagePhase(state) {
       state.greenFixCount > 0 ? `green-fix ${state.greenFixCount} 回` : null,
       state.implDroppedCount > 0 ? `implement drop ${state.implDroppedCount} 件` : null,
       undeclared.length > 0 ? `宣言外変更 ${undeclared.length} 件` : null,
+      req.breaking_undecided === true ? '互換性が本文で決まらない（レビュー役が差分で確かめる）' : null,
     ].filter(Boolean).join(' / ')
     log(`⚠️ micro だが ${why} → lite route に入らずフル経路（監査 強制）`)
   }
@@ -1037,6 +1047,15 @@ function seedJudgementItems(state) {
   for (const [i, c] of cls.concerns.entries()) {
     ledger = appendItem(ledger, {
       id: `CONCERN-${i + 1}`, text: String(c), dimension: 'concern',
+      severity: 'major', source: 'concern', check: { kind: 'inspection' },
+    }).ledger
+  }
+  // 互換性が本文で決まらない issue: レビュー役に実際の差分で確かめさせる。concern として渡すので、レビュー役が resolved
+  // （壊さないと確かめた）を返したときだけ checked になる。Final reconcile は checked でなければ escalate を積んで HOLD にする
+  // （壊す・答えが無い・判定できないを同じく止める。fail-closed）。実装役には判定させない — 自分の PR を止めるかを自分で決めることになる。
+  if (req.breaking_undecided === true) {
+    ledger = appendItem(ledger, {
+      id: COMPAT_CONCERN_ID, text: COMPAT_CONCERN_TEXT, dimension: 'concern',
       severity: 'major', source: 'concern', check: { kind: 'inspection' },
     }).ledger
   }

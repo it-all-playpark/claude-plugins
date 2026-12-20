@@ -88,8 +88,8 @@ Diff triage は工程の workflow `dev-flow-evaluate-run`（`dev-flow-evaluate.j
 `dev-flow-finalize-run`（`dev-flow-finalize.js`）が持つ。
 
 ```
-/dev-flow <issue>   → [wrapper preflight] → Setup(末尾で analyze ゲート。comment・互換性の判定が要る issue だけ判定役 issue-intent-judge が state file を読む)
-                      → Implement(dev-implementer 1 spawn) → Validate(test green)
+/dev-flow <issue>   → [wrapper preflight] → Setup(末尾で analyze ゲート。spawn 0)
+                      → Implement(dev-implementer 1 spawn。issue の comment は書き始める前に読み、訂正・確認待ちなら止まる) → Validate(test green)
                       → workflow('dev-flow:dev-flow-evaluate-run'): Diff triage(realized diff から shape 判定)
                       → PR → workflow('dev-flow:pr-iterate-run')(review が受入条件の判定も返す)
                       → workflow('dev-flow:dev-flow-finalize-run'): Final reconcile(判定の反映。fixes_applied>0 は最終 tree で

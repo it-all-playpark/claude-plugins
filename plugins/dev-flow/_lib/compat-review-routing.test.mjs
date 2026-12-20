@@ -1,0 +1,67 @@
+// 互換性が issue 本文で決まらない run（breaking_undecided）の経路の pin。
+//
+// analyze ゲートは互換性を判定せず、Diff triage が互換性の concern（CONCERN-COMPAT）を ledger に積んで PR のレビュー役へ回す。
+// レビュー役が差分で「壊さない」と確かめた（resolved + evidence）ときだけ通り、壊す・判定できない・答えが無いときは
+// Final reconcile が escalate（ESC-COMPAT）を積んで merge tier を HOLD にする（fail-closed）。
+//
+//   (a) breaking_undecided でない run: CONCERN-COMPAT は review に届かず、HOLD にしない
+//   (b) breaking_undecided: micro でも lite 経路に入らず、CONCERN-COMPAT が review の判定依頼（judgement.concerns）に届く
+//   (c) review が CONCERN-COMPAT を resolved（evidence 付き）→ 互換性の理由で HOLD にしない
+//   (d) review が unresolved を返す・答えを返さない → merge tier は HOLD（ESCALATE-TO-HUMAN）
+//
+// Run: npx vitest run _lib/compat-review-routing.test.mjs
+import { test } from 'vitest';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, analyzeArgs, prIterateStub, recordPrIterate } from './test-helpers/vm-sandbox.mjs';
+import { COMPAT_CONCERN_ID } from './analyze-contract.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const src = readFileSync(join(here, '..', '.claude', 'workflows', 'dev-flow.js'), 'utf8');
+
+async function run({ analyze = {}, resolutions = [] } = {}) {
+  const rec = recordPrIterate(prIterateStub({ judgement: { concern_resolutions: resolutions } }));
+  const { ctx, calls, logs } = makeDevFlowSandbox({ workflow: rec.workflow, extra: { args: analyzeArgs(1, analyze) } });
+  const { result, error } = await runWorkflowCapture(src, ctx);
+  assertNoCrash(error, 'compat-review-routing');
+  assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
+  return { calls, logs, result, rec };
+}
+const UNDECIDED = { breaking_keyword_scan: true, breaking_undecided: true };
+const compatConcerns = (rec) => (rec.args()?.judgement?.concerns ?? []).filter((c) => c.id === COMPAT_CONCERN_ID);
+const compatHold = (result) => (result.merge_tier_reasons ?? []).some((r) => /ESCALATE-TO-HUMAN/.test(r));
+
+test('[compat-review] (a) breaking_undecided でない run は CONCERN-COMPAT を review に送らず、互換性で HOLD にしない', async () => {
+  const { result, rec } = await run();
+  assert.equal(compatConcerns(rec).length, 0);
+  assert.ok(!compatHold(result), JSON.stringify(result.merge_tier_reasons));
+});
+
+test('[compat-review] (b) breaking_undecided の run は lite 経路に入らず、CONCERN-COMPAT が review の判定依頼に届く', async () => {
+  const { rec, logs } = await run({ analyze: UNDECIDED });
+  assert.ok(rec.args(), 'nested pr-iterate が起動していない（lite 経路に入った）');
+  const items = compatConcerns(rec);
+  assert.equal(items.length, 1, `CONCERN-COMPAT が review に届いていない: ${JSON.stringify(rec.args()?.judgement?.concerns)}`);
+  assert.match(String(items[0].text), /差分/);
+  assert.ok(logs.some((l) => l.includes('互換性が本文で決まらない')), '強制理由の log が無い');
+});
+
+test('[compat-review] (c) review が CONCERN-COMPAT を resolved（evidence 付き）→ 互換性の理由で HOLD にしない', async () => {
+  const { result, logs } = await run({ analyze: UNDECIDED, resolutions: [{ id: COMPAT_CONCERN_ID, resolution: 'resolved', evidence: 'src/x.ts:3 は引数の追加だけで既存の呼び出しは変わらない' }] });
+  assert.ok(!compatHold(result), `resolved なのに HOLD: ${JSON.stringify(result.merge_tier_reasons)}`);
+  assert.ok(!logs.some((l) => l.includes('ESC-COMPAT')), 'resolved の run に ESC-COMPAT を積んでいる');
+});
+
+test('[compat-review] (d) review が unresolved を返す・答えを返さない → merge tier は HOLD（ESC-COMPAT）', async () => {
+  for (const resolutions of [
+    [{ id: COMPAT_CONCERN_ID, resolution: 'unresolved', evidence: 'src/x.ts:3 で戻り値の型が変わる' }],
+    [],
+  ]) {
+    const { result, logs } = await run({ analyze: UNDECIDED, resolutions });
+    assert.equal(result.merge_tier, 'HOLD', `${JSON.stringify(resolutions)}: ${result.merge_tier} ${JSON.stringify(result.merge_tier_reasons)}`);
+    assert.ok(compatHold(result), JSON.stringify(result.merge_tier_reasons));
+    assert.ok(logs.some((l) => l.includes('ESC-COMPAT')), 'ESC-COMPAT を積んだ log が無い');
+  }
+});

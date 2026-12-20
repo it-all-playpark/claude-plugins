@@ -1,7 +1,7 @@
 // needs_clarification ルーティングの振る舞いを VM sandbox で pin するテスト。
 //
-// Analyze は args.setup.analyze（prerun の決定論 analyze）から REQ を組み、3 条件ゲート
-// （AC 空 / comment_conflicts 非空 / uncertain 非空）で needs_clarification に倒す（issue #690）。
+// Analyze は args.setup.analyze（prerun の決定論 analyze）から REQ を組み、ゲート
+// （AC 空 / AC が上限超え / uncertain 非空）で needs_clarification に倒す（issue #690）。
 // Implement の NEEDS_CONTEXT は sonnet 再分析を挟まず、そのまま needs_clarification で人間へ返す。
 //
 //   T1: implementer が常に NEEDS_CONTEXT → 再分析なし（analyze 系 label 0）・dev-implementer 1 回・needs_clarification（source=implement）
@@ -11,7 +11,6 @@
 //   T5: NEEDS_CONTEXT は再試行しない（dev-implementer は 1 回で終端。回復 path は存在しない）
 //   T6: needs_clarification の返り値形状（status / source / issue / worktree / branch / missing_context / journal_log_status / note）
 //   T7: uncertain 非空 → needs_clarification + missing_context に uncertain 文言 + dev-implementer 0 回
-//   T8: comment_overrides のみ（ゲート非該当）→ PR まで完走
 //   T9: 全 needs_clarification 経路で prompt に 'worktree remove' を含まない（worktree は保持）
 //   T10: analyze-clarify が解釈の候補を返す → clarify_questions に載る（missing_context は変わらない）
 //   T11: analyze-clarify が失敗 → clarify_questions は空・missing_context はゲート理由そのまま。analyze 以外の source も空

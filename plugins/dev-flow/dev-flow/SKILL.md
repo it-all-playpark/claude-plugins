@@ -57,7 +57,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `origin/<base>` から track なしで作り、local の既存 branch はそのまま switch する。`worktree-<ディレクトリ名>` の branch は
    消さずに残る）、独自コミット・未コミット変更の無い再利用 worktree は base へ fast-forward し、worktree 直下への
    書き込み probe・`.devflow-tmp` の clean・issue analyze（`${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue --contract` の
-   決定論 parse。決定論で決まらない判定は state file に材料を書いて判定役への依頼にする）・framework 検出まで 1 コマンドで行い、`ok:true` なら同じ JSON を
+   決定論 parse。権限のある投稿者の comment は実装役が読むファイルに書く）・framework 検出まで 1 コマンドで行い、`ok:true` なら同じ JSON を
    `<worktree>/.devflow-tmp/prerun-setup.json` にも書く。deps install はしない（手順4）。
    repo 設定（`"dev-flow"` の `ci_verify` / `local_verify` / `visual_snapshots` / `pr_title_format` / `security_reviewer` / `branch_format`）は、すべて
    `pr-iterate-prerun` と共通の `_shared/scripts/devflow-config.sh` で、キーごとに (1) user 設定の repo 別の節
@@ -107,10 +107,9 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    run を止めず、merge tier にも使わず、終端サマリーの「参考」に載るだけ。
    `analyze` 段が失敗（GitHub 到達不能 / JSON 不正）しても prerun は `ok:true` のまま
    `analyze.ok:false` + `reason` を返し、`dev-flow-run` が needs_clarification（source=analyze_prerun）で
-   人間へ返す。comment が付いた issue と、互換性に関わる語があり本文の明記行で決まらない issue は、
-   prerun が判定の材料を `<worktree>/.devflow-tmp/issue-intent-state.md` に書いて `analyze.judge_requests` に依頼を載せ、
-   `dev-flow-run` の analyze ゲートが判定役（`issue-intent-judge`）に聞く。wrapper は state file を読まず、中身を
-   Workflow の `args` に写さない（`args.setup` には prerun の JSON だけを渡す）。
+   人間へ返す。権限のある投稿者の comment は prerun が `<worktree>/.devflow-tmp/issue-comments.md` に書き（JSON には件数
+   `analyze.impl_comment_count` だけ）、実装役が書き始める前に読む。権限の無い投稿者の comment は `uncertain` に積まれて止まる。
+   wrapper は comment のファイルを読まず、中身を Workflow の `args` に写さない（`args.setup` には prerun の JSON だけを渡す）。
 
    結果に応じて分岐する:
 
@@ -215,9 +214,9 @@ push / PR 作成を wrapper は再試行せず、run 内の再試行も上の pr
 ## Implement 経路（全 shape で dev-implementer 一本）
 
 Setup 末尾の analyze ゲート（固有の phase は持たない）は `args.setup.analyze`（prerun の決定論 analyze）を
-whitelist 検証し、prerun が判定を依頼した issue（`judge_requests` 非空）だけ Read だけを持つ判定役（`issue-intent-judge#N`）に
-1 回聞いてから、ゲート（AC 空 / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC）を判定する
-（comment が本文を訂正している・判定役が決められない・権限の無い人の comment がある issue はここで止まる。ゲートが引いたときだけ sonnet を 1 spawn（`analyze-clarify#N`）し、人間向けの missing_context を作って
+whitelist 検証し、ゲート（AC 空 / AC が上限超え / uncertain 非空 / repo 内外が混ざった AC）を判定する
+（権限の無い人の comment がある issue はここで止まる。comment の訂正・食い違い・確認待ちは実装役が書き始める前に読んで
+NEEDS_CONTEXT で止まり、互換性が本文で決まらない issue は PR のレビュー役が差分で確かめる（確かめられなければ HOLD）。ゲートが引いたときだけ sonnet を 1 spawn（`analyze-clarify#N`）し、人間向けの missing_context を作って
 needs_clarification で終端する）。ゲートを通過したら、全 AC を AC の文面と issue タイトルだけを読む分類 agent
 （`ac-observational#N`）に 1 回で渡し、観測型の判定と AC が指定した検証コマンドを受け取る（判定できない AC・agent の
 失敗は観測型として扱う）。ゲート直後に issue から単一 task の plan を合成するだけ（Plan phase は

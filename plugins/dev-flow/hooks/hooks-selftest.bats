@@ -33,12 +33,6 @@
   [ "$status" -eq 0 ]
 }
 
-@test "pretool-issue-intent-judge-read-scope.test.sh は exit 0 で完走する" {
-  run bash "$BATS_TEST_DIRNAME/pretool-issue-intent-judge-read-scope.test.sh"
-  echo "$output"
-  [ "$status" -eq 0 ]
-}
-
 @test "pretool-codex-invocation-guard.test.sh は exit 0 で完走する" {
   run bash "$BATS_TEST_DIRNAME/pretool-codex-invocation-guard.test.sh"
   echo "$output"

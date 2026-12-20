@@ -151,8 +151,8 @@ grep -qiE 'breaking|incompatible|migration|破壊的|非互換' <<<"${TITLE}"$'\
 # single first-failing verdict; the raw signals behind it (acceptance_criteria /
 # breaking_keyword_scan / title_breaking_marker / comment_count / comments / issue_author) are
 # always emitted so dev-flow's prerun (prerun-analyze.sh) can route the two non-deterministic
-# reasons (breaking keyword hit / comments present) to the issue-intent-judge agent (via a state file) instead of an
-# LLM transcription pass (issue #690).
+# reasons without an LLM transcription pass (issue #690): comments go to the implementer through a file and an
+# undecided breaking keyword hit goes to the PR reviewer as a concern.
 
 # Line-anchored regex matching a markdown heading whose text CONTAINS one of the
 # accepted AC-heading forms (case-insensitive), mirroring _lib/scripts/ac-lint.sh's
@@ -347,8 +347,8 @@ run_contract_mode() {
     fi
 
     # Comments present -> the decision-tree light path cannot judge body/comment
-    # semantic reconciliation on its own (issue #573). dev-flow's prerun routes each
-    # comment to the issue-intent-judge agent instead of an LLM transcription pass.
+    # semantic reconciliation on its own (issue #573). dev-flow's prerun hands the
+    # comments to the implementer through a file instead of an LLM transcription pass.
     if [[ "$eligible" == true && "$COMMENT_COUNT" -gt 0 ]]; then
         eligible=false
         ineligible_reason="comments present ($COMMENT_COUNT) — body/comment reconciliation is not decidable by the light path"

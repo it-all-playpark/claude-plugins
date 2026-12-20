@@ -2,7 +2,7 @@
 // fail-closed に検証・要約するための純関数群。
 //
 // dev-flow-prerun（wrapper preflight の bare 名 launcher）が base 解決・worktree 作成/再利用・
-// .devflow-tmp の clean・framework 検出・issue analyze（analyze-issue --contract の決定論 parse と判定役への依頼）を行い、
+// .devflow-tmp の clean・framework 検出・issue analyze（analyze-issue --contract の決定論 parse と実装役に渡す comment のファイル）を行い、
 // wrapper が別の Bash 呼び出しで回す ensure-worktree-deps --setup がその出力に deps と epoch_end を足して
 // stdout JSON 1 行として返す（issue #868）。wrapper がそれを Workflow({ args: { issue, setup } }) の args.setup として渡すため、
 // dev-flow.js 側はこれを唯一の入力源として検証する（workflow 内 fallback は持たない）。
