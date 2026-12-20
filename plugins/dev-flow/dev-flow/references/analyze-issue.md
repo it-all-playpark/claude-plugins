@@ -26,7 +26,7 @@ script を変えるたびにずれる。
 - **互換性の手がかり**: title + body の決定論 keyword scan（`breaking_keyword_scan`）と、title の
   conventional prefix の `!`（`title_breaking_marker`）
 - **comment**: `comments`（各 comment の author・`author_association`・作成時刻・本文）と件数、issue 報告者
-  （`issue_author`）、issue の最終更新時刻（`issue_updated_at`。comment の後に body が編集されたかの
+  （`issue_author`）とその `issue_author_association`、issue の最終更新時刻（`issue_updated_at`。comment の後に body が編集されたかの
   前後関係に使う）
 
 prerun はこれを決定論で処理してゲートに渡す `uncertain` / `breaking_change` / `breaking_undecided` /
@@ -49,7 +49,10 @@ prerun はこれを決定論で処理してゲートに渡す `uncertain` / `bre
   書き換えられる入力ではないので、作者の宣言として採る。どちらも無く互換性の語だけがある issue は `breaking_undecided` に
   なり、lite 経路に入れず、Diff triage が互換性の concern（`CONCERN-COMPAT`）を ledger に積んで PR のレビュー役に回す。
   レビュー役が差分で「壊さない」と確かめた（resolved）ときだけ通り、壊す・判定できない・答えが無いときは Final reconcile が
-  escalate を積んで merge tier を HOLD にする（fail-closed）。本文の推測で決めず、実際の差分で決める
+  escalate を積んで merge tier を HOLD にする（fail-closed）。本文の推測で決めず、実際の差分で決める。
+  `breaking_undecided` の issue は本文だけを要件に実装へ進むので、報告者にも comment と同じ権限（dev-flow を動かすアカウント
+  か `OWNER`）を求め、どちらでもなければ prerun が `uncertain` に積んで止める（公開 repo では誰でも issue を立てられ、本文は
+  実装役に全文で届く）。権限のある人が本文に明記行を書けば決定論で決まり、この検査に回らない
 
 明記と本文の他の記述の食い違いは推定しない。
 
@@ -66,7 +69,8 @@ needs_clarification に倒し、人間に返す。
   誰も確かめないまま進む。判定は件数の比較だけで、LLM に AC の要不要や統合を決めさせない
 - prerun の analyze 段の失敗（issue を取得できない・JSON 不正・本文ファイルを書けない・blocker を読めない）は `ok:false` で返り、
   ゲートは spawn せず needs_clarification で終える
-- 権限の無い投稿者の comment が 1 件でもあれば prerun が `uncertain` に積む（下記）
+- 権限の無い投稿者の comment が 1 件でもあれば prerun が `uncertain` に積む（下記）。`breaking_undecided` の issue の
+  報告者に権限が無いときも同じ
 
 ## 観測型 AC の判定
 

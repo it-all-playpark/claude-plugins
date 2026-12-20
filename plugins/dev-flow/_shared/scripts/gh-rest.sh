@@ -13,7 +13,7 @@
 #
 # pr-view の field: url, title, body, state, mergedAt, headRefName, baseRefName, headRefOid, baseRefOid, mergeable,
 #   mergeStateStatus, statusCheckRollup, comments, commits, files, additions, deletions
-# issue-view の field: url, title, body, state, labels, comments, assignees, milestone, author, updatedAt
+# issue-view の field: url, title, body, state, labels, comments, assignees, milestone, author, authorAssociation, updatedAt
 #
 # 写像:
 #   state            REST state + merged_at → OPEN / CLOSED / MERGED（issue は OPEN / CLOSED）
@@ -49,7 +49,7 @@ fail() {
 command -v jq >/dev/null 2>&1 || { echo "gh-rest: jq is required" >&2; exit 127; }
 
 PR_FIELDS=" url title body state mergedAt headRefName baseRefName headRefOid baseRefOid mergeable mergeStateStatus statusCheckRollup comments commits files additions deletions "
-ISSUE_FIELDS=" url title body state labels comments assignees milestone author updatedAt "
+ISSUE_FIELDS=" url title body state labels comments assignees milestone author authorAssociation updatedAt "
 # 1 つの配列を読む page 数の上限（100 件 × 50）。超えたら切らずに失敗にする
 MAX_PAGES=50
 
@@ -136,6 +136,7 @@ if [[ "$MODE" == "issue-view" ]]; then
          assignees: [(.assignees // [])[] | user],
          milestone: (if .milestone == null then null else {number: .milestone.number, title: .milestone.title} end),
          author: (.user | user),
+         authorAssociation: (.author_association // ""),
          updatedAt: .updated_at,
          comments: [($comments[0] // [])[]
                     | {author: (.user | user), authorAssociation: (.author_association // ""), body: (.body // ""),

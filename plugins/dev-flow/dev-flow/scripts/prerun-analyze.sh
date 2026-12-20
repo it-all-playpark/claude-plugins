@@ -32,6 +32,8 @@
 #                                 「後方互換を保たない API / 形式の変更: あり|なし」「既存データの変換: 要|不要」が
 #                                 2 行とも規定の値で 1 通りに読めればその値で決める（`!` marker が優先）。
 #                                 片方だけ・規定外・食い違う重複は breaking_undecided=true（breaking_change は false）
+#   breaking_undecided の報告者   → 報告者が dev-flow を動かすアカウントでも OWNER でもなければ uncertain に積んで止める
+#                                 （本文だけを要件に実装へ進む経路なので、comment と同じ権限を本文の書き手に求める）
 #   権限の無い comment           → author が dev-flow を動かすアカウント（`gh api user` の login）でなく、author_association が
 #                                 OWNER でもない comment は uncertain に積んで止める（dev-flow の目印付きも同じ。LLM は権限の
 #                                 無い人の訂正を通すことがあるので、投稿者の権限は決定論で見る。MEMBER / COLLABORATOR は
@@ -206,11 +208,25 @@ fi
 # login・association の enum・ISO 8601（UTC）の形に合わないものは空にする（改行や命令文を文言に通さない）。空の author は
 # 実行中のアカウントと一致しないので、形の崩れた comment は権限の無い comment として止まる。形の検査は \A / \z で文字列全体を
 # 縛る（jq の ^ / $ は改行の前後にも一致し、1 行目だけが形に合えば改行の後ろが残る）。
+#
+# 互換性が本文で決まらない issue（breaking_undecided）は、互換性をレビュー役に任せたまま本文だけを要件に実装へ進む。
+# そのとき本文を書いた報告者にも comment と同じ権限を求める（dev-flow を動かすアカウントか OWNER）— 公開 repo では誰でも
+# issue を立てられ、本文は実装役に全文で届く。権限の無い報告者の issue は、権限のある人が本文に互換性の明記行を書けば通る。
+ISSUE_AUTHOR_OK=true
+if [[ "$BREAKING_UNDECIDED" == "true" ]] \
+    && ! printf '%s' "$CONTRACT" | jq -e '.issue_author_association == "OWNER"' >/dev/null; then
+    ISSUE_AUTHOR_OK=false
+fi
 RUNNER_LOGIN=""
-if printf '%s' "$CONTRACT" | jq -e '(.comments // []) | length > 0' >/dev/null; then
+if [[ "$ISSUE_AUTHOR_OK" == "false" ]] || printf '%s' "$CONTRACT" | jq -e '(.comments // []) | length > 0' >/dev/null; then
     RUNNER_RAW="$(gh_stdout api user)" || fail_json "dev-flow を動かすアカウントの login を読めない（gh api user）: $(printf '%s' "$RUNNER_RAW" | tr '\n' ' ')"
     RUNNER_LOGIN="$(printf '%s' "$RUNNER_RAW" | jq -r '.login | if type == "string" and test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot\\])?\\z") then . else "" end' 2>/dev/null || true)"
     [[ -n "$RUNNER_LOGIN" ]] || fail_json "dev-flow を動かすアカウントの login を読めない（gh api user の応答に GitHub の login の形の .login が無い）"
+fi
+if [[ "$ISSUE_AUTHOR_OK" == "false" ]] \
+    && ! printf '%s' "$CONTRACT" | jq -e --arg runner "$RUNNER_LOGIN" '.issue_author == $runner' >/dev/null; then
+    # 報告者の login は文言に載せない（形の検査を重ねずに済むよう、決定論の固定文だけを出す）
+    UNCERTAIN+=("互換性の明記行が無い issue の報告者が dev-flow を動かすアカウントでも repo の所有者（OWNER）でもない — repo の所有者か dev-flow を動かす人が本文を確かめ、「${COMPAT_B_LABEL}: あり|なし」「${COMPAT_M_LABEL}: 要|不要」の 2 行を issue body に書いてから再実行せよ")
 fi
 ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg runner "$RUNNER_LOGIN" '
     def str: if type == "string" then . else "" end;

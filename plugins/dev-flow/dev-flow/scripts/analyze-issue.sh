@@ -56,7 +56,7 @@ done
 # `comments` guard below (a missing "comments" key is treated as a fetch-contract
 # violation, not as "no comments"), so keep `comments` and `author` in it.
 require_cmd "gh" "GitHub CLI (gh) not installed. Install: brew install gh"
-GH_JSON_FIELDS="body,title,labels,assignees,milestone,state,comments,author,updatedAt"
+GH_JSON_FIELDS="body,title,labels,assignees,milestone,state,comments,author,authorAssociation,updatedAt"
 GH_ARGS=(issue-view "$ISSUE_NUMBER")
 [[ -n "$REPO" ]] && GH_ARGS+=(--repo "$REPO")
 GH_ARGS+=(--json "$GH_JSON_FIELDS")
@@ -86,6 +86,10 @@ MILESTONE=$(echo "$ISSUE_JSON" | jq -r '.milestone.title // null')
 # must stay a string so the consumer compares login-to-login and never conflates
 # "unknown reporter" with a JSON null of some other origin.
 ISSUE_AUTHOR=$(echo "$ISSUE_JSON" | jq -r '.author.login // ""')
+# Issue reporter's author_association (gh's authorAssociation, verbatim). prerun-analyze.sh
+# uses it with issue_author to decide whether the body alone may carry an issue whose
+# compatibility is left to the reviewer (breaking_undecided).
+ISSUE_AUTHOR_ASSOCIATION=$(echo "$ISSUE_JSON" | jq -r '.authorAssociation // ""')
 # Issue updatedAt (body edit / comment / label change のいずれかの最終時刻。gh の issue
 # JSON に本文だけの編集時刻は無い)。prerun-analyze.sh が実装役の読む comment のファイルに
 # 最新 comment の createdAt と並べて載せ、「comment の後に issue が更新された」前後関係を
@@ -419,6 +423,7 @@ run_contract_mode() {
         --argjson ac_heading_near_miss "$NEAR_MISS_JSON" \
         --argjson title_breaking_marker "$title_bang" \
         --arg issue_author "$ISSUE_AUTHOR" \
+        --arg issue_author_association "$ISSUE_AUTHOR_ASSOCIATION" \
         --arg issue_updated_at "$ISSUE_UPDATED_AT" \
         '
         input as $issue | input as $comments
@@ -437,6 +442,7 @@ run_contract_mode() {
           title_breaking_marker: $title_breaking_marker,
           comment_count: $comment_count,
           issue_author: $issue_author,
+          issue_author_association: $issue_author_association,
           issue_updated_at: $issue_updated_at,
           comments: $comments,
           ac_heading_near_miss: $ac_heading_near_miss

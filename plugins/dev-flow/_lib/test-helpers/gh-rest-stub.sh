@@ -74,7 +74,8 @@ jq -c --arg path "$2" '
         {number: ($path | capture("/issues/(?<n>[0-9]+)$").n | tonumber),
          html_url: (.url // null), title: (.title // null), body: (if has("body") then .body else "" end),
          state: ((.state // "OPEN") | lower), labels: (.labels // []), assignees: (.assignees // []),
-         milestone: (.milestone // null), user: (.author // null), updated_at: (.updatedAt // null)}
+         milestone: (.milestone // null), user: (.author // null), author_association: (.authorAssociation // null),
+         updated_at: (.updatedAt // null)}
       else error("gh-rest-stub: unexpected path " + $path) end' <<<"$view"
 jq_rc=$?
 (( jq_rc == 0 )) || exit "$jq_rc"
