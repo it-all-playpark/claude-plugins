@@ -1,4 +1,4 @@
-// pr-iterate の終端 post-summary 投稿が `gh pr comment` 単一経路であることを pin する（issue #524）
+// pr-iterate の終端 post-summary 投稿がコメントの POST（gh api）単一経路であることを pin する（issue #524）
 //
 // 不変条件: 終端 status × lastDecision のどの組合せでも、post-summary agent への prompt に
 // `gh pr review` の literal を含めない。含めると safety classifier に self-approval として
@@ -42,7 +42,7 @@ const CASES = [
     review: { decision: 'approve', issues: [], summary: 'ok' },
     status: 'lgtm',
     absent: ['gh pr review', '--approve'],
-    present: ['gh pr comment 5', '--body-file'],
+    present: ['gh api -X POST repos/acme/skills/issues/5/comments', '-F body=@'],
   },
   {
     name: 'fix_failed + request-changes(blocking>0) 終端',
@@ -50,18 +50,18 @@ const CASES = [
     fix: [{ applied: false, summary: 'cannot', files: [] }],
     status: 'fix_failed',
     absent: ['gh pr review', '--request-changes'],
-    present: ['gh pr comment 5'],
+    present: ['gh api -X POST repos/acme/skills/issues/5/comments'],
   },
   {
     name: 'lgtm + comment 終端（既存 comment 経路の回帰）',
     review: { decision: 'comment', issues: [], summary: 'ok' },
     status: 'lgtm',
     absent: ['gh pr review'],
-    present: ['gh pr comment 5'],
+    present: ['gh api -X POST repos/acme/skills/issues/5/comments'],
   },
 ];
 
-test.each(CASES)('[issue #524] $name -> post-summary prompt は gh pr review を含まず gh pr comment を使う', async ({ review, fix, status, absent, present }) => {
+test.each(CASES)('[issue #524] $name -> post-summary prompt は gh pr review を含まずコメントの POST を使う', async ({ review, fix, status, absent, present }) => {
   const { result, error, calls } = await runPrIterate({ review, fix });
   if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
   assert.equal(result?.status, status, `result.status は ${status} であるべきだが '${result?.status}' だった`);

@@ -1,7 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { applyCiAcResults } from './ac-actor.mjs';
 import {
@@ -1108,14 +1108,16 @@ test('[pr-artifacts] prompt: 本文を verbatim 転写させ bare 単文の git 
   assert.ok(p.includes(`3. \`pr-push start /tmp/wt/.devflow-tmp/push-output.log\` → \`pr-push wait /tmp/wt/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), '手順 3 の push が bare 名 pr-push の start → wait でない');
   assert.ok(p.includes('`git rev-parse HEAD`'), '手順 6 の rev-parse が bare 形でない');
   assert.ok(p.includes('cwd は worktree（EnterWorktree 済み）'), 'bare 注記が cwd=worktree 前提の文言になっていない');
-  assert.ok(p.includes('`gh pr create --repo o/r --draft --base main --head feature/issue-642 --title "refactor(dev-flow): PR phase を純関数で生成する (#642)" --body-file /tmp/wt/.devflow-tmp/pr-body.md`'));
+  assert.ok(p.includes(`4. \`gh api -X POST repos/o/r/pulls -f 'title=refactor(dev-flow): PR phase を純関数で生成する (#642)' -f head=feature/issue-642 -f base=main -F draft=true -F body=@/tmp/wt/.devflow-tmp/pr-body.md --jq '{number, html_url}'\``), p);
+  // PR 番号は応答の number から取る（URL の末尾を読ませない）。label の無い run は label の POST を指示しない
+  assert.ok(p.includes('5. 手順 4 の stdout の JSON の html_url を pr_url、number を pr_number として返す。\n'), p);
+  assert.ok(!p.includes('/labels'));
   assert.ok(p.includes('pr_url') && p.includes('pr_number') && p.includes('committed'));
 });
 
-test('[pr-artifacts] prompt: repo 未解決なら --repo を省略し、title の二重引用符はエスケープする', () => {
+test('[pr-artifacts] prompt: repo 未解決なら repos/{owner}/{repo} の placeholder を使う', () => {
   const p = prPhasePrompt({ wt: '/w', base: 'dev', branch: 'b', repo: null, issue: 1, commitMessage: 'fix: say "hi" (#1)\n', prBody: 'Closes #1' });
-  assert.ok(!p.includes('--repo'), p);
-  assert.ok(p.includes('--title "fix: say \\"hi\\" (#1)"'), p);
+  assert.ok(p.includes(`\`gh api -X POST repos/{owner}/{repo}/pulls -f 'title=fix: say "hi" (#1)' -f head=b -f base=dev `), p);
 });
 
 test('[pr-artifacts] prompt: 同一入力 → 同一出力（決定論）', () => {
@@ -1138,13 +1140,13 @@ test('[pr-artifacts] prompt: 手順 2〜4 の失敗で failed_step / failure_rea
 
 // ---- prPhasePrompt の push timeout / 再発行禁止（issue #804） ----
 
-test('[pr-artifacts] prompt: 手順 3 の push は Bash timeout: 600000 指定・run_in_background 禁止・完了前の gh pr create と再発行を禁じ、running なら wait を再実行せず返す', () => {
+test('[pr-artifacts] prompt: 手順 3 の push は Bash timeout: 600000 指定・run_in_background 禁止・完了前の PR 作成と再発行を禁じ、running なら wait を再実行せず返す', () => {
   const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
   const step3 = p.split('\n').find((l) => l.startsWith('3. `pr-push '));
   assert.ok(step3, `手順 3 の push 行が無い: ${p}`);
   assert.ok(step3.includes('どちらも Bash tool の `timeout: 600000` を指定して実行'), `手順 3 に timeout: 600000 指定が無い: ${step3}`);
   assert.ok(step3.includes('`run_in_background` は使わない（禁止）'), `手順 3 に run_in_background 禁止が無い: ${step3}`);
-  assert.ok(step3.includes('push の結果が返るまで手順 4（`gh pr create`）を実行しない'), `push 完了前の gh pr create 禁止が無い: ${step3}`);
+  assert.ok(step3.includes('push の結果が返るまで手順 4（PR の作成）を実行しない'), `push 完了前の PR 作成の禁止が無い: ${step3}`);
   assert.ok(step3.includes('push を再発行しない（timeout・background 化した場合も含む）'), `push 再発行禁止が無い: ${step3}`);
   assert.ok(step3.includes('"passed" なら手順 4 へ進む'), step3);
   assert.ok(step3.includes('"running" なら手順 4 を実行せず、wait も再実行せずに'), step3);
@@ -1152,8 +1154,8 @@ test('[pr-artifacts] prompt: 手順 3 の push は Bash timeout: 600000 指定�
   // --no-verify は使わない（hook の検査を捨てない）: 付けない指示はあるが、付けた形の実行指示は無い
   assert.ok(step3.includes('`--no-verify` は付けない'), `--no-verify 不使用の指示が無い: ${step3}`);
   assert.ok(!/(git push|pr-push)[^`]*--no-verify/.test(p), 'push に --no-verify を付けた形がある');
-  // timeout 指定は push の手順に付く（手順 4 の gh pr create より前）
-  assert.ok(p.indexOf('timeout: 600000') < p.indexOf('4. `gh pr create'), 'timeout 指定が手順 4 より前（手順 3）に無い');
+  // timeout 指定は push の手順に付く（手順 4 の PR 作成より前）
+  assert.ok(p.indexOf('timeout: 600000') < p.indexOf('4. `gh api -X POST '), 'timeout 指定が手順 4 より前（手順 3）に無い');
 });
 
 // ---- prPhasePrompt の push 出力末尾（issue #819） ----
@@ -1293,7 +1295,7 @@ test('[pr-artifacts] prPhaseFailureFacts: 成功は null、失敗は failed_step
 
 test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて保存済みの .devflow-tmp の本文を使う回収コマンドだけを返す', () => {
   const common = { base: 'main', branch: 'feature/issue-9', repo: 'o/r', commitMessage: 'fix(x): "q" (#9)\n\nbody' };
-  const create = 'gh pr create --draft --body-file .devflow-tmp/pr-body.md --repo o/r --base main --head feature/issue-9 --title "fix(x): \\"q\\" (#9)"';
+  const create = `gh api -X POST repos/o/r/pulls -f 'title=fix(x): "q" (#9)' -f head=feature/issue-9 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`;
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: false, failedStep: 'commit' }),
     ['devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD', create, '/pr-iterate <N>']);
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'push' }),
@@ -1302,8 +1304,39 @@ test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて
   assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'pr-create' }), [create, '/pr-iterate <N>']);
   // 段が不明なら push を飛ばさない（再 push は up-to-date で終わる）
   assert.equal(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'unknown' })[0], 'git push origin HEAD');
-  // repo 不明なら --repo を付けない
-  assert.ok(!prPhaseRecoveryCommands({ ...common, repo: null, committed: true, failedStep: 'push' })[1].includes('--repo'));
+  // repo 不明なら gh api の placeholder を使う
+  assert.ok(prPhaseRecoveryCommands({ ...common, repo: null, committed: true, failedStep: 'push' })[1].startsWith('gh api -X POST repos/{owner}/{repo}/pulls '));
+  // label のある run は、作成の後に label の POST を足す（<N> は作成の応答の number）
+  assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'pr-create', label: 'full-ci' }),
+    [create, "gh api -X POST repos/o/r/issues/<N>/labels -f 'labels[]=full-ci'", '/pr-iterate <N>']);
+});
+
+test('[pr-artifacts] PR 作成の後の label の付与の失敗: URL と番号が有効でも pr-create の失敗にし、回収は実番号への label の付与から始める', () => {
+  const pr = { pr_url: 'http://x/pull/7', pr_number: 7, committed: true, failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)' };
+  const facts = prPhaseFailureFacts(pr);
+  assert.deepEqual(facts, { failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)', committed: true, pr_url: 'http://x/pull/7', pr_number: 7 });
+  assert.ok(prPhaseFailure(pr).includes('step: pr-create、reason: gh: Not Found (HTTP 404)'));
+  const commands = prPhaseRecoveryCommands({ committed: true, failedStep: 'pr-create', base: 'main', branch: 'b', repo: 'o/r', commitMessage: 'x (#1)', label: 'full-ci', prNumber: facts.pr_number });
+  assert.deepEqual(commands, ["gh api -X POST repos/o/r/issues/7/labels -f 'labels[]=full-ci'", '/pr-iterate 7']);
+  const body = prPhaseFailureComment({ worktree: '/wt', branch: 'b', facts, commands });
+  assert.ok(body.includes('- PR: http://x/pull/7（作成済み'), body);
+  assert.ok(!body.includes('<N>'), body);
+});
+
+test('[pr-artifacts] PR 作成と label のコマンドは、title・label のシェル展開構文を評価せず 1 引数として渡す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-quote-'));
+  try {
+    const gh = join(dir, 'gh');
+    writeFileSync(gh, '#!/bin/sh\nprintf \'%s\\n\' "$@"\n', { mode: 0o755 });
+    const text = `fix: $(touch pwned) \`touch pwned\` "\${HOME}" it's \\'; touch pwned; ' \\`;
+    const [create, label] = prPhaseRecoveryCommands({ committed: true, failedStep: 'pr-create', base: 'main', branch: 'b', repo: 'o/r', commitMessage: `${text}\n\nbody`, label: text });
+    const argsOf = (cmd) => execFileSync('bash', ['-c', cmd], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' }).split('\n');
+    assert.ok(argsOf(create).includes(`title=${text}`), create);
+    assert.ok(argsOf(label.replace('<N>', '7')).includes(`labels[]=${text}`), label);
+    assert.ok(!existsSync(join(dir, 'pwned')), 'title か label の中のコマンドが実行された');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- `.devflow-tmp/` を ignore していない対象 repo で scratch を commit しない（issue #1178） ----
@@ -1428,9 +1461,9 @@ test('[pr-artifacts] prPhaseFailureComment: 見出しの直後に commit → pus
 
 // ---- (g) prBodyEditPrompt ----
 
-test('[pr-artifacts] prBodyEditPrompt: gh pr edit --body-file を指示し、本文を delimiter で verbatim 転写させる', () => {
+test('[pr-artifacts] prBodyEditPrompt: gh api の PATCH（-F body=@<file>）を指示し、本文を delimiter で verbatim 転写させる', () => {
   const p = prBodyEditPrompt({ wt: '/w', pr: 5, repo: 'o/r', prBody: 'my body\nClose #5', fileName: 'pr-body-final.md' });
-  assert.ok(p.includes('gh pr edit 5 --repo o/r --body-file /w/.devflow-tmp/pr-body-final.md'), p);
+  assert.ok(p.includes('1. `gh api -X PATCH repos/o/r/pulls/5 -F body=@/w/.devflow-tmp/pr-body-final.md --silent`'), p);
   assert.ok(p.includes('<<<PR_BODY_BEGIN>>>\nmy body\nClose #5<<<PR_BODY_END>>>'), p);
   assert.ok(p.includes('edited'), p);
 });
@@ -1491,7 +1524,7 @@ test('[pr-artifacts] dev-flow.js: pr#<issue> は dev-runner-haiku へ routing �
   assert.ok(pr.prompt.includes('- [ ] AC one\n- [ ] AC two') || pr.prompt.includes('- [x] AC one\n- [x] AC two'), 'PR body の受入条件 checkbox が含まれない');
   assert.ok(pr.prompt.includes('Closes #1\n<<<PR_BODY_END>>>'), 'PR body が Closes #1 で終わらない');
   assert.ok(pr.prompt.includes('`git commit -F /tmp/wt/.devflow-tmp/commit-msg.txt`'), 'commit -F 指示が無い');
-  assert.ok(pr.prompt.includes('gh pr create') && pr.prompt.includes('--draft --base main --head feature/issue-1'), 'gh pr create の draft/base/head 指示が無い');
+  assert.ok(pr.prompt.includes('gh api -X POST ') && pr.prompt.includes('-f head=feature/issue-1 -f base=main -F draft=true'), 'PR 作成の draft/base/head 指示が無い');
 });
 
 test('[pr-artifacts] dev-flow.js: IMPL schema の pr_sections は heading / markdown 必須で maxLength が PR_SECTION_HEADING_MAX / PR_SECTIONS_MAX_CHARS と同値', () => {

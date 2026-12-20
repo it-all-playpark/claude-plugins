@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# pr-closes-check.sh - PR 本文に `Closes #<issue>` があるかを gh pr view 1 回で取り、true / false だけを stdout に出す。
+# pr-closes-check.sh - PR 本文に `Closes #<issue>` があるかを gh-rest pr-view 1 回で取り、true / false だけを stdout に出す。
 #
 # Purpose: dev-flow Merge tier の closes-reinject（Closes 欠落時に本文を再投入した後の再確認）が使う。
 # 判定は merge-tier-facts.sh の closes サブ結果と同じ pr-closes.jq。本文そのものは stdout に出さない —
@@ -11,7 +11,7 @@
 #
 # gh は読み取り専用で 1 回だけ、argv 配列で実行する（シェル文字列を組み立てない）:
 #
-#   gh pr view <N> [--repo <owner/repo>] --json body
+#   gh-rest pr-view <N> [--repo <owner/repo>] --json body
 #
 # Output: stdout に `true` / `false` の 1 行（exit 0）。
 # Exit: 引数不正・gh の失敗・body が文字列でない応答は stdout を空のまま非 0 exit（理由は stderr の JSON）。
@@ -45,23 +45,24 @@ fi
 
 require_cmd jq
 
-GH_ARGS=(pr view "$PR")
+GH_ARGS=(pr-view "$PR")
 if (( HAVE_REPO == 1 )); then
     GH_ARGS+=(--repo "$REPO")
 fi
 GH_ARGS+=(--json body)
 
+GH_REST="$SCRIPT_DIR/gh-rest.sh"
 GH_STDERR="$(mktemp "${TMPDIR:-/tmp}/pr-closes-check-stderr.XXXXXX")"
 trap 'rm -f "$GH_STDERR"' EXIT
 
 rc=0
-out="$(gh "${GH_ARGS[@]}" 2>"$GH_STDERR")" || rc=$?
+out="$(bash "$GH_REST" "${GH_ARGS[@]}" 2>"$GH_STDERR")" || rc=$?
 if (( rc != 0 )); then
-    die_json "gh pr view failed (exit $rc): $(head -c 300 "$GH_STDERR" 2>/dev/null || true)" 1
+    die_json "gh-rest pr-view failed (exit $rc): $(head -c 300 "$GH_STDERR" 2>/dev/null || true)" 1
 fi
 
 present="$(printf '%s' "$out" | jq -c --arg issue "$ISSUE" -f "$SCRIPT_DIR/pr-closes.jq" 2>/dev/null)" \
-    || die_json "gh pr view stdout has no string body" 1
-[[ "$present" == "true" || "$present" == "false" ]] || die_json "gh pr view stdout has no string body" 1
+    || die_json "gh-rest pr-view stdout has no string body" 1
+[[ "$present" == "true" || "$present" == "false" ]] || die_json "gh-rest pr-view stdout has no string body" 1
 
 printf '%s\n' "$present"

@@ -71,8 +71,8 @@ if [[ "$1" == "run" ]]; then
     cat "$GH_RUN_STUB_FIXTURE"
     exit 0
 fi
-# gh pr list（既存 branch を head にした merged PR）は GH_PR_STUB_FIXTURE 未設定なら失敗
-if [[ "$1" == "pr" ]]; then
+# close 済み PR の一覧（既存 branch を head にした merged PR。REST の GET）は GH_PR_STUB_FIXTURE 未設定なら失敗
+if [[ "$1" == "api" && "$2" == */pulls\?* ]]; then
     printf '%s\n' "$*" >>"$GH_PR_STUB_LOG"
     [[ -n "${GH_PR_STUB_FIXTURE:-}" ]] || { echo "gh stub: no pr fixture" >&2; exit 1; }
     cat "$GH_PR_STUB_FIXTURE"
@@ -86,13 +86,15 @@ if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     echo '[]'
     exit 0
 fi
-cat "$GH_STUB_FIXTURE"
+# issue の読み取り（analyze-issue → gh-rest.sh の GET）は、issue view 形の fixture から gh-rest-stub.sh が応答を作る
+GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE" exec bash "$GH_REST_STUB" "$@"
 STUB
     chmod +x "$STUB_DIR/gh"
     export PATH="$STUB_DIR:$PATH"
     export DEVFLOW_JEV_CLASSIFY=jev-classify-not-installed
     export GH_RUN_STUB_LOG="$BATS_TEST_TMPDIR/gh-run.log"
     export GH_PR_STUB_LOG="$BATS_TEST_TMPDIR/gh-pr.log"
+    export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
     unset GH_STUB_FIXTURE GH_RUN_STUB_FIXTURE GH_PR_STUB_FIXTURE
     # user 設定（"dev-flow".security_reviewer の読み先）を実行者の環境から切り離す
     export HOME="$BATS_TEST_TMPDIR/home"
@@ -1380,9 +1382,12 @@ merge_local_branch_into_origin_dev() {
     git -C "$SEED" pull -q origin dev
 }
 
-# 第 1 引数の JSON を gh pr list の出力にする
+# 第 1 引数の [{number, headRefOid}] を、branch を head にした close 済み PR の一覧（REST）の応答にする。
+# merge されずに close した PR（merged_at: null）も 1 件混ぜる（merged PR として数えないこと）
 set_merged_prs() {
-    printf '%s\n' "$1" > "$BATS_TEST_TMPDIR/merged-prs.json"
+    jq -c '[.[] | {number, merged_at: "2026-01-01T00:00:00Z", head: {sha: .headRefOid}}]
+           + [{number: 9999, merged_at: null, head: {sha: "0000000000000000000000000000000000000000"}}]' <<<"$1" \
+        > "$BATS_TEST_TMPDIR/merged-prs.json" 2>/dev/null || printf '%s\n' "$1" > "$BATS_TEST_TMPDIR/merged-prs.json"
     export GH_PR_STUB_FIXTURE="$BATS_TEST_TMPDIR/merged-prs.json"
 }
 
@@ -1441,7 +1446,7 @@ set_merged_prs() {
     [ -z "$(git -C "$WT" status --porcelain)" ]
 }
 
-@test "(19d) local branch 経路: 独自コミットがあり merged PR が無い -> ok:true で head は branch の sha。読み取りは prerun 1 回につき gh pr list の 1 回" {
+@test "(19d) local branch 経路: 独自コミットがあり merged PR が無い -> ok:true で head は branch の sha。読み取りは prerun 1 回につき GET 1 回" {
     use_github_origin
     tip="$(commit_on_local_branch work)"
     advance_origin_dev
@@ -1453,7 +1458,7 @@ set_merged_prs() {
     [ "$(git -C "$WT" rev-parse HEAD)" = "$tip" ]
     # enter_required を返す 1 回目と、worktree に入った後の 2 回目
     [ "$(wc -l <"$GH_PR_STUB_LOG" | tr -d ' ')" = "2" ]
-    grep -qx -- 'pr list --repo acme/app --head feature/issue-1 --state merged --limit 100 --json number,headRefOid' "$GH_PR_STUB_LOG"
+    grep -qx -- 'api repos/acme/app/pulls?state=closed&head=acme%3Afeature%2Fissue-1&per_page=100' "$GH_PR_STUB_LOG"
 }
 
 @test "(19e) local branch 経路: merge commit 方式の merged PR（head が origin/dev の祖先）の上に新しい commit を積んだ branch -> ok:true で head は branch の sha" {

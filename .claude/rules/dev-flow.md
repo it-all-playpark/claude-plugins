@@ -65,7 +65,7 @@ paths:
 - dev-flow の `bin/` は sandbox 内で動かし excludedCommands に登録しない（子の hook・テストが sandbox 外で走る。blast-radius）。sandbox で揃わない pre-push の前提は hook で skip。prerun は repo の任意コードを実行しない
 - 起動元 repo の `.git/config` を書く git / gh（`push -u`・`--track`・`gh pr checkout`）を使わない（sandbox 内で書けない）。push は `pr-push`（`git push origin HEAD`）、済みかは `origin/<branch>` と比べる。hook 失敗と確定した push だけ 1 回差し戻す。`redgreen-verify` / `run-tests` は index を書く git も使わない
 
-> GitHub I/O の規範の適用範囲は workflow の subagent が起動する `bin/` のスクリプト（skill wrapper の preflight の `dev-flow-prerun`・`pr-iterate-prerun` は範囲の外）。スクリプトが持てる認証付き network I/O は、読み取り専用の gh を 1 回（snapshot 1 枚。失敗は error / ok:false に倒し成功を合成しない）と、`pr-push` の push（`start` / `wait` / `stop` で切り離す。lock 1800 秒・待機累計 3600 秒）の 2 つに限り、その外に**例外はない**。書き込み系の gh は subagent の bare 単文に置く（先頭トークンが gh・--repo 付き、cd &&・bash・env 前置禁止）。prompt に sandbox / excludedCommands / 特定パス起動の理由を書いてはならない — exec-proxy prompt は決定論スクリプトへの verbatim 転写契約であり、起動形の正しさは設定側（`bin/` の PATH・isolation guard）の不変条件。設定の正当化は本ファイルにだけ置き、per-prompt で再説明しない（再説明は転写契約に判断余地を持ち込み、下流の prompt へ引用・増幅される）
+> GitHub I/O の適用範囲は workflow の subagent が起動する `bin/` のスクリプト（skill wrapper の preflight の `dev-flow-prerun`・`pr-iterate-prerun` は範囲の外）。gh は REST（`gh api`）だけ（GraphQL は cloud session で 403）。スクリプトの認証付き network I/O は、最初に読んだ head sha に固定した読み取り GET の組（snapshot 1 枚と数える。失敗は error / ok:false に倒し成功を合成しない）と、`pr-push` の push（`start` / `wait` / `stop` で切り離す。lock 1800 秒・待機累計 3600 秒）の 2 つに限り、その外に**例外はない**。書き込み系の gh は subagent の bare 単文に置く（先頭が `gh api`・`repos/<repo>` 付き、前置禁止）。prompt に sandbox / excludedCommands / 特定パス起動の理由を書いてはならない — exec-proxy prompt は verbatim 転写契約で、起動形の正しさは設定側（`bin/` の PATH・isolation guard）の不変条件。設定の正当化は本ファイルにだけ置き、prompt で説明しない（転写契約に判断余地を持ち込み、下流へ増幅される）
 
 ## inline 生成区間
 

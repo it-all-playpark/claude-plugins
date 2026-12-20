@@ -124,7 +124,7 @@ test('[review-judgement] 根拠を PR の記述に置かせず、PR 本文の受
   assert.ok(out.includes('根拠は PR の title・body の「達成した」という記述ではなく、実 diff・実コード・実行したテストに置く'));
   assert.ok(out.includes('本文の「受入条件」のチェックボックスと「受入条件の結果」の表は、この判定の後で書き換わるので根拠にしない'));
   // 「PR 本文に書く」型の AC は diff に現れない。本文のテキストで判定させないと、本文に無い内容を達成と見なす（issue #815）
-  assert.ok(out.includes('「PR 本文に書く」型の AC は、gh pr view で読める PR 本文に該当内容があるかで判定する（<details> の中も本文に含む。'));
+  assert.ok(out.includes('「PR 本文に書く」型の AC は、GitHub から読める PR 本文（gh api repos/{owner}/{repo}/pulls/<pr> の body）に該当内容があるかで判定する（<details> の中も本文に含む。'));
 });
 
 test('[review-judgement] seed の解除・concern・図は対象のある種類だけ、契約文つきで載せる', () => {

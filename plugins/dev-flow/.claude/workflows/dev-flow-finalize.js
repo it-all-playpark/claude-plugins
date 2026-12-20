@@ -2389,7 +2389,7 @@ function holdReasonDisplay(code, ctx) {
     case 'pr_closes_missing':
       return {
         current: 'PR body に Closes 行が無い（merge しても issue が自動 close されない）',
-        action: `\`gh pr edit ${ctx.pr} --body-file <本文ファイル>\` で Closes 行を含む本文を再投入する`,
+        action: `\`gh api -X PATCH repos/{owner}/{repo}/pulls/${ctx.pr} -F body=@<本文ファイル>\` で Closes 行を含む本文を再投入する`,
         remedy: HOLD_REMEDY_FIX_PR,
       };
     case 'ci_checks_failed':
@@ -2862,7 +2862,6 @@ const PR_BODY_EDIT = {
 
 function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
   const bodyFile = `${wt}/.devflow-tmp/${fileName}`;
-  const repoArg = repo ? ` --repo ${repo}` : '';
   return `## Objective\n`
     + `PR #${pr} の本文を渡された内容で上書きし、成否を返す。\n\n`
     + `## 本文の保存\n`
@@ -2871,13 +2870,17 @@ function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
     + `<<<PR_BODY_BEGIN>>>\n${prBody}<<<PR_BODY_END>>>\n\n`
     + `## Steps\n以下を bare 単文で 1 回だけ実行せよ`
     + `（cd 前置・bash 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止）:\n`
-    + `1. \`gh pr edit ${pr}${repoArg} --body-file ${bodyFile}\`\n`
+    + `1. \`gh api -X PATCH ${ghApiRepo(repo)}/pulls/${pr} -F body=@${bodyFile} --silent\`\n`
     + `2. 成功したら \`{"edited": true}\` を返せ。失敗しても throw せず `
     + `\`{"edited": false, "error": "<stderr の要約>"}\` を返せ。\n\n`
     + `## Output format\n{"edited": boolean, "error"?: string}\nprose 禁止。JSON のみ 1 行で返せ。\n\n`
     + `## Tools\n使用可: Bash, Write\n\n`
     + `## Boundary\n${bodyFile} 以外を書かない。git 操作禁止。本文の書き換え禁止。\n\n`
     + `## Token cap\nJSON のみ。1 行以内。`;
+}
+
+function ghApiRepo(repo) {
+  return repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
 }
 
 function fenceFor(text) {
@@ -3371,6 +3374,7 @@ const CLOSES_REINJECT = {
 function closesReinjectPrompt({ wt, pr, repo, issue, prBody }) {
   const bodyFile = `${wt}/.devflow-tmp/pr-body-reinject.md`;
   const repoArg = repo ? ` --repo ${repo}` : '';
+  const apiRepo = repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
   const bare = '（cd 前置・bash 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止）';
   return `## Objective\n`
     + `PR #${pr} の本文を渡された内容で上書きし、上書き後の本文に Closes #${Number(issue)} があるかを返す。\n\n`
@@ -3379,7 +3383,7 @@ function closesReinjectPrompt({ wt, pr, repo, issue, prBody }) {
     + `\`${bodyFile}\` へ保存せよ。\n`
     + `<<<PR_BODY_BEGIN>>>\n${prBody}<<<PR_BODY_END>>>\n\n`
     + `## Steps\n`
-    + `1. \`gh pr edit ${pr}${repoArg} --body-file ${bodyFile}\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ${bare}。`
+    + `1. \`gh api -X PATCH ${apiRepo}/pulls/${pr} -F body=@${bodyFile} --silent\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ${bare}。`
     + `失敗したら手順 2 へ進まず \`{"edited": false, "error": "<stderr の要約>"}\` を返せ。\n`
     + `2. \`pr-closes-check --pr ${pr}${repoArg} --issue ${Number(issue)}\` を先頭トークンが pr-closes-check の bare 単文で 1 回だけ実行せよ${bare}。\n`
     + `3. \`{"edited": true, "closes": "<手順2の stdout（true または false）をそのまま>"}\` を返せ。`
@@ -3451,8 +3455,12 @@ function bodySaveInstr(body, { bodyFile, saveDir, fileName }, delimName) {
     + `**Write tool** を使い、下記 delimiter 内の本文を\n`
     + `**一字一句そのまま** <BODY_FILE> へ書き出せ。本文は絶対に shell（echo/printf/heredoc 等）へ\n`
     + `渡さず、必ず Write tool の content 引数として渡すこと。backtick やコードフェンスを\n`
-    + `エスケープ・改変しないこと。以降のコマンドの \`--body-file\` には <BODY_FILE> を指定する。\n`
+    + `エスケープ・改変しないこと。以降のコマンドの \`-F body=@\` には <BODY_FILE> を指定する。\n`
     + `<<<${delimName}_BODY_BEGIN>>>\n${body}\n<<<${delimName}_BODY_END>>>\n\n`
+}
+
+function ghCommentCommand({ number, repo, bodyFile }) {
+  return `gh api -X POST ${repo ? `repos/${repo}` : 'repos/{owner}/{repo}'}/issues/${number}/comments -F body=@${bodyFile} --jq .html_url`
 }
 
 function ghBareStepInstr(cmd) {
@@ -4065,7 +4073,7 @@ if (finalRecheckTargets.length) {
   log(`Final reconcile: 解消済み item の再検証 — reconfirm ${rp.reconfirm.length} 件 / 取り下げ ${rp.reopen.length} 件${rp.reopen.length ? `（${rp.reopen.map((r) => r.id).join(', ')}）` : ''}`)
 }
 
-// PR 本文の作り直し: PR 作成時の本文は受入条件が全件「未検証」・図が未照合なので、判定の結果で作り直して gh pr edit する
+// PR 本文の作り直し: PR 作成時の本文は受入条件が全件「未検証」・図が未照合なので、判定の結果で作り直して更新する（gh api の PATCH pulls）
 // （pr-iterate の終了状態に依らない）。
 //   - 受入条件の結果: 最終 tree の判定がある run はその結果。無い run で review の判定が fix の前の tree のものなら、要旨だけ残して
 //     全 AC を「修正後に未再評価」にする（fix の前の判定を最終 tree の結果に見せない）。どちらも無ければ「未検証」のまま
@@ -4101,7 +4109,7 @@ let prBodySynced = null
 // Phase Merge tier: 最終 diff に danger-grep を再実行し merge tier を算出する。merge は全 tier 人間。
 phase('Merge tier')
 // merge-tier-facts: Merge tier の read-only 事実 7 種を 1 spawn で採る。subagent はスクリプトを bare 単文で 1 回実行するだけで、
-// スクリプトが読み取りの gh pr view を 1 回実行してローカル git の事実と束ねる。判定は全て JS 側（parseMergeTierFacts）。
+// スクリプトが読み取りの snapshot（gh-rest.sh の pr-view）を 1 枚取ってローカル git の事実と束ねる。判定は全て JS 側（parseMergeTierFacts）。
 // throw / null / 契約外形状は per-field フォールバック（risk fail-closed → HOLD、他は fail-open）で続け、abort しない
 // （abort は終端サマリと journal entry を失う）。
 let mergeFacts = null
@@ -4209,7 +4217,7 @@ let prClosesStatus = prClosesStatusOf(facts.closes)
 if (facts.closes === 'unknown') {
   log(`⚠️ merge-tier-facts closes: PR body の Closes 有無を取得できず（${mergeFacts?.closes?.error ?? 'null / schema 不一致'}）— Closes 行は未検証（fail-open。再投入は行わない）`)
 } else if (facts.closes === 'missing') {
-  log(`⚠️ merge-tier-facts closes: PR body に Closes #${ISSUE} が無い — 決定論本文を gh pr edit で再投入する`)
+  log(`⚠️ merge-tier-facts closes: PR body に Closes #${ISSUE} が無い — 決定論本文を PR の本文更新で再投入する`)
   const reinject = await failOpenAgent(closesReinjectPrompt({ wt: WT, pr: pr.pr_number, repo: REPO, issue: ISSUE, prBody: prBodyLatest }), { agentType: 'dev-runner-haiku', schema: CLOSES_REINJECT, label: 'closes-reinject', phase: 'Merge tier' })
   prClosesStatus = closesReinjectStatus(reinject)
   log(prClosesStatus === 'reinjected'
@@ -4373,7 +4381,7 @@ const summaryPost = await failOpenAgent(
   `## Objective\nPR #${pr.pr_number} に dev-flow の終端サマリーコメントを投稿する（merge tier: ${mergeTier.tier}）。\n\n`
   + bodySaveInstr(summaryBody, { bodyFile: summaryBodyFile }, 'DEV_FLOW')
   + `## Instructions\n`
-  + ghBareStepInstr(`gh pr comment ${pr.pr_number}${summaryRepo ? ` --repo ${summaryRepo}` : ''} --body-file ${summaryBodyFile}`)
+  + ghBareStepInstr(ghCommentCommand({ number: pr.pr_number, repo: summaryRepo, bodyFile: summaryBodyFile }))
   + `投稿成功時: posted:true、使用したコマンドを method に、URL があれば url に返す。\n`
   + `投稿失敗時でも posted:false を返し throw しないこと。原因調査・再試行・別の起動形での実行はしない。\n`
   + `\n## Output format\n{ "posted": boolean, "method": string, "url": string, "epoch": number }\n`

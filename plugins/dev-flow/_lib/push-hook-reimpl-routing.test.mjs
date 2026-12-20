@@ -93,9 +93,9 @@ test('[push-hook] AC-2: hook の失敗と確定した push 失敗は、差し戻
   assert.ok(promptOf(calls, 'diff-hash-push-hook').endsWith('\nworktree-diff-hash /tmp/wt HEAD'));
   assert.equal(calls.find((c) => c.label === REIMPL_LABEL).agentType, 'dev-flow:dev-implementer');
 
-  // やり直しの PR phase は stage → commit → push → gh pr create をもう 1 回行う
+  // やり直しの PR phase は stage → commit → push → PR の作成をもう 1 回行う
   const repush = promptOf(calls, 'pr#1.repush');
-  for (const step of ['`devflow-stage`', '`git commit -F ', `\`pr-push start ${PUSH_LOG}\``, '`gh pr create ']) {
+  for (const step of ['`devflow-stage`', '`git commit -F ', `\`pr-push start ${PUSH_LOG}\``, '`gh api -X POST repos/']) {
     assert.ok(repush.includes(step), `pr#1.repush の prompt に ${step} が無い`);
   }
   assert.ok(!repush.includes('--no-verify` を付け') && repush.includes('`--no-verify` は付けない'));
@@ -192,7 +192,7 @@ test('[push-hook] AC-3: push の失敗が待機上限・lock_timeout・pr-push �
   assert.equal(notInvoked.result.failure_reason, PR_PUSH_NOT_INVOKED_REASON);
 });
 
-test('[push-hook] AC-3: commit / gh pr create で止まった run は pre-push-hook を実行せず、今と同じ終端にする', async () => {
+test('[push-hook] AC-3: commit / PR の作成で止まった run は pre-push-hook を実行せず、今と同じ終端にする', async () => {
   for (const [step, pr] of [
     ['commit', { pr_url: '', pr_number: 0, committed: false, failed_step: 'commit', failure_reason: 'eslint failed' }],
     ['pr-create', { pr_url: '', pr_number: 0, committed: true, failed_step: 'pr-create', failure_reason: 'gh failed', push_result: pushResult('passed', 0) }],

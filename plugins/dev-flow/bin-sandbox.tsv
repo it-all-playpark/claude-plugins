@@ -21,7 +21,7 @@ issue-triage	inside	読み取りの gh api と jq だけで、repo のコード�
 local-verify	inside	repo が宣言した検証コマンドを worktree で bash -c 実行する。sandbox 外に出すと脱出口になる（skills #863）
 merge-tier-facts	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
 porcelain-verdict	inside	node で porcelain 行を判定するだけで、git / gh を呼ばない（claude-plugins #1284）
-pr-closes-check	inside	読み取りの gh pr view だけで、gh は sandbox 内で認証され .git/config を書かない（claude-plugins #1311）
+pr-closes-check	inside	読み取りの gh api（GET）だけで、gh は sandbox 内で認証され .git/config を書かない（claude-plugins #1311）
 pr-iterate-prerun	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
 pr-push	inside	push と pre-push hook（repo の任意コード）を sandbox 内で走らせる（skills #871）
 pre-commit-hook	inside	repo の pre-commit hook（repo の任意コード）を git hook run で実行する。sandbox 外に出すと脱出口になる（claude-plugins #1188）

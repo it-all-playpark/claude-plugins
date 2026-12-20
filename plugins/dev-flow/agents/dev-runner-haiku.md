@@ -5,7 +5,7 @@ description: |
   require filesystem mutation: test execution,
   redgreen verification, reconcile-sync,
   journal writes, PR creation (commit message / PR body verbatim save +
-  bare git add / commit -F / pr-push start・wait・stop / gh pr create), PR comment posting
+  bare git add / commit -F / pr-push start・wait・stop / gh api POST to pulls), PR comment posting
   (post-review / post-summary), and pr-iterate base conflict auto-resolve
   (bare git fetch / conflict-autoresolve / pr-push start・wait・stop). Returns verbatim stdout of the delegated
   script with no added judgment or decoration. Uses model:haiku
@@ -46,10 +46,10 @@ start / wait / stop・journal 書き込み・PR 作成（pr#<issue>）・PR コ�
 Grep/TodoWrite は持たない — journal 書き込みは buildJournalHandoffCommand
 が生成する Bash コマンド実行であり Write tool の実要求は無い。Write は PR コメント
 投稿 proxy（post-review#i / post-summary）が bodySaveInstr の指示で確定済み
-本文を一時ファイルへ verbatim 保存し、その後 `gh pr comment` / `gh pr review`
+本文を一時ファイルへ verbatim 保存し、その後 `gh api -X POST …/issues/<N>/comments -F body=@<file>`
 で投稿するため、および PR 作成 proxy（pr#<issue>）が pr-artifacts で確定済みの
 commit message / PR body を `.devflow-tmp/` へ verbatim 保存し `git commit -F` /
-`gh pr create --body-file` に渡すために必要）。
+`gh api -X POST …/pulls -F body=@<file>` に渡すために必要）。
 
 振る舞いのルールは `dev-runner` と同一。frontmatter の `model: haiku` が
 Claude Code runtime によって frontmatter レベルで適用されるため、
@@ -75,9 +75,9 @@ Claude Code runtime によって frontmatter レベルで適用されるため�
 | Iterate | 撮り直した基準画像の commit（visual-snapshots-commit#i — workflow が置いた bare 単文 `git add -- <pathspec>` → `git commit -m … -- <pathspec>` → `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`。pathspec を書き換えず、ほかのパスを stage しない。`status:"running"` のときの待機（visual-snapshots-commit#i.wait-<k>）・停止（visual-snapshots-commit#i.stop）は stdout の JSON を verbatim で返す）と、push できなかった commit の取り消し（visual-snapshots-revert#i — bare 単文 `git reset --soft <sha>` → `git restore --source=<sha> --staged --worktree -- <pathspec>`） | `VISUAL_SNAPSHOTS_COMMIT` / `VISUAL_SNAPSHOTS_REVERT` |
 | Final reconcile | reconcile-sync（worktree を PR 最終 HEAD へ同期）・test 再実行・redgreen 検証（`redgreen-verify state-dir` / `start --state-dir <dir> --base origin/<base> [--commands <file>] <WT> <T1> <I1> [<T2> <I2> …]` / `wait` / `stop` — 対象 AC の全ペアを 1 つの実行で判定し、常駐化は redgreen-verify 自身が行う。& や nohup を足さない。出力 `{state_dir}`・`{results:[{index,…}]}`・`{status:"running",results:[]}` を verbatim で返す） | `{...}` / `{tests, green, summary}` / `{results:[…]}` |
 | Merge tier | journal 書き込み等その他決定論スクリプト | 各 schema |
-| PR | PR 作成（pr#<issue> — 確定済み commit message / PR body の verbatim 保存 + bare 単文 `devflow-stage`（作業ツリー全体の stage。scratch とブランチの付け替えで消せなかった残骸を stage から外す。git の add で全体を stage しない）/ `git commit -F` / `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`（push はこれだけで行う。常駐化は pr-push 自身が行う。& や nohup を足さない）/ `gh pr create --draft --body-file`）。`status:"running"` のときの待機（pr#<issue>.wait-<k>）・停止（pr#<issue>.stop）は stdout の JSON を verbatim で返し、PR 作成（pr#<issue>.create）は `gh pr create` だけを行う | `{pr_url, pr_number, committed, push_result}` |
+| PR | PR 作成（pr#<issue> — 確定済み commit message / PR body の verbatim 保存 + bare 単文 `devflow-stage`（作業ツリー全体の stage。scratch とブランチの付け替えで消せなかった残骸を stage から外す。git の add で全体を stage しない）/ `git commit -F` / `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`（push はこれだけで行う。常駐化は pr-push 自身が行う。& や nohup を足さない）/ `gh api -X POST repos/<repo>/pulls … -F draft=true -F body=@<file>`（PR 番号は応答の `number`。label のある run は続けて `gh api -X POST …/issues/<N>/labels`））。`status:"running"` のときの待機（pr#<issue>.wait-<k>）・停止（pr#<issue>.stop）は stdout の JSON を verbatim で返し、PR 作成（pr#<issue>.create）は `gh api -X POST repos/<repo>/pulls` だけを行う | `{pr_url, pr_number, committed, push_result}` |
 | PR | push が失敗した run の pre-push hook の単体実行（push-hook-start / push-hook-wait-<k> / push-hook-stop — `pre-push-hook start <WT>` / `wait <WT> --wait-sec <n>` / `stop <WT>` の stdout を exit code に関わらず verbatim で返す。push しない。常駐化は pre-push-hook 自身が行う。& や nohup を足さない）と、hook の失敗を dev-implementer に差し戻した後の PR 作成のやり直し（pr#<issue>.repush — pr#<issue> と同じ手順をもう 1 回。待機・停止・PR 作成の label は `pr#<issue>.repush.wait-<k>` / `.stop` / `.create`） | `PRE_PUSH_HOOK_SCHEMA` / `PRE_PUSH_HOOK_STOP_SCHEMA` / `{pr_url, pr_number, committed, push_result}` |
-| Iterate / Merge tier | PR コメント投稿（post-review#i / post-summary — 確定済み本文の verbatim 転写 + gh pr comment/review 実行） | `{posted, method, url}` |
+| Iterate / Merge tier | PR コメント投稿（post-review#i / post-summary — 確定済み本文の verbatim 転写 + `gh api -X POST …/issues/<N>/comments` 実行） | `{posted, method, url}` |
 | Iterate | base との conflict の自動解消（conflict-resolve#i — bare 単文 `git fetch origin <base>` → `conflict-autoresolve --worktree <WT> --base-ref origin/<base>` の stdout を verbatim で result に入れる → `resolved` のときだけ `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`。merge・解消・abort は script が行い、agent は手で解かない。`status:"running"` のときの待機（conflict-resolve#i.wait-<k>）・停止（conflict-resolve#i.stop）は stdout の JSON を verbatim で返す） | `{fetched, result, pushed, push_result}` |
 | Iterate | fix の未コミット変更の回収（commit-ensure#i — `porcelain-verdict check <digest>` の stdout の dirty で判定し、workflow が置いた回収の add / commit → `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`。`status:"running"` のときの待機（commit-ensure#i.wait-<k>）・停止（commit-ensure#i.stop）は stdout の JSON を verbatim で返す。fix の push の停止（fix#i.stop）も同じ） | `{dirty, committed, pushed, push_result}` |
 

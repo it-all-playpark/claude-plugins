@@ -2163,7 +2163,7 @@ test('PR#662 レビュー: mergeable_conflicting 単独 HOLD でも結論行が�
   assert.ok(body.includes('| base branch と conflict | PR を直す | base branch と conflict | conflict を解消して push する |'), 'HOLD 理由テーブルの対応列');
 });
 
-test('issue #661: pr_closes_missing 単独 HOLD で現状/対応表示と gh pr edit の再投入手順が出る（結論行は修正作業が必要）', () => {
+test('issue #661: pr_closes_missing 単独 HOLD で現状/対応表示と本文の再投入手順が出る（結論行は修正作業が必要）', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     mergeTier: 'HOLD',
@@ -2176,8 +2176,8 @@ test('issue #661: pr_closes_missing 単独 HOLD で現状/対応表示と gh pr 
     '現状列に Closes 欠落の説明が出る',
   );
   assert.ok(
-    body.includes('`gh pr edit 42 --body-file <本文ファイル>` で Closes 行を含む本文を再投入する'),
-    '対応列に gh pr edit の再投入手順が出る（pr 番号は入力値）',
+    body.includes('`gh api -X PATCH repos/{owner}/{repo}/pulls/42 -F body=@<本文ファイル>` で Closes 行を含む本文を再投入する'),
+    '対応列に本文の再投入手順が出る（pr 番号は入力値）',
   );
   assert.ok(!body.includes('修正作業は不要'), '結論行は「修正作業は不要」ではない');
 });
@@ -3386,7 +3386,7 @@ test('issue #1359 AC-2: HOLD_REASON_CODES の全 code について HOLD の表�
 // 機械の確認が 4 項目とも ✅ で、ほかの出どころも空の入力（判断カードは「なし」）
 const CLEAN_1406 = () => ({ ...BASE_INPUT, acResults: VERIFIED_AC, blockingItems: cleanSec1359() });
 const CLOSES_REASON_1406 = 'PR body に Closes 行なし';
-const CLOSES_ACTION_1406 = '`gh pr edit 42 --body-file <本文ファイル>` で Closes 行を含む本文を再投入する';
+const CLOSES_ACTION_1406 = '`gh api -X PATCH repos/{owner}/{repo}/pulls/42 -F body=@<本文ファイル>` で Closes 行を含む本文を再投入する';
 const FOLLOWUP_1406 = { severity: 'major', topic: 'out', file: 'docs/outside.md', line: 3, description: 'worktree の外の設定が要る', suggestion: '人間が足す' };
 const REVIEW_POINT_1406 = '追加した直後は一覧に名前が並ばない（変更前は即時に表示）';
 const CI_CHECK_1406 = 'マージ前: PR の CI（`full-ci` ラベルで走る build / docker-build / 全 unit テスト等）の結果を確認する — ci の AC はローカル実行で判定済みで、run は check の結果を待っていない';

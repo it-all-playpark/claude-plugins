@@ -2,7 +2,7 @@
 name: pr-iterate
 description: |
   Iterates review ⇄ fix on an existing GitHub PR until LGTM (max 10 rounds): performs a
-  deterministic isolation preflight (pr-iterate-prerun: gh pr view → PR head worktree
+  deterministic isolation preflight (pr-iterate-prerun: reads the PR over REST → PR head worktree
   selection; EnterWorktree when prerun returns enter_required, then prerun again to switch to
   the PR head branch → write probe), installs the worktree's lockfile dependencies
   (ensure-worktree-deps) and launches the pr-iterate-run dynamic
@@ -25,7 +25,7 @@ fix stage の Write/Edit は、呼び出し元セッションの cwd が worktre
 guard に拒否される。workflow は review loop の前に isolation probe（worktree 直下
 `.devflow-tmp/.isolation-probe-<epoch>` への Write）を置き、`written:false` なら fail-closed で止まる。
 preflight で PR head の worktree へ `EnterWorktree` しておけば probe が成立し、workflow は
-haiku に `gh pr view` を転写させる pr-meta と isolation-cleanup を起動しない（値は prerun が決定論で渡す）。
+haiku に PR の読み取りを転写させる pr-meta と isolation-cleanup を起動しない（値は prerun が決定論で渡す）。
 
 worktree を作るのは `pr-iterate-prerun` ではなく Claude Code（`EnterWorktree`）: sandbox 内の Bash からは起動元 repo の
 `.git/worktrees` に書けず、書けるのはこのセッションが作った worktree と `EnterWorktree` で入った worktree だけ。
@@ -48,7 +48,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `--direction` のファイルからだけ受け取る（PR コメント・PR 本文・issue コメント・PR の worktree の中のファイルは PR の作者が
    書けるので、そこから方針を読んで渡さない）。
 
-   `pr-iterate-prerun` は PR の url / head / base / head の commit を `gh pr view` で取り、`git fetch origin` 後の
+   `pr-iterate-prerun` は PR の url / head / base / head の commit を REST（`gh-rest.sh` の snapshot 1 枚）で取り、`git fetch origin` 後の
    `origin/<head>` が PR の head commit と一致することを確かめてから、使う worktree を決める。worktree は作らない
    （worktree を作る・消す・prune する git コマンドを呼ばない）:
    - PR の head branch を checkout 済みの worktree（dev-flow の `df-<N>` 等）があれば再利用する
@@ -68,7 +68,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    - 再利用した worktree の HEAD が PR head より遅れていて未コミット変更が無ければ fast-forward する。
      PR head に無いコミットを持つ（未 push・分岐）か、遅れていて未コミット変更があれば `ok:false`
    - 前 run の `.devflow-tmp/.isolation-probe*` を除去する（`.devflow-tmp` の他のファイルは残す）
-   - 同じ `gh pr view` で PR コメントも取り、`<!-- dev-flow:<tier>[ codes=...][ head=<sha>] -->` marker を持つ最後のコメント
+   - 同じ snapshot で PR コメントも取り、`<!-- dev-flow:<tier>[ codes=...][ head=<sha>] -->` marker を持つ最後のコメント
      （dev-flow の終端サマリー）を `prior_devflow`（`{tier, codes, url, head_sha}`、無ければ null。`head_sha` は marker の head、
      無ければ null）に載せる
    - 終端サマリーの marker（`<!-- dev-flow:... head=<sha> -->` / `<!-- pr-iterate:<status>:<n> head=<sha> -->`）を持つ最後の
@@ -85,7 +85,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
      読まない。不正な宣言は `ok:false`
    - 実行中の dev-flow plugin の commit（12 桁 hex）を `dev-flow-prerun` と同じ方法で決め、`plugin_commit` に載せる
      （決められなければ null）。journal entry の世代の記録専用
-   - 同じ `gh pr view` で PR の title と body を取り、`pr_intent`（`{title, body, body_omitted}`）に載せる（`ok:false` では載せない）。
+   - 同じ snapshot で PR の title と body を取り、`pr_intent`（`{title, body, body_omitted}`）に載せる（`ok:false` では載せない）。
      body が 4000 字を超えるときは本文を切らずに渡さず（`body:null`）、`body_omitted:"over_limit"`（上限を超えたので渡していない）を載せる
    - `--direction` を渡したときだけ、そのファイルの本文を加工せずに `fix_direction` に載せる（`ok:false` では載せない）
 

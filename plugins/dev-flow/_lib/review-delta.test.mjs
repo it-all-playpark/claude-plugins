@@ -204,7 +204,7 @@ test('[review-delta][AC-1] review#2 の prompt に delta_range と delta 限定�
   assert.ok(r1.prompt.includes('gh pr diff'), 'review#1 は PR 全 diff を読む');
   assert.ok(r2.prompt.includes(`delta_range: ${SHA_A}..${SHA_B}`), `review#2 prompt に delta_range が無い:\n${r2.prompt.slice(0, 600)}`);
   assert.ok(r2.prompt.includes(`\`git diff ${SHA_A}..${SHA_B}\`${DELTA_INSTRUCTION}`), `review#2 prompt に delta 限定指示が無い:\n${r2.prompt.slice(0, 600)}`);
-  assert.ok(!r2.prompt.includes('gh pr diff で実 diff を確認'), 'delta round に PR 全 diff の再読指示が残っている');
+  assert.ok(!r2.prompt.includes('gh pr diff の実 diff を確認'), 'delta round に PR 全 diff の再読指示が残っている');
   assert.ok(r2.prompt.includes('既出 findings'), 'delta round でも既出 findings は渡す');
 });
 
@@ -213,7 +213,7 @@ test('[review-delta][AC-2] sha は pr-meta / commit-ensure の出力拡張で取
     overrides: { 'pr-meta': PR_META_WITH_SHA, 'commit-ensure#1': ENSURE_WITH_SHA(SHA_B) },
   });
   const prMeta = calls.find((c) => c.label === 'pr-meta');
-  assert.ok(prMeta.prompt.includes('--json headRefOid'), 'pr-meta prompt が headRefOid を取得していない');
+  assert.ok(prMeta.prompt.includes('`gh api repos/{owner}/{repo}/pulls/5 --jq .head.sha`'), 'pr-meta prompt が head の sha を取得していない');
   assert.ok(prMeta.prompt.includes('head_sha'), 'pr-meta prompt の出力に head_sha が無い');
   assert.ok(prMeta.schema?.properties?.head_sha, 'PR_META schema に head_sha が無い');
   const ensure = calls.find((c) => c.label === 'commit-ensure#1');

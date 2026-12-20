@@ -164,7 +164,7 @@ test('mergeTierFactsTopLevelKeys は診断用にキー一覧 / 型名を返す',
   assert.equal(mergeTierFactsTopLevelKeys('x'), 'string');
 });
 
-// (12) prompt: merge-tier-facts の bare 単文 1 本だけ。PR の読み取りはスクリプトが gh pr view を 1 回実行して取るので、
+// (12) prompt: merge-tier-facts の bare 単文 1 本だけ。PR の読み取りはスクリプトが snapshot を 1 枚取るので、
 // gh の stdout を argv に写す段・--jq を写す段を持たない（issue #1311）。
 // prompt に sandbox / excludedCommands / 特定パス起動の理由を書かない（.claude/rules/dev-flow.md）。
 test('mergeTierFactsPrompt: merge-tier-facts --pr / --issue の bare 単文 1 本で、gh・--jq・旧 argv 転写を含まない', () => {
@@ -277,11 +277,11 @@ test('closesReinjectStatus: 再投入失敗・再取得 false は missing（fail
   for (const r of [null, { edited: true, closes: 'true' }, { edited: true }]) assert.ok(PR_CLOSES_STATUS_VALUES.includes(closesReinjectStatus(r)));
 });
 
-test('closesReinjectPrompt: 決定論本文を Write → gh pr edit --body-file → 同じ spawn で pr-closes-check により再確認', () => {
+test('closesReinjectPrompt: 決定論本文を Write → gh api の PATCH（-F body=@<file>）→ 同じ spawn で pr-closes-check により再確認', () => {
   const p = closesReinjectPrompt({ wt: '/w', pr: 5, repo: 'o/r', issue: 9, prBody: 'body\nCloses #9\n' });
   assert.ok(p.includes('<<<PR_BODY_BEGIN>>>\nbody\nCloses #9\n<<<PR_BODY_END>>>'), p);
   assert.ok(p.includes('`/w/.devflow-tmp/pr-body-reinject.md`'), p);
-  assert.ok(p.includes('1. `gh pr edit 5 --repo o/r --body-file /w/.devflow-tmp/pr-body-reinject.md`'), p);
+  assert.ok(p.includes('1. `gh api -X PATCH repos/o/r/pulls/5 -F body=@/w/.devflow-tmp/pr-body-reinject.md --silent`'), p);
   assert.ok(p.includes('2. `pr-closes-check --pr 5 --repo o/r --issue 9` を先頭トークンが pr-closes-check の bare 単文で 1 回だけ実行せよ'), p);
   assert.ok(!p.includes('--jq'), `prompt に --jq が残っている:\n${p}`);
   assert.ok(!p.includes('gh pr view'), 'Closes の再確認を gh の単文で指示しない');

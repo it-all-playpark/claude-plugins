@@ -4,7 +4,7 @@
 # top-level Bash が bare 名 launcher (bin/pr-iterate-prerun) 経由でこのスクリプトを実行し、wrapper skill
 # (pr-iterate/SKILL.md) が stdout の JSON 1 行を EnterWorktree の path と
 # `Workflow({ name: 'dev-flow:pr-iterate-run', args: { pr, nested, prior_devflow } })` の nested・prior_devflow へ渡す。
-# workflow 側は NESTED 分岐で pr-meta（haiku の gh pr view 転写）と isolation-cleanup を起動しない。
+# workflow 側は NESTED 分岐で pr-meta（haiku の PR metadata 転写）と isolation-cleanup を起動しない。
 #
 # Usage: pr-iterate-prerun <PR> [--repo owner/name] [--direction <file>]
 #
@@ -19,7 +19,7 @@
 # worktree_registered（登録済みか）を返して止まる（worktree の中には書かない）。wrapper が EnterWorktree で入って
 # （未登録なら Claude Code が branch `worktree-<ディレクトリ名>` で作る）同じ引数で再実行すると先へ進む。
 #
-# 行う処理: gh pr view で url / headRefName / baseRefName / headRefOid / comments / title / body を取得（comments からは直前の
+# 行う処理: gh-rest pr-view で url / headRefName / baseRefName / headRefOid / comments / title / body を取得（comments からは直前の
 # dev-flow サマリーと最後の終端サマリーの marker を読み、title・body は pr_intent に載せる）→ git fetch origin →
 # origin/<head> が PR の headRefOid と一致することを検証 → 使う worktree を決める（下の規則）→（cwd がその中なら）
 # Claude Code が作った直後の branch `worktree-<ディレクトリ名>` を PR の head branch へ `git switch` で付け替える（local に
@@ -43,7 +43,7 @@
 #   plugin_commit: 実行中の dev-flow plugin の commit（12 桁 hex）。dev-flow-prerun と同じ dev-flow/scripts/plugin-commit.sh で
 #     plugin root から決める（telemetry 記録専用で gate の入力にしない）。決められなければ null（ok:false でも載せる）
 #   fix_direction: --direction のファイルの本文（ok:true で --direction を渡したときだけ載せる）
-#   pr_intent: gh pr view で取った PR の {title, body, body_omitted}（ok:true のときだけ載せる）。workflow が security review の
+#   pr_intent: gh-rest pr-view で取った PR の {title, body, body_omitted}（ok:true のときだけ載せる）。workflow が security review の
 #     指摘を含む fix#i にだけ「PR の意図（保つ要件）」としてデータで渡す。body が FIX_DIRECTION_MAX_CHARS 字を超えたら切らずに
 #     渡さず（body:null）、body_omitted:"over_limit"（上限を超えたので渡していない）を載せる。それ以外の body_omitted は null。
 #     title・body が空（空白だけ）なら null
@@ -71,7 +71,7 @@
 #     宣言のある run で、各 review の前に基準画像を撮り直す
 #   不明な値は null。ok:false でも exit 0（引数不正と --direction の拒否のみ exit 2、stdout 空）。
 #
-# GitHub I/O は `gh pr view` と `gh run list`（PR で走った成功 run。いずれも読み取り）のみ。push / comment / worktree の削除は
+# GitHub I/O は `gh-rest pr-view`（gh-rest.sh。REST の GET だけ）と `gh run list`（PR で走った成功 run。いずれも読み取り）のみ。push / comment / worktree の削除は
 # しない — 単体起動の worktree は回収後も人間が確認できるよう残す。
 #
 # sandbox 内で動く。起動元 repo の .git/config は sandbox 内から書けないので、head branch は --no-track で作る
@@ -87,8 +87,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/worktree-checkout.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/ci-wait-ceiling.sh"
 # shellcheck source=security-reviewer-config.sh
 source "$(dirname "${BASH_SOURCE[0]}")/security-reviewer-config.sh"
-# shellcheck source=gh-stdout.sh
-source "$(dirname "${BASH_SOURCE[0]}")/gh-stdout.sh"
 
 usage() {
     echo "Usage: pr-iterate-prerun <PR> [--repo owner/name] [--direction <file>]" >&2
@@ -237,18 +235,23 @@ fail() {
 }
 
 # ============================================================================
-# Segment 1: PR metadata (gh pr view)
+# Segment 1: PR metadata (gh-rest pr-view)
 # ============================================================================
 
-GH_ARGS=(pr view "$PR")
+GH_ARGS=(pr-view "$PR")
 [[ -n "$REPO_ARG" ]] && GH_ARGS+=(--repo "$REPO_ARG")
 GH_ARGS+=(--json url,headRefName,baseRefName,headRefOid,comments,title,body)
 
-if ! VIEW_RAW="$(gh_stdout "${GH_ARGS[@]}")"; then
-    fail "gh pr view ${PR} failed: ${VIEW_RAW}"
+# gh-rest.sh は失敗の理由を stderr に出す（stdout は空）。成功した応答の stdout だけを JSON として読む
+VIEW_ERR="$(mktemp "${TMPDIR:-/tmp}/pr-iterate-prerun-gh.XXXXXX")"
+if ! VIEW_RAW="$(bash "$(dirname "${BASH_SOURCE[0]}")/gh-rest.sh" "${GH_ARGS[@]}" 2>"$VIEW_ERR")"; then
+    VIEW_RAW="$(cat "$VIEW_ERR")"
+    rm -f "$VIEW_ERR"
+    fail "gh-rest pr-view ${PR} failed: ${VIEW_RAW}"
 fi
+rm -f "$VIEW_ERR"
 if ! printf '%s' "$VIEW_RAW" | jq -e 'type == "object"' >/dev/null 2>&1; then
-    fail "gh pr view ${PR} returned malformed JSON: ${VIEW_RAW}"
+    fail "gh-rest pr-view ${PR} returned malformed JSON: ${VIEW_RAW}"
 fi
 url="$(printf '%s' "$VIEW_RAW" | jq -r '.url // "" | strings')"
 head_ref="$(printf '%s' "$VIEW_RAW" | jq -r '.headRefName // "" | strings')"
@@ -291,9 +294,9 @@ pr_intent="$(printf '%s' "$VIEW_RAW" | jq -c --argjson max "$FIX_DIRECTION_MAX_C
 if [[ -z "$repo" && "$url" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/[0-9]+$ ]]; then
     repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
 fi
-[[ -n "$head_ref" ]] || fail "gh pr view ${PR} did not return headRefName"
+[[ -n "$head_ref" ]] || fail "gh-rest pr-view ${PR} did not return headRefName"
 git check-ref-format --branch "$head_ref" >/dev/null 2>&1 || fail "headRefName is not a valid branch name: ${head_ref}"
-[[ "$PR_HEAD_OID" =~ ^[0-9a-f]{40}$ ]] || fail "gh pr view ${PR} did not return a 40-hex headRefOid: ${PR_HEAD_OID}"
+[[ "$PR_HEAD_OID" =~ ^[0-9a-f]{40}$ ]] || fail "gh-rest pr-view ${PR} did not return a 40-hex headRefOid: ${PR_HEAD_OID}"
 # CI 待ちの上限は repo の PR で走った成功 run の workflow ごとの所要時間から決める（dev-flow-prerun と同じ ci-wait-ceiling.sh）
 [[ -n "$base_ref" ]] && ci_wait_ceiling_seconds="$(ci_wait_ceiling "$repo")"
 

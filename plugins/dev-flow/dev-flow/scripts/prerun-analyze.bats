@@ -23,7 +23,7 @@ setup() {
     : >"$GH_LOG"
     # dependencies API（blocked_by）は GH_STUB_DEPS_FIXTURE（未設定なら []）、GH_STUB_DEPS_FAIL で失敗。
     # 対象 issue（#7）以外の `api repos/R/issues/N`（issue-blockers.sh の REST 読み取り）は $GH_STUB_ISSUES_DIR/N.json
-    # （無ければ 404 で失敗）。#7 は `issue view 7`（analyze-issue.sh）も `api repos/R/issues/7` も GH_STUB_FIXTURE
+    # （無ければ 404 で失敗）。#7 の `api repos/R/issues/7`（analyze-issue.sh の gh-rest.sh と issue-blockers.sh）とそのコメントは、issue view 形の GH_STUB_FIXTURE から gh-rest-stub.sh が応答を作る
     GH_STUB_ISSUES_DIR="$WORK/issues"
     mkdir -p "$GH_STUB_ISSUES_DIR"
     cat >"$WORK/bin/gh" <<'STUB'
@@ -50,9 +50,10 @@ if [[ "$1" == "api" && "$2" =~ ^repos/[^/]+/[^/]+/issues/([0-9]+)$ && "${BASH_RE
     echo "HTTP 404: Not Found" >&2
     exit 1
 fi
-cat "$GH_STUB_FIXTURE"
+GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE" exec bash "$GH_REST_STUB" "$@"
 STUB
     chmod +x "$WORK/bin/gh"
+    export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
 
     # ---- jev-classify stub (Jev) ----
     JEV_LOG="$WORK/jev.log"
@@ -211,7 +212,7 @@ COMMENT-TAIL-MARKER" "$comments"
     fixture "$WORK/i.json" "feat: x" "$AC_BODY"
     run_analyze "$WORK/i.json" --repo acme/skills
     [ "$status" -eq 0 ]
-    grep -q -- '--repo acme/skills' "$GH_LOG"
+    grep -qx -- 'api repos/acme/skills/issues/7' "$GH_LOG"
 }
 
 @test "gh 到達不能 -> ok:false + reason（exit 0）" {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse(Bash|StructuredOutput) hook: security review の中継（dev-flow:security-codex-relay）の Bash を固定の 6 形に限り
+# PreToolUse(Bash|StructuredOutput) hook: security review の中継（dev-flow:security-codex-relay）の Bash を固定の 7 形に限り
 # （issue #1087）、Bash と返り値をその spawn の workflow の prompt と実 stdout に縛る（issue #1116）
 #
 # 目的:
@@ -20,10 +20,12 @@
 #   1. 入力に `security-codex-relay` の文字列が無い → 無出力 exit 0（他の agent・メイン session の高速経路）
 #   2. JSON として読めない → deny。`agent_type` が `dev-flow:security-codex-relay` でない・tool が Bash / StructuredOutput でない
 #      → 無出力 exit 0
-#   3. Bash は command が次の形のどれかと完全に一致するときだけ 4 へ進む（改行・余分な空白・引用符・shell の記号を含む形は一致しない）。
-#      先頭の 3 形（gh pr view → git fetch → security-review-scope）は pr-iterate の対象判定で、reviewer（claude / codex）に関わらず
+#   3. Bash は command が次の形のどれかと完全に一致するときだけ 4 へ進む（改行・余分な空白・固定形に無い引用符・shell の記号を含む形は一致しない）。
+#      先頭の 4 形（gh api の pulls の GET → base の ref の GET → git fetch → security-review-scope）は pr-iterate の対象判定で、reviewer（claude / codex）に関わらず
 #      round 1 の前と各 round にこの中継が取る — pr-iterate は判定を引数で受け取らないので、判定の入力はこの hook で縛った形だけになる:
-#        gh pr view <pr> --repo <owner>/<name> --json baseRefOid,headRefOid
+#        gh api repos/<owner>/<name>/pulls/<pr> --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'
+#        gh api repos/<owner>/<name>/git/ref/heads/<base> --jq '{baseRefOid: .object.sha}'
+#          （REST の GET だけ。-X / -f / -F などの flag を足した形・別の path・別の jq は一致しない）
 #        git fetch origin <base> refs/pull/<pr>/head
 #        security-review-scope <W> <sha> <sha> --save-diff
 #        security-review-codex-prep <D> <sha> <pr>[ --verify-from <D>]
@@ -55,7 +57,9 @@ CODEX_PROMPT='Run the security review described in your instructions and reply o
 W_RE='(/[A-Za-z0-9._-]+)+'
 REF_RE='[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*'
 SCOPE_RE="^security-review-scope (${W_RE}) ${SHA_RE} ${SHA_RE} --save-diff$"
-PR_HEAD_RE="^gh pr view [1-9][0-9]* --repo [A-Za-z0-9._-]+/[A-Za-z0-9._-]+ --json baseRefOid,headRefOid$"
+# jq の式は _lib/security-scope.mjs の SECURITY_PR_HEAD_JQ / SECURITY_PR_BASE_JQ と同じ固定の文字列（引用符ごと一致させる。可変部は repo と PR 番号・base branch だけ）
+PR_HEAD_RE="^gh api repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pulls/[1-9][0-9]* --jq '\{baseRefName: \.base\.ref, headRefOid: \.head\.sha\}'$"
+PR_BASE_RE="^gh api repos/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/git/ref/heads/(${REF_RE}) --jq '\{baseRefOid: \.object\.sha\}'$"
 FETCH_RE="^git fetch origin (${REF_RE}) refs/pull/[1-9][0-9]*/head$"
 BIND="$(dirname "${BASH_SOURCE[0]}")/../_lib/scripts/security-relay-bind.mjs"
 
@@ -121,6 +125,11 @@ if [[ $CMD =~ $SCOPE_RE ]]; then
 fi
 
 [[ $CMD =~ $PR_HEAD_RE ]] && bind
+
+if [[ $CMD =~ $PR_BASE_RE ]]; then
+  plain_path "/${BASH_REMATCH[1]}" || emit_deny "$ALLOWED"
+  bind
+fi
 
 if [[ $CMD =~ $FETCH_RE ]]; then
   plain_path "/${BASH_REMATCH[1]}" || emit_deny "$ALLOWED"

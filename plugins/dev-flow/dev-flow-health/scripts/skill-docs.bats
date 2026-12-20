@@ -50,7 +50,7 @@ setup() {
     [ -n "$step" ]
     [[ "$step" == *'`model_changes`'* ]]
     [[ "$step" == *'分類せずに'* ]]
-    [[ "$step" == *'--search "dev-flow-health:model:<agent_type>:<model_id>"'* ]]
+    [[ "$step" == *'label:self-improve "dev-flow-health:model:<agent_type>:<model_id>"'* ]]
     [[ "$step" == *'<!-- dev-flow-health:model:<agent_type>:<model_id> -->'* ]]
     [[ "$step" == *'capability-bound.md'*'major モデルリリースごとの dry-run'* ]]
     # needs_llm が false で終える条件は model_changes を含む

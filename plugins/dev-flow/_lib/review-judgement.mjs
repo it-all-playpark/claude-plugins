@@ -197,7 +197,7 @@ export function reviewJudgementBlock({ request, scope, gistMax, contracts }) {
       + '（その AC を守るテストと対象実装。worktree 相対パス）を挙げる。red→green の証明は呼び出し側が別に行うので、申告だけでよい。\n'
       + '- observational が true の AC（実行して出力・記録を観測しないと確かめられない）は、verified_by:"test" と test_files / impl_files を'
       + '挙げ、呼び出し側が red→green を実証できたときだけ達成として扱われる。\n'
-      + '- 「PR 本文に書く」型の AC は、gh pr view で読める PR 本文に該当内容があるかで判定する（<details> の中も本文に含む。本文に無い内容は、'
+      + '- 「PR 本文に書く」型の AC は、GitHub から読める PR 本文（gh api repos/{owner}/{repo}/pulls/<pr> の body）に該当内容があるかで判定する（<details> の中も本文に含む。本文に無い内容は、'
       + 'コードのコメントにあっても未達）。本文の「受入条件」のチェックボックスと「受入条件の結果」の表は、この判定の後で書き換わるので根拠にしない。\n'
       + '- テストがファイルの文言・値を書き写して同じ文字列と照合するだけになる AC（repo 内のコードがそのファイルを実行も読み込みもしない AC。'
       + '例: 設定ファイルの値、文書や agent 指示の文言）は、ファイルを読んで verified_by:"inspection" で判定する。テストが無いことを satisfied:false の'

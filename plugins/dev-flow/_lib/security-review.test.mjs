@@ -26,7 +26,7 @@ import {
   securityJudgePrompt, securityReviewPrompt, securityReviewVerdict,
 } from './security-review.mjs';
 import {
-  SECURITY_PR_HEAD_RELAY_FAILED, SECURITY_SCOPE_RELAY_FAILED, securityPrFetchPrompt, securityPrHeadPrompt, securityScopePrompt,
+  SECURITY_PR_HEAD_RELAY_FAILED, SECURITY_SCOPE_RELAY_FAILED, securityPrBasePrompt, securityPrFetchPrompt, securityPrHeadPrompt, securityScopePrompt,
 } from './security-scope.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -184,6 +184,7 @@ test('[security-review][3] 各中継の prompt の最終行のコマンドと、
   const d = '/tmp/x/dev-flow-security-review-Ab12Cd';
   for (const [name, prompt, failed] of [
     ['pr-head', securityPrHeadPrompt({ pr: 5, repo: 'acme/skills' }), SECURITY_PR_HEAD_RELAY_FAILED],
+    ['pr-base', securityPrBasePrompt({ base: 'release/v2', repo: 'acme/skills' }), SECURITY_PR_HEAD_RELAY_FAILED],
     ['fetch', securityPrFetchPrompt({ base: 'release/v2', pr: 5 }), SECURITY_CODEX_RUN_DONE],
     ['scope', securityScopePrompt({ worktree: '/tmp/wt', base: 'd'.repeat(40), head: HEAD, saveDiff: true }), SECURITY_SCOPE_RELAY_FAILED],
     ['prep', codexPrepPrompt({ reviewDir: d, headSha: HEAD, pr: 5, verifyFrom: '/tmp/x/dev-flow-security-review-Zz98Yy' }), SECURITY_CODEX_RELAY_FAILED],

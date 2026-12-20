@@ -15,7 +15,7 @@
 // 1 spawn = 1 判定。1 回目の poll は ci-check（待機なし）、2 回目以降は ci-wait-check（待機してから
 // 1 回判定）。中継は stdout-relay（agents/stdout-relay.md）で、prompt の最終行の `check-ci` を 1 回実行して
 // stdout の 1 行目を 1 つの文字列のまま返す（CI_RELAY_STDOUT）。parse と形の検証は workflow 側（ciRelayResult）が行う。待機も check-ci の `--wait <秒>` が行う（内部で ci-wait.sh の短い sleep の
-// 連結 → `gh pr view` を 1 回）ので、どの prompt も Bash は 1 単文で、必要 turn は
+// 連結 → snapshot を 1 枚）ので、どの prompt も Bash は 1 単文で、必要 turn は
 // 1（check-ci）+ 1（StructuredOutput）+ CI_TURN_MARGIN = 5。stdout-relay の maxTurns を超えないこと
 // （_lib/ci-check.test.mjs が agent md を実読して pin）。CI 待ちのループは workflow script 側（pr-iterate.js）が持ち、
 // CI 所要時間は turn 会計に影響しない。待機と次の判定を 1 spawn にまとめるのは haiku spawn の固定費を
@@ -66,8 +66,8 @@ export const CI_TURN_MARGIN = 3;
 // 文字列のまま stdout に入れて返す。失敗（exit 非0・stdout 空・拒否）は空文字。
 // 中継に JSON の object を組み立て直させない: hook は返り値を実 stdout との一字一句の一致に縛るので、object を写させると
 // キーの追加・欠落・型の違いで、CI が通っていても返り値が拒否されて ci_pending / ci_error になる。
-// check-ci（pr-iterate/scripts/check-ci.sh）は内部で読み取り専用の `gh pr view --json headRefOid,statusCheckRollup` を
-// 1 回実行して分類する。agent は rollup を argv に転写しないので、入力側の転写の破損で判定が変わらない。
+// check-ci（pr-iterate/scripts/check-ci.sh）は内部で head の sha に固定した読み取りの snapshot（gh-rest.sh の headRefOid,statusCheckRollup）を
+// 1 枚取って分類する。agent は rollup を argv に転写しないので、入力側の転写の破損で判定が変わらない。
 export const CI_RELAY_STDOUT = {
   type: 'object',
   required: ['stdout'],

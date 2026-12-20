@@ -9,19 +9,21 @@
 MERGED_PR_HEADS_LIMIT=100
 
 # merged_pr_heads <owner/name> <branch>
-#   <branch> を head にした merged PR を gh pr list（読み取り 1 回）で読み、1 PR 1 行の `<番号> <head commit の sha>` を
+#   <branch> を head にした merged PR を REST（gh api の GET 1 回。close 済みの PR のうち merged_at のあるもの）で読み、1 PR 1 行の `<番号> <head commit の sha>` を
 #   stdout に出す（無ければ何も出さない）。gh の失敗・出力が期待した形の JSON でないときは何も出さず 1 を返す
 #   （呼び出し側が「merged PR 無し」と区別できるようにする。読めなかったことを無しとみなすと merge 済みの branch を通す）。
 merged_pr_heads() {
-    local repo="$1" branch="$2" raw
-    raw="$(gh pr list --repo "$repo" --head "$branch" --state merged --limit "$MERGED_PR_HEADS_LIMIT" --json number,headRefOid 2>/dev/null)" || return 1
+    local repo="$1" branch="$2" raw head
+    # head は <owner>:<branch> の形で絞る（URL エンコードして query に入れる）
+    head="$(jq -rn --arg h "${repo%%/*}:${branch}" '$h | @uri')" || return 1
+    raw="$(gh api "repos/${repo}/pulls?state=closed&head=${head}&per_page=${MERGED_PR_HEADS_LIMIT}" 2>/dev/null)" || return 1
     printf '%s' "$raw" | jq -r '
         if type == "array" and all(.[];
             type == "object"
             and (.number | type) == "number"
-            and (.headRefOid | type) == "string"
-            and (.headRefOid | test("^[0-9a-f]{40,64}$")))
-        then .[] | "\(.number) \(.headRefOid)"
+            and (.head.sha | type) == "string"
+            and (.head.sha | test("^[0-9a-f]{40,64}$")))
+        then .[] | select(.merged_at != null) | "\(.number) \(.head.sha)"
         else error("unexpected shape")
         end' 2>/dev/null
 }
