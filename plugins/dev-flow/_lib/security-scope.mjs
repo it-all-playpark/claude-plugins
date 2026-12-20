@@ -95,13 +95,19 @@ function prShaOf(v) {
   return typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v) ? v.toLowerCase() : null;
 }
 
-// head が 40 桁の hex で、base branch 名が hook の通す形（REF_RE。`.` / `..` の要素なし）のときだけ { baseRef, head }。
+// コマンドの文字列に書いてよい branch 名か（hook の REF_RE と同じ形。`.` / `..` の要素なし）。有効な branch 名にもシェルの
+// コマンド置換を含められるので、引用せずに branch 名を prompt のコマンドへ書く経路はこの形の名前だけを使う。
+export function isPlainBranchName(v) {
+  return typeof v === 'string' && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(v)
+    && !v.split('/').some((s) => s === '.' || s === '..');
+}
+
+// head が 40 桁の hex で、base branch 名が isPlainBranchName のときだけ { baseRef, head }。
 // それ以外（失敗時の JSON・null・形の崩れ）は null
 export function prHeadOf(res) {
   const head = prShaOf(res?.headRefOid);
   const baseRef = res?.baseRefName;
-  if (head == null || typeof baseRef !== 'string' || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(baseRef)) return null;
-  if (baseRef.split('/').some((s) => s === '.' || s === '..')) return null;
+  if (head == null || !isPlainBranchName(baseRef)) return null;
   return { baseRef, head };
 }
 

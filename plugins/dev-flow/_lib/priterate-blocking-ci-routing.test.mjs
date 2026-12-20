@@ -47,7 +47,7 @@ function assertCiFixGuidance(prompt, label) {
   assert.ok(prompt.includes('--log-failed'), `${label} prompt に \`gh run view <run-id> --log-failed\` の指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('失敗ログを取得'), `${label} prompt に失敗ログ取得の指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('マージ結果を検証'), `${label} prompt に「CI は base とのマージ結果を検証している」前提が無い。prompt: ${prompt}`);
-  assert.ok(prompt.includes('`git merge origin/main`'), `${label} prompt に origin/<base> の merge 指示が無い（pr-meta の base_ref=main）。prompt: ${prompt}`);
+  assert.ok(prompt.includes('`git fetch origin refs/pull/5/merge`') && prompt.includes('`git merge FETCH_HEAD~1`'), `${label} prompt に base の merge 指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('再現を確認'), `${label} prompt に base merge 後の再現確認の指示が無い。prompt: ${prompt}`);
 }
 
@@ -156,7 +156,7 @@ test('[AC-1e] review topic が毎 round 変わっても ci::bats が 2 round 続
 });
 
 // ---- (d) AC-3 の文言: 合流 prompt と既存 ciFixPrompt（ci_gate 経路）の両方 ----
-test('[AC-3d] 合流 prompt（review blocking + CI failed）に失敗ログ取得と origin/<base> merge 再現の指示が含まれる', async () => {
+test('[AC-3d] 合流 prompt（review blocking + CI failed）に失敗ログ取得と base merge 再現の指示が含まれる', async () => {
   const { calls } = await run({
     'review#1': blockingReview(),
     'ci-check#1': CI_FAILED,
@@ -167,7 +167,7 @@ test('[AC-3d] 合流 prompt（review blocking + CI failed）に失敗ログ取�
   assertCiFixGuidance(fix1.prompt, 'fix#1（合流）');
 });
 
-test('[AC-3d] 既存 ciFixPrompt（approve + ci_gate failed）にも同じ失敗ログ取得と origin/<base> merge 再現の指示が含まれる', async () => {
+test('[AC-3d] 既存 ciFixPrompt（approve + ci_gate failed）にも同じ失敗ログ取得と base merge 再現の指示が含まれる', async () => {
   const { result, calls } = await run({
     'ci-check#1': CI_FAILED,
     'ci-check#2': { status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [] },
@@ -179,18 +179,21 @@ test('[AC-3d] 既存 ciFixPrompt（approve + ci_gate failed）にも同じ失敗
   assert.equal(result?.status, 'lgtm');
 });
 
-test('[AC-3d] base_ref を取得できない（pr-meta の base_ref 空）ときは base 名を REST で確認する指示に落ちる', async () => {
+test('[AC-3d] base branch 名がシェルの展開構文を含んでも、fix・conflict-resolve の prompt のコマンドに書かない', async () => {
+  const base = 'base/$(touch${IFS}pwn)';
   const { calls } = await run({
-    'pr-meta': { url: 'https://github.com/acme/skills/pull/5', head_ref: 'feature/x', base_ref: '', cwd: '/tmp/wt', epoch: 999 },
+    'pr-meta': { url: 'https://github.com/acme/skills/pull/5', head_ref: 'feature/x', base_ref: base, cwd: '/tmp/wt', epoch: 999 },
     'review#1': blockingReview(),
     'ci-check#1': CI_FAILED,
-    'fix#1': { applied: false, files: [], summary: 'cannot' },
+    'review#2': { decision: 'approve', issues: [], summary: 'ok' },
+    'ci-check#2': { status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [] },
+    'mergeable-check#2': { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' },
   });
   const fix1 = calls.find((c) => c.label === 'fix#1');
   assert.ok(fix1, 'fix#1 が dispatch されていない');
-  assert.ok(fix1.prompt.includes('--log-failed'), 'base 不明でも失敗ログ取得の指示は入る');
-  assert.ok(fix1.prompt.includes('`git merge origin/<base branch>`'), `base 不明時は origin/<base branch> のプレースホルダで merge を指示すべき。prompt: ${fix1.prompt}`);
-  assert.ok(fix1.prompt.includes('`gh api repos/{owner}/{repo}/pulls/5 --jq .base.ref`'), `base 不明時は pulls の base.ref で確認する指示が要る。prompt: ${fix1.prompt}`);
+  assertCiFixGuidance(fix1.prompt, 'fix#1');
+  assert.ok(!fix1.prompt.includes(base), `fix#1 prompt に base branch 名が入っている。prompt: ${fix1.prompt}`);
+  assert.ok(!calls.some((c) => c.label.startsWith('conflict-resolve#')), 'コマンドに書けない base branch 名で conflict-resolve を起動した');
 });
 
 // ---- AC-2: 全終端で「最終 CI 状態」行（lgtm / 未観測の review_contract_error を代表で pin。7 終端の網羅は pr-comment-format.test.mjs）----

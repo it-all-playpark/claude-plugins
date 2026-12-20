@@ -368,7 +368,8 @@ test('[evaluator-contract] diagram_check 契約は、読むファイルを commi
   assert.match(contract, /git ls-tree -r <head_sha> の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、作業ツリーを Read せず、その行の object id（<mode> blob <object id><TAB><path> の 16 進数）で git cat-file -p <object id> として読む/);
   assert.match(contract, /<head_sha> は gh api repos\/\{owner\}\/\{repo\}\/pulls\/<pr> --jq \.head\.sha で得た PR head の commit の sha/);
   assert.match(contract, /git ls-tree -r <merge_base_sha> の mode が 100644 \/ 100755 の行で同じ判定をし、その行の object id で git cat-file -p <object id> として読む/);
-  assert.match(contract, /git merge-base <head_sha> origin\/<base branch 名> を単独で実行して得た sha/);
+  assert.match(contract, /pulls\/<pr> --jq \.base\.sha で得た <base_sha> を使い、gh api repos\/\{owner\}\/\{repo\}\/compare\/<base_sha>\.\.\.<head_sha> --jq \.merge_base_commit\.sha を単独で実行して得た sha/);
+  assert.ok(!/\.(base|head)\.ref|origin\//.test(contract), 'diagram_check 契約が branch 名（シェルの展開構文を含みうる）をコマンドに書かせている');
   assert.match(contract, /一致した行のパスもコマンドに書かない/);
   assert.ok(!/git show </.test(contract), 'diagram_check 契約が PR の付けたパスをコマンド文字列に書かせている');
   assert.match(contract, /diff の見出しに載っているかどうかは条件にしない/);

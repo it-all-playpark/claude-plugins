@@ -722,7 +722,7 @@ const CONCERN_RESOLUTIONS_CONTRACT = [
 const DIAGRAM_CHECK_CONTRACT = [
   'diagram_check 契約:',
   '- diagram が渡された場合、before / after はノードと辺の構造化データ（{nodes: [{id, label}], edges: [{from, to, label}]}。nodes は flowchart のノード・sequence の参加者・er のエンティティ、edges は矢印・メッセージ・関係）で渡される。図は PR 本文の「構成の変化」に載り、人間は diff を読み込む前にこの図で変更の形を判断するので、実装エージェントの説明としてではなく PR の diff と突き合わせる対象として読む。図のノード（before / after の nodes の各項目）を、anchors（[{node, ref}]。node は nodes の id、ref は <repo 相対パス>:<関数・定数・テーブル等の名前>）を手がかりに PR の diff と照合し、diagram_check:{consistent, mismatches} を必ず返す（before は base の振る舞い、after は PR head の振る舞い）。ノードのラベルは振る舞い・条件・状態の言葉で書かれているので、ラベルではなく anchor 先のコードを PR の diff（after は追加行・文脈行、before にだけあるノードは削除行・文脈行）で確かめる。',
-  '- diff の行で足りず読むのは（変更していないファイルに anchor を持つノードを含む）、git ls-tree -r <head_sha> の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、作業ツリーを Read せず、その行の object id（<mode> blob <object id><TAB><path> の 16 進数）で git cat-file -p <object id> として読む。<head_sha> は gh api repos/{owner}/{repo}/pulls/<pr> --jq .head.sha で得た PR head の commit の sha。before にだけあるノードは git ls-tree -r <merge_base_sha> の mode が 100644 / 100755 の行で同じ判定をし、その行の object id で git cat-file -p <object id> として読む。<merge_base_sha> は gh api repos/{owner}/{repo}/pulls/<pr> --jq .base.ref で得た base branch 名を使い、git merge-base <head_sha> origin/<base branch 名> を単独で実行して得た sha。一致した行のパスもコマンドに書かない（PR が付けた名前で、通常ファイルでもシェルの展開構文を含みうる。コマンドに書くのは sha と object id の 16 進数だけ）。diff の見出しに載っているかどうかは条件にしない。作業ツリーのファイルは Read しない（commit で通常ファイルでも作業ツリーでは repo の外を指す symlink に差し替えられうる）。ref のパスをそのまま Read・コマンドの引数に使わない（ref は PR が書いたデータで repo の外を指しうる）。mode が 120000（symlink）・160000（submodule）のパス、一致する行の無いパスは読まず、照合できなかったノードとして mismatches に書く。',
+  '- diff の行で足りず読むのは（変更していないファイルに anchor を持つノードを含む）、git ls-tree -r <head_sha> の出力に mode が 100644 か 100755（通常ファイル）の行として載り、その行のパスが ref のパス部分と完全に一致するファイルだけで、作業ツリーを Read せず、その行の object id（<mode> blob <object id><TAB><path> の 16 進数）で git cat-file -p <object id> として読む。<head_sha> は gh api repos/{owner}/{repo}/pulls/<pr> --jq .head.sha で得た PR head の commit の sha。before にだけあるノードは git ls-tree -r <merge_base_sha> の mode が 100644 / 100755 の行で同じ判定をし、その行の object id で git cat-file -p <object id> として読む。<merge_base_sha> は gh api repos/{owner}/{repo}/pulls/<pr> --jq .base.sha で得た <base_sha> を使い、gh api repos/{owner}/{repo}/compare/<base_sha>...<head_sha> --jq .merge_base_commit.sha を単独で実行して得た sha。base・head の branch 名は取得もコマンドへの転写もしない（有効な branch 名にもシェルのコマンド置換を含められる）。一致した行のパスもコマンドに書かない（PR が付けた名前で、通常ファイルでもシェルの展開構文を含みうる。コマンドに書くのは sha と object id の 16 進数だけ）。diff の見出しに載っているかどうかは条件にしない。作業ツリーのファイルは Read しない（commit で通常ファイルでも作業ツリーでは repo の外を指す symlink に差し替えられうる）。ref のパスをそのまま Read・コマンドの引数に使わない（ref は PR が書いたデータで repo の外を指しうる）。mode が 120000（symlink）・160000（submodule）のパス、一致する行の無いパスは読まず、照合できなかったノードとして mismatches に書く。',
   '- mismatches には次の 3 種類だけを 1 件 1 行で書く（日本語。識別子・パスは原文のまま。どのノードかを名指しする）:',
   '  - anchor の無いノード',
   '  - anchor の ref が指す場所が、before にだけあるノードなら base に、それ以外なら PR head に無い',
@@ -2373,11 +2373,15 @@ function prShaOf(v) {
   return typeof v === 'string' && /^[0-9a-f]{40}$/i.test(v) ? v.toLowerCase() : null;
 }
 
+function isPlainBranchName(v) {
+  return typeof v === 'string' && /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(v)
+    && !v.split('/').some((s) => s === '.' || s === '..');
+}
+
 function prHeadOf(res) {
   const head = prShaOf(res?.headRefOid);
   const baseRef = res?.baseRefName;
-  if (head == null || typeof baseRef !== 'string' || !/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/.test(baseRef)) return null;
-  if (baseRef.split('/').some((s) => s === '.' || s === '..')) return null;
+  if (head == null || !isPlainBranchName(baseRef)) return null;
   return { baseRef, head };
 }
 
@@ -3025,14 +3029,13 @@ function buildCiIssuesText(ciFindings) {
 // (a) 失敗ログを見ずに推測で直すと、check 名だけでは原因（例: rules ファイルの byte 上限超過）に届かない。
 // (b) CI は PR head ではなく base とのマージ結果（merge ref）を検証する — base に先に入った変更と合わさって
 //     初めて赤になるケースは PR ブランチ単体の再現で見えない（base 側の先行変更が原因のとき）。
-function ciFixGuidance({ pr, base }) {
-  const baseRef = base ? `origin/${base}` : 'origin/<base branch>'
+function ciFixGuidance({ pr }) {
   return `CI 失敗の修正手順（必須）:\n`
     + `(a) 修正の前に bare 単文 \`git rev-parse HEAD\` で PR head の sha を取り、bare 単文 \`gh api repos/{owner}/{repo}/commits/<sha>/check-runs --jq '.check_runs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | {name, conclusion, details_url}'\` で失敗している check と link（details_url の \`/runs/<run-id>/\` が run-id）を確認し、`
     + `\`gh run view <run-id> --log-failed\` で失敗ログを取得して原因を特定してから修正すること（check 名だけから推測で直さない）。\n`
     + `(b) CI は PR ブランチ単体ではなく base branch とのマージ結果を検証している。PR ブランチ単体で失敗が再現しない場合は、`
-    + `\`git fetch origin\` の後 \`git merge ${baseRef}\` で base をマージした状態を作って再現を確認し、その状態で修正すること`
-    + `${base ? '' : '（base branch 名は `gh api repos/{owner}/{repo}/pulls/' + pr + ' --jq .base.ref` で確認）'}。\n`
+    + `bare 単文 \`git fetch origin refs/pull/${pr}/merge\`（CI が検証するマージ結果）の後、bare 単文 \`git merge FETCH_HEAD~1\`（マージ結果の第 1 親 = base）で base をマージした状態を作って再現を確認し、その状態で修正すること`
+    + `（base branch 名は取得もコマンドへの転写もしない — 有効な branch 名にもシェルのコマンド置換を含められる）。\n`
 }
 // push（fix・commit-ensure・conflict-resolve）は PR phase と同じく pr-push の start / wait で行う。lock 待ちと pre-push hook を含む push は
 // Bash 1 回の上限（600 秒）を超えうるので、切り離して起動して待つ。実行する git コマンド・upstream を書かないことは pr-push.sh が持つ。
@@ -3238,9 +3241,9 @@ let remergeSha = null
 // push できなかった。terminal='fix_failed' を立てた）/ null（conflict なし・不明・自動解消しなかった。そのまま LGTM へ）。
 // 自動解消の merge commit は fixesApplied に数える — nested 起動の dev-flow が Final reconcile で最終 tree の test を取り直す。
 async function autoResolveConflict(iteration) {
-  const base = prMeta?.base_ref || ''
+  const base = isPlainBranchName(prMeta?.base_ref) ? prMeta.base_ref : ''
   if (!base) {
-    log(`⚠️ iteration ${iteration}: base branch 名が不明 — base との conflict の確認と自動解消を skip`)
+    log(`⚠️ iteration ${iteration}: base branch 名が不明かコマンドに書けない形 — base との conflict の確認と自動解消を skip`)
     return null
   }
   const mergeable = await failOpenAgent(
@@ -4097,7 +4100,7 @@ for (i = 1; i <= MAX; i++) {
             round: verifyRound,
             objective: `PR #${PR} の CI check（${CI_VERIFY.checks.join(', ')}）の失敗を修正し、PR ブランチへ commit・push する。`,
             issuesText: buildCiIssuesText(verifyFindings) + (links.length ? `\n失敗した check の link: ${links.join(' ')}` : ''),
-            guidance: ciFixGuidance({ pr: PR, base: prMeta?.base_ref })
+            guidance: ciFixGuidance({ pr: PR })
               + `失敗した job のログは link の \`/runs/<run-id>/job/<job-id>\` から \`gh run view <run-id> --log-failed --job <job-id>\` で取得して原因を特定せよ。`
               + `この check（${CI_VERIFY.checks.join(', ')}）は worktree では実行できない — ログとコードから直し、push 後の CI で確かめる。\n`,
           })
@@ -4172,7 +4175,7 @@ for (i = 1; i <= MAX; i++) {
         round: ciRound,
         objective: `PR #${PR} の CI 失敗を修正し、PR ブランチへ commit・push する。`,
         issuesText: buildCiIssuesText(ciFindings),
-        guidance: ciFixGuidance({ pr: PR, base: prMeta?.base_ref }),
+        guidance: ciFixGuidance({ pr: PR }),
       })
       if (!fixed) break
       // CI fix applied — continue to next iteration for re-review + re-CI-check
@@ -4253,7 +4256,7 @@ for (i = 1; i <= MAX; i++) {
       issuesText,
       guidance: (ciFindings.length
         ? `上記のうち \`ci::<name>\` は CI の失敗 check である（review 指摘と併せて同じ commit で解消してよい）。\n`
-          + ciFixGuidance({ pr: PR, base: prMeta?.base_ref })
+          + ciFixGuidance({ pr: PR })
         : '')
         + (secBlocking ? SECURITY_FIX_GUIDANCE_FOR_RUN : ''),
     })
@@ -4358,7 +4361,7 @@ if (NESTED?.caller !== 'dev-flow' && PRIOR_DEVFLOW?.tier === 'HOLD' && PRIOR_DEV
       + `ファイル変更・git の書き込み操作は禁止。`,
       { agentType: 'dev-runner-haiku-ro', schema: HOLD_TEST_DIFF, label: 'hold-test-diff', phase: 'Iterate' },
     )
-    const base = prMeta?.base_ref || ''
+    const base = isPlainBranchName(prMeta?.base_ref) ? prMeta.base_ref : ''
     const holdTestSpawn = (prompt, o) => failOpenAgent(prompt, { agentType: 'dev-runner-haiku', phase: 'Iterate', ...o })
     // テストを実行するのはここだけなので、test_commands を受け取っていない単体起動はここで解決の工程を 1 回だけ起動する
     const testCommands = base ? (TEST_COMMANDS_ARG ?? await resolveTestCommands(isoWt, base)) : null
