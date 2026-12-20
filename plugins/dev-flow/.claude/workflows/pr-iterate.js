@@ -3029,10 +3029,12 @@ function buildCiIssuesText(ciFindings) {
 // (a) 失敗ログを見ずに推測で直すと、check 名だけでは原因（例: rules ファイルの byte 上限超過）に届かない。
 // (b) CI は PR head ではなく base とのマージ結果（merge ref）を検証する — base に先に入った変更と合わさって
 //     初めて赤になるケースは PR ブランチ単体の再現で見えない（base 側の先行変更が原因のとき）。
+// ログの取得に使う値は GitHub が採番する整数の check run id だけにする（Actions の check run は id = job-id）。details_url は外部の
+// check 提供者が任意の文字列を書けるので、prompt にも表示にも出さない（コマンドに転写されるとシェルの展開を混ぜられる）。
 function ciFixGuidance({ pr }) {
   return `CI 失敗の修正手順（必須）:\n`
-    + `(a) 修正の前に bare 単文 \`git rev-parse HEAD\` で PR head の sha を取り、bare 単文 \`gh api repos/{owner}/{repo}/commits/<sha>/check-runs --jq '.check_runs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | {name, conclusion, details_url}'\` で失敗している check と link（details_url の \`/runs/<run-id>/\` が run-id）を確認し、`
-    + `\`gh run view <run-id> --log-failed\` で失敗ログを取得して原因を特定してから修正すること（check 名だけから推測で直さない）。\n`
+    + `(a) 修正の前に bare 単文 \`git rev-parse HEAD\` で PR head の sha を取り、bare 単文 \`gh api repos/{owner}/{repo}/commits/<sha>/check-runs --jq '.check_runs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | {id, name, conclusion, app: .app.slug}'\` で失敗している check を確認し、`
+    + `app が \`github-actions\` の check は id（整数）を job-id として bare 単文 \`gh run view --job <job-id> --log-failed\` で失敗ログを取得して原因を特定してから修正すること（check 名だけから推測で直さない。コマンドに入れるのは整数の id だけで、check 名や URL は入れない）。\n`
     + `(b) CI は PR ブランチ単体ではなく base branch とのマージ結果を検証している。PR ブランチ単体で失敗が再現しない場合は、`
     + `bare 単文 \`git fetch origin refs/pull/${pr}/merge\`（CI が検証するマージ結果）の後、bare 単文 \`git merge FETCH_HEAD~1\`（マージ結果の第 1 親 = base）で base をマージした状態を作って再現を確認し、その状態で修正すること`
     + `（base branch 名は取得もコマンドへの転写もしない — 有効な branch 名にもシェルのコマンド置換を含められる）。\n`
@@ -4095,13 +4097,11 @@ for (i = 1; i <= MAX; i++) {
             log(`⚠️ Review STUCK — 同一 CI failure topic が ${REVIEW_STUCK} 回反復（${verifyStuckTopics.join(' / ')}）。人間レビューへエスカレーション`)
             break
           }
-          const links = (verify.eff?.failed_checks ?? []).map((c) => c?.link).filter((u) => typeof u === 'string' && u !== '')
           const fixed = await applyCiFix({
             round: verifyRound,
             objective: `PR #${PR} の CI check（${CI_VERIFY.checks.join(', ')}）の失敗を修正し、PR ブランチへ commit・push する。`,
-            issuesText: buildCiIssuesText(verifyFindings) + (links.length ? `\n失敗した check の link: ${links.join(' ')}` : ''),
+            issuesText: buildCiIssuesText(verifyFindings),
             guidance: ciFixGuidance({ pr: PR })
-              + `失敗した job のログは link の \`/runs/<run-id>/job/<job-id>\` から \`gh run view <run-id> --log-failed --job <job-id>\` で取得して原因を特定せよ。`
               + `この check（${CI_VERIFY.checks.join(', ')}）は worktree では実行できない — ログとコードから直し、push 後の CI で確かめる。\n`,
           })
           if (!fixed) break

@@ -44,7 +44,8 @@ async function run(overrides) {
 // AC-3 の文言 pin（ciFixPrompt / 合流 prompt の両方に同じ helper で入る）
 function assertCiFixGuidance(prompt, label) {
   assert.ok(prompt.includes('`gh api repos/{owner}/{repo}/commits/<sha>/check-runs --jq '), `${label} prompt に失敗した check を REST で読む指示が無い。prompt: ${prompt}`);
-  assert.ok(prompt.includes('--log-failed'), `${label} prompt に \`gh run view <run-id> --log-failed\` の指示が無い。prompt: ${prompt}`);
+  assert.ok(prompt.includes('`gh run view --job <job-id> --log-failed`'), `${label} prompt に整数の check run id で失敗ログを取る指示が無い。prompt: ${prompt}`);
+  assert.ok(!prompt.includes('details_url'), `${label} prompt は外部の check 提供者が書ける details_url を読ませない。prompt: ${prompt}`);
   assert.ok(prompt.includes('失敗ログを取得'), `${label} prompt に失敗ログ取得の指示が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('マージ結果を検証'), `${label} prompt に「CI は base とのマージ結果を検証している」前提が無い。prompt: ${prompt}`);
   assert.ok(prompt.includes('`git fetch origin refs/pull/5/merge`') && prompt.includes('`git merge FETCH_HEAD~1`'), `${label} prompt に base の merge 指示が無い。prompt: ${prompt}`);
