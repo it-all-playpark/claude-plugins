@@ -88,7 +88,10 @@ AC が観測型（コードとテストを読むだけでは確かめられず�
 ## comment の投稿者の権限（`author_association` / `issue_author`）
 
 `author_association` は `gh` の `authorAssociation` を verbatim 転写し、`issue_author` は issue 報告者の
-login。prerun はこの 2 つで、comment の投稿者が issue 報告者本人か repo の所有者（`OWNER`）かを決定論で決め（`MEMBER` / `COLLABORATOR` は組織の member や read 権限だけの collaborator にも付き、書き込み権限を保証しないので含めない）、
+login。prerun は comment の投稿者が dev-flow を動かすアカウント（`gh api user` の login。PR を push する書き込み権限を持ち、
+dev-flow 自身の失敗の記録もこのアカウントで書く。org の repo では `MEMBER` になる）か repo の所有者（`OWNER`）かを決定論で決め
+（`MEMBER` / `COLLABORATOR` は組織の member や read 権限だけの collaborator にも付き、issue の報告者であることも公開 repo では
+誰でもなれるので、どちらも書き込み権限を保証せず含めない。login を読めなければ `ok:false`）、
 どちらでもない投稿者の comment が 1 件でもあれば、dev-flow の marker の有無によらず `uncertain` に積んで止め、
 実装役にも渡さない。
 

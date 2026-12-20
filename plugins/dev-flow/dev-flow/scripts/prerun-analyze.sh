@@ -32,10 +32,12 @@
 #                                 「後方互換を保たない API / 形式の変更: あり|なし」「既存データの変換: 要|不要」が
 #                                 2 行とも規定の値で 1 通りに読めればその値で決める（`!` marker が優先）。
 #                                 片方だけ・規定外・食い違う重複は breaking_undecided=true（breaking_change は false）
-#   権限の無い comment           → author が issue の報告者でなく、author_association が OWNER でもない comment は
-#                                 uncertain に積んで止める（dev-flow の目印付きも同じ。LLM は権限の無い人の訂正を通すことが
-#                                 あるので、投稿者の権限は決定論で見る。MEMBER / COLLABORATOR は repo への書き込み権限を
-#                                 保証しない — 組織の member や read 権限だけの collaborator も付く — ので信頼しない）
+#   権限の無い comment           → author が dev-flow を動かすアカウント（`gh api user` の login）でなく、author_association が
+#                                 OWNER でもない comment は uncertain に積んで止める（dev-flow の目印付きも同じ。LLM は権限の
+#                                 無い人の訂正を通すことがあるので、投稿者の権限は決定論で見る。MEMBER / COLLABORATOR は
+#                                 repo への書き込み権限を保証しない — 組織の member や read 権限だけの collaborator も付く —
+#                                 ので信頼しない。issue の報告者であることも書き込み権限を保証しない — 公開 repo では誰でも
+#                                 issue を立てられる — ので信頼しない）
 #   権限のある comment           → dev-flow の目印付きを除いて comments file に書き、件数を impl_comment_count に載せる
 #
 # AC の観測型判定はここでは行わない。analyze ゲート（dev-flow.js）が全 AC を AC の文面と title だけを読む分類 agent に
@@ -51,6 +53,8 @@ has_jq || { echo "jq is required" >&2; exit 127; }
 PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ANALYZE_ISSUE="$PLUGIN_ROOT/dev-flow/scripts/analyze-issue.sh"
 ISSUE_BLOCKERS="$PLUGIN_ROOT/_lib/scripts/issue-blockers.sh"
+# shellcheck source=../../_shared/scripts/gh-stdout.sh
+source "$PLUGIN_ROOT/_shared/scripts/gh-stdout.sh"
 
 ISSUE=""
 REPO=""
@@ -119,7 +123,6 @@ printf '%s' "$BLOCKERS_JSON" | jq -e 'type == "array"' >/dev/null 2>&1 \
 
 TITLE="$(printf '%s' "$CONTRACT" | jq -r '.title')"
 ISSUE_BODY="$(printf '%s' "$CONTRACT" | jq -r '.issue_body // ""')"
-ISSUE_AUTHOR="$(printf '%s' "$CONTRACT" | jq -r '.issue_author // ""')"
 # issue_updated_at は comment のファイルの時系列欄（区切りの外）に載るので、ISO 8601（UTC）の形でなければ空にする。
 # jq の ^ / $ は行頭・行末にも一致するので、文字列全体の両端は \A / \z で縛る（改行の後の命令文を通さない）
 ISSUE_UPDATED_AT="$(printf '%s' "$CONTRACT" | jq -r '.issue_updated_at | if type == "string" and test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then . else "" end')"
@@ -191,15 +194,25 @@ elif [[ "$BREAKING_KW" == "true" ]]; then
 fi
 
 # ---- comments ----
-# 権限の無い投稿者（issue の報告者でも OWNER でもない）の comment は、dev-flow の目印
+# 権限の無い投稿者（dev-flow を動かすアカウントでも OWNER でもない）の comment は、dev-flow の目印
 # （`<!-- dev-flow`）を持っていても止める — 目印は本文に書くだけで付く。権限は gh JSON から決定論で決める（空文字列・不明は
 # 一致とみなさない）。n は comment 一覧の 1 始まりの位置（人間が issue の画面で数える位置と揃える）。
+# dev-flow を動かすアカウントは PR を push する書き込み権限を持ち、dev-flow 自身の失敗の記録もこのアカウントで書く
+# （org の repo ではこのアカウントの author_association は MEMBER になるので、association では拾えない）。
+# login が取れなければ止める（取れないまま進めると、自分の記録で毎回止まるか、照合なしで通すかになる）。
+# comment が無い issue では照合する相手が無いので読まない。
 # 権限のある comment のうち目印を持たないものだけを実装役が読む file に書く（目印付きは dev-flow 自身の失敗の記録）。
 # author / author_association / created_at は uncertain の文言（wrapper と analyze-clarify に届く）に載るので、GitHub の
 # login・association の enum・ISO 8601（UTC）の形に合わないものは空にする（改行や命令文を文言に通さない）。空の author は
-# 報告者と一致しないので、形の崩れた comment は権限の無い comment として止まる。形の検査は \A / \z で文字列全体を縛る
-# （jq の ^ / $ は改行の前後にも一致し、1 行目だけが形に合えば改行の後ろが残る）。
-ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg ia "$ISSUE_AUTHOR" '
+# 実行中のアカウントと一致しないので、形の崩れた comment は権限の無い comment として止まる。形の検査は \A / \z で文字列全体を
+# 縛る（jq の ^ / $ は改行の前後にも一致し、1 行目だけが形に合えば改行の後ろが残る）。
+RUNNER_LOGIN=""
+if printf '%s' "$CONTRACT" | jq -e '(.comments // []) | length > 0' >/dev/null; then
+    RUNNER_RAW="$(gh_stdout api user)" || fail_json "dev-flow を動かすアカウントの login を読めない（gh api user）: $(printf '%s' "$RUNNER_RAW" | tr '\n' ' ')"
+    RUNNER_LOGIN="$(printf '%s' "$RUNNER_RAW" | jq -r '.login | if type == "string" and test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot\\])?\\z") then . else "" end' 2>/dev/null || true)"
+    [[ -n "$RUNNER_LOGIN" ]] || fail_json "dev-flow を動かすアカウントの login を読めない（gh api user の応答に GitHub の login の形の .login が無い）"
+fi
+ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg runner "$RUNNER_LOGIN" '
     def str: if type == "string" then . else "" end;
     def login: str | if test("\\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\\[bot\\])?\\z") then . else "" end;
     [(.comments // []) | to_entries[]
@@ -208,7 +221,7 @@ ALL_COMMENTS="$(printf '%s' "$CONTRACT" | jq -c --arg ia "$ISSUE_AUTHOR" '
           | if IN("OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", "FIRST_TIMER", "MANNEQUIN", "NONE") then . else "" end),
         created_at: (.value.created_at | str | if test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z") then . else "" end),
         body: (.value.body // "")}
-     | . + {trusted: ((.author != "" and $ia != "" and .author == $ia)
+     | . + {trusted: ((.author != "" and $runner != "" and .author == $runner)
                       or .author_association == "OWNER"),
             marker: (.body | contains("<!-- dev-flow"))}]')"
 IMPL_COMMENTS="$(printf '%s' "$ALL_COMMENTS" | jq -c '[.[] | select(.trusted and (.marker | not))]')"
@@ -218,7 +231,7 @@ IMPL_COUNT="$(printf '%s' "$IMPL_COMMENTS" | jq -r 'length')"
 while IFS= read -r LINE; do
     [[ -n "$LINE" ]] && UNCERTAIN+=("$LINE")
 done <<<"$(printf '%s' "$ALL_COMMENTS" | jq -r '.[] | select(.trusted | not)
-    | "comment #\(.n) by \(if .author == "" then "unknown" else .author end)（\(if .author_association == "" then "?" else .author_association end), \(if .created_at == "" then "?" else .created_at end)）: issue の報告者でも repo の所有者（OWNER）でもない人の comment — 報告者か repo の所有者が内容を確かめ、要件に関わるなら issue body に反映し、この comment を削除してから再実行せよ"')"
+    | "comment #\(.n) by \(if .author == "" then "unknown" else .author end)（\(if .author_association == "" then "?" else .author_association end), \(if .created_at == "" then "?" else .created_at end)）: dev-flow を動かすアカウントでも repo の所有者（OWNER）でもない人の comment — repo の所有者か dev-flow を動かす人が内容を確かめ、要件に関わるなら issue body に反映し、この comment を削除してから再実行せよ"')"
 
 # ---- comments file（実装役の入力）----
 if [[ "$IMPL_COUNT" -gt 0 ]]; then

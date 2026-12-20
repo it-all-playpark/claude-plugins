@@ -85,6 +85,11 @@ if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     echo '[]'
     exit 0
 fi
+# dev-flow を動かすアカウント（comment の投稿者の照合）は login "runner"
+if [[ "$1" == "api" && "$2" == "user" ]]; then
+    echo '{"login": "runner"}'
+    exit 0
+fi
 # issue の読み取り（analyze-issue → gh-rest.sh の GET）は、issue view 形の fixture から gh-rest-stub.sh が応答を作る
 GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE" exec bash "$GH_REST_STUB" "$@"
 STUB
@@ -1085,9 +1090,9 @@ assert_not_switched() {
     echo "$output" | jq -e '(.analyze.duration_seconds | type) == "number" and .analyze.duration_seconds >= 0'
 }
 
-@test "(16a2) analyze 段: 報告者の comment のある issue -> 実装役が読む comment の file を worktree の .devflow-tmp に書き、件数だけを返す" {
+@test "(16a2) analyze 段: dev-flow を動かすアカウントの comment のある issue -> 実装役が読む comment の file を worktree の .devflow-tmp に書き、件数だけを返す" {
     jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one", labels: [], assignees: [], milestone: null,
-            comments: [{author: {login: "reporter"}, authorAssociation: "NONE", createdAt: "2026-01-01T00:00:00Z", body: "STATE-COMMENT-MARKER"}], author: {login: "reporter"}}' \
+            comments: [{author: {login: "runner"}, authorAssociation: "MEMBER", createdAt: "2026-01-01T00:00:00Z", body: "STATE-COMMENT-MARKER"}], author: {login: "reporter"}}' \
         >"$BATS_TEST_TMPDIR/issue.json"
     export GH_STUB_FIXTURE="$BATS_TEST_TMPDIR/issue.json"
     cd "$ROOT"

@@ -16,6 +16,7 @@ setup() {
     # ---- gh stub ----
     GH_LOG="$WORK/gh.log"
     : >"$GH_LOG"
+    # `api user`（dev-flow を動かすアカウント）は login GH_STUB_RUNNER（未設定なら runner）、GH_STUB_USER_FAIL で失敗。
     # dependencies API（blocked_by）は GH_STUB_DEPS_FIXTURE（未設定なら []）、GH_STUB_DEPS_FAIL で失敗。
     # 対象 issue（#7）以外の `api repos/R/issues/N`（issue-blockers.sh の REST 読み取り）は $GH_STUB_ISSUES_DIR/N.json
     # （無ければ 404 で失敗）。#7 の `api repos/R/issues/7`（analyze-issue.sh の gh-rest.sh と issue-blockers.sh）とそのコメントは、issue view 形の GH_STUB_FIXTURE から gh-rest-stub.sh が応答を作る
@@ -27,6 +28,14 @@ printf '%s\n' "$*" >>"$GH_LOG"
 if [[ -n "${GH_STUB_FAIL:-}" ]]; then
     echo "$GH_STUB_FAIL" >&2
     exit 1
+fi
+if [[ "$1" == "api" && "$2" == "user" ]]; then
+    if [[ -n "${GH_STUB_USER_FAIL:-}" ]]; then
+        echo "$GH_STUB_USER_FAIL" >&2
+        exit 1
+    fi
+    jq -n --arg l "${GH_STUB_RUNNER-runner}" '{login: $l}'
+    exit 0
 fi
 if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     if [[ -n "${GH_STUB_DEPS_FAIL:-}" ]]; then
@@ -53,7 +62,7 @@ STUB
     STATE="$WORK/wt/.devflow-tmp/issue-comments.md"
 
     export GH_LOG GH_STUB_ISSUES_DIR
-    unset GH_STUB_DEPS_FIXTURE GH_STUB_DEPS_FAIL
+    unset GH_STUB_DEPS_FIXTURE GH_STUB_DEPS_FAIL GH_STUB_RUNNER GH_STUB_USER_FAIL
     export PATH="$WORK/bin:$PATH"
 }
 
@@ -359,13 +368,45 @@ ${decl}"
 
 # ---- comment: 権限（決定論）と実装役が読む file ----
 
-@test "権限のある comment（報告者本人 / OWNER）-> 全件を comment の file に書き、uncertain は空" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE '訂正: 30 箇所'), $(comment alice OWNER 'A')]" reporter
+@test "権限のある comment（dev-flow を動かすアカウント — org の repo では MEMBER / OWNER）-> 全件を comment の file に書き、uncertain は空" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment runner MEMBER '訂正: 30 箇所'), $(comment alice OWNER 'A')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.impl_comment_count == 2 and .uncertain == [] and .comment_count == 2'
     grep -q '訂正: 30 箇所' "$STATE"
     [ "$(grep -c '^## comment #' "$STATE")" -eq 2 ]
+    grep -qx 'api user' "$GH_LOG"
+}
+
+@test "issue の報告者本人の comment（NONE。書き込み権限を保証しない）-> uncertain に積み、実装役の file に書かない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE 'REPORTER-SAYS'), $(comment alice OWNER 'ok')]" reporter
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '(.uncertain | length) == 1 and (.uncertain[0] | test("comment #1 by reporter（NONE")) and .impl_comment_count == 1'
+    ! grep -q 'REPORTER-SAYS' "$STATE"
+}
+
+@test "dev-flow を動かすアカウントの login を読めない / login の形でない -> ok:false（照合なしで通さない）" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment runner MEMBER 'hi')]" reporter
+    export GH_STUB_USER_FAIL="HTTP 401: Bad credentials"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.reason | test("gh api user") and test("Bad credentials"))'
+    unset GH_STUB_USER_FAIL
+    export GH_STUB_RUNNER=""
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.reason | test("gh api user"))'
+    [ ! -e "$STATE" ]
+}
+
+@test "comment が無い issue では dev-flow を動かすアカウントを読まない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY"
+    export GH_STUB_USER_FAIL="HTTP 401: Bad credentials"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true'
+    ! grep -qx 'api user' "$GH_LOG"
 }
 
 @test "MEMBER / COLLABORATOR の comment（書き込み権限を保証しない）-> uncertain に積み、実装役の file に書かない" {
@@ -409,7 +450,7 @@ ${decl}"
     jq -n --arg inj "$inj" --arg body "$AC_BODY" \
         '{title: "feat: x", state: "open", body: $body, labels: [], assignees: [], milestone: null, author: {login: "reporter"},
           updatedAt: ("2026-01-02T00:00:00Z" + $inj),
-          comments: [{author: {login: "reporter"}, authorAssociation: "NONE", createdAt: "2026-01-01T00:00:00Z", body: "hi"}]}' \
+          comments: [{author: {login: "runner"}, authorAssociation: "MEMBER", createdAt: "2026-01-01T00:00:00Z", body: "hi"}]}' \
         >"$WORK/i.json"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
@@ -418,15 +459,15 @@ ${decl}"
     grep -q '^- issue の updated_at: ?' "$STATE"
 }
 
-@test "報告者が不明（issue_author 空）のとき、author が空の comment を報告者本人とみなさない" {
+@test "author が空の comment を dev-flow を動かすアカウントの comment とみなさない" {
     fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment '' NONE 'anon')]" ""
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '(.uncertain | length) == 1 and (.uncertain[0] | test("comment #1 by unknown"))'
 }
 
-@test "dev-flow の marker 付き comment: 権限のある投稿者なら実装役の file に書かず止めない" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE 'needs_clarification で中断 DEVFLOW-COMMENT-MARKER
+@test "dev-flow の marker 付き comment: dev-flow を動かすアカウント（org の repo で MEMBER）が書いたなら、報告者が別人でも実装役の file に書かず止めない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment runner MEMBER 'needs_clarification で中断 DEVFLOW-COMMENT-MARKER
 <!-- dev-flow:HOLD codes=x -->')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
@@ -448,7 +489,7 @@ ${decl}"
     body="$(node_json 'm.prPhaseFailureComment({ worktree: "/wt", branch: "b", facts: { failed_step: "push", failure_reason: "x", committed: true }, commands: ["git push origin HEAD"] })' \
         "$BATS_TEST_DIRNAME/../../_lib/pr-artifacts.mjs" | jq -r .)"
     [[ "$body" == *"PR phase で停止"* ]]
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE "$body")]" reporter
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment runner MEMBER "$body")]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.comment_count == 1 and .impl_comment_count == 0 and .uncertain == []'
@@ -475,7 +516,7 @@ ${decl}"
 }
 
 @test "dev-flow の marker 付き comment と人の comment が混ざる -> 人の comment だけを元の位置の番号で書く" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE 'DEVFLOW-COMMENT-MARKER <!-- dev-flow:AUTO -->'), $(comment alice OWNER '了解')]" reporter
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment runner MEMBER 'DEVFLOW-COMMENT-MARKER <!-- dev-flow:AUTO -->'), $(comment alice OWNER '了解')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.impl_comment_count == 1 and .uncertain == []'
@@ -497,7 +538,7 @@ ${decl}"
 }
 
 @test "breaking keyword + comments 同時 -> breaking_undecided と comment の file の両方" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY" "[$(comment reporter NONE '訂正')]" reporter
+    fixture "$WORK/i.json" "feat: migration" "$AC_BODY" "[$(comment runner MEMBER '訂正')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.breaking_undecided == true and .impl_comment_count == 1'
