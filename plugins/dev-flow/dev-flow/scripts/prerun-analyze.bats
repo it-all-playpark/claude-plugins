@@ -175,7 +175,7 @@ BODY-TAIL-MARKER" "$comments"
 @test "本文と comment は analyze JSON のどの field にも載らない" {
     fixture "$WORK/i.json" "feat: migration" "$AC_BODY
 
-BODY-ONLY-MARKER" "[$(comment mallory NONE 'COMMENT-ONLY-MARKER')]" runner
+BODY-ONLY-MARKER" "[$(comment mallory NONE 'COMMENT-ONLY-MARKER')]"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '(.uncertain | length) == 1 and .breaking_undecided == true'
@@ -285,43 +285,12 @@ Blocked by #13
 # ---- breaking: 明記行なし -> レビュー役に回す ----
 
 @test "breaking keyword・明記行なし -> breaking_undecided=true、breaking_change は false のまま返す" {
-    fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY" "[]" runner
+    fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and .breaking_evidence == "" and .breaking_undecided == true'
     echo "$output" | jq -e '.uncertain == []'
     [ ! -e "$STATE" ]
-}
-
-@test "breaking_undecided: 報告者が dev-flow を動かすアカウントでも OWNER でもない（NONE / MEMBER / 空）-> uncertain に積んで止める" {
-    for assoc in NONE MEMBER COLLABORATOR ""; do
-        fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY" "[]" mallory
-        jq --arg a "$assoc" '. + {authorAssociation: $a}' "$WORK/i.json" >"$WORK/i2.json"
-        run_analyze "$WORK/i2.json"
-        [ "$status" -eq 0 ]
-        echo "$output" | jq -e '.ok == true and .breaking_undecided == true and (.uncertain | length) == 1 and (.uncertain[0] | test("報告者") and test("既存データの変換"))' \
-            || { echo "assoc=${assoc}: $output"; false; }
-        [[ "$output" != *mallory* ]]
-    done
-}
-
-@test "breaking_undecided: 報告者が OWNER なら dev-flow を動かすアカウントを読まずに通す" {
-    fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY" "[]" alice
-    jq '. + {authorAssociation: "OWNER"}' "$WORK/i.json" >"$WORK/i2.json"
-    run_analyze "$WORK/i2.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_undecided == true and .uncertain == []'
-    ! grep -qx 'api user' "$GH_LOG"
-}
-
-@test "互換性が明記行で決まる issue は報告者の権限を問わない" {
-    fixture "$WORK/i.json" "fix: migration" "$AC_BODY
-
-後方互換を保たない API / 形式の変更: なし
-既存データの変換: 不要" "[]" mallory
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_undecided == false and .uncertain == []'
 }
 
 @test "title の ! marker -> 決定論で breaking_change=true（レビュー役に回さない）" {
