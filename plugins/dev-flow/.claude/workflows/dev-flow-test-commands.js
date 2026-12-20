@@ -8,7 +8,7 @@ export const meta = {
 
 // inline-regions-anchor: 生成区間（_lib の canonical）はこの行の後ろに続く。手書きの処理は生成区間の後ろに置く。
 // ==== BEGIN inline: _lib/stage-contract.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
-const TEST_COMMANDS_ARGS_SPEC = { worktree: 'string', base: 'string' }
+const TEST_COMMANDS_ARGS_SPEC = { plugin_root: 'string', worktree: 'string', base: 'string' }
 const TEST_COMMANDS_RESULT_SPEC = {
   source: 'string|null', status: 'string', commands: 'array|null',
   sources: 'array', commands_file: 'string|null', error: 'string|null',
@@ -41,6 +41,14 @@ function validateStageArgs(stage, args, spec) {
   const errors = stageShapeErrors(args, spec)
   if (errors.length) throw new Error(`${stage}: 引数の形が不正 — ${errors.join(' / ')}`)
   return args
+}
+
+function requirePluginRoot(stage, args) {
+  const root = args?.plugin_root
+  if (typeof root !== 'string' || !root.startsWith('/')) {
+    throw new Error(`${stage}: args.plugin_root が無い・絶対パスでない（受信: ${JSON.stringify(root ?? null)}）— SKILL.md wrapper が \${CLAUDE_PLUGIN_ROOT} を Workflow の args.plugin_root に渡す`)
+  }
+  return root
 }
 // ==== END inline: _lib/stage-contract.mjs ====
 // ==== BEGIN inline: _lib/agent-namespace.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
@@ -108,12 +116,12 @@ const TEST_COMMANDS_WRITE = {
   },
 }
 
-function testCommandsPreparePrompt(wt, base) {
-  return `次のコマンドを **先頭トークンが test-commands-prepare の bare 単文** で 1 回だけ実行し、`
+function testCommandsPreparePrompt(pluginRoot, wt, base) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/test-commands-prepare の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
     + `stdout に JSON 1 行が無い場合だけは {"ok":false,"error":"test-commands-prepare did not return JSON","source":null,"status":null,"sources":[],"commands":null,"commands_file":null,"run_dir":null,"bundle_file":null,"bundle_files":[]} を一字一句そのまま返せ:\n`
-    + `test-commands-prepare ${wt} --base ${base}`
+    + `${pluginRoot}/libexec/test-commands-prepare ${wt} --base ${base}`
 }
 
 function testCommandResolverPrompt(bundleFile) {
@@ -134,12 +142,12 @@ function testCommandResolverPrompt(bundleFile) {
     + `## Output\nStructuredOutput で {status: "resolved"|"unresolved", commands: [{dir, full_command, files_command}], sources} を返す。\n`
 }
 
-function testCommandsWritePrompt(path, arg) {
-  return `次のコマンドを **先頭トークンが test-commands-prepare の bare 単文** で 1 回だけ実行し、`
+function testCommandsWritePrompt(pluginRoot, path, arg) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/test-commands-prepare の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
     + `stdout に JSON 1 行が無い場合だけは {"ok":false,"error":"test-commands-prepare did not return JSON","commands_file":null,"record":null} を一字一句そのまま返せ:\n`
-    + `test-commands-prepare --write ${path} '${arg}'`
+    + `${pluginRoot}/libexec/test-commands-prepare --write ${path} '${arg}'`
 }
 
 function testCommandsWriteArg(record) {
@@ -282,6 +290,7 @@ function unresolvedTestCommands(source, commandsFile, error) {
 // 返り値は TEST_COMMANDS_RESULT_SPEC の形で、親が run-tests の --commands（commands_file）と終端サマリーに使う。
 // どの spawn の失敗も throw せず unresolved に倒す（解決できなかった run はテストを実行せず no_tests → HOLD になる）。
 const ARGS = validateStageArgs('dev-flow-test-commands', args, TEST_COMMANDS_ARGS_SPEC)
+const PLUGIN_ROOT = requirePluginRoot('dev-flow-test-commands', ARGS)
 const WT = ARGS.worktree
 const BASE = ARGS.base
 
@@ -294,7 +303,7 @@ async function failOpenAgent(prompt, opts) {
   }
 }
 
-const prepared = parsePreparedTestCommands(await failOpenAgent(testCommandsPreparePrompt(WT, BASE),
+const prepared = parsePreparedTestCommands(await failOpenAgent(testCommandsPreparePrompt(PLUGIN_ROOT, WT, BASE),
   { agentType: 'dev-runner-haiku', schema: TEST_COMMANDS_PREPARE, label: 'resolve-test-commands', phase: 'Setup' }))
 if (!prepared) {
   log('⚠️ テストコマンド: test-commands-prepare の応答が無い・形が不正 — 解決できなかった（run-tests は base の tests/run-*.sh だけを見る）')
@@ -328,7 +337,7 @@ if (writeArg == null) {
 let writeCheck = { ok: false, reason: '未実行' }
 for (let attempt = 1; attempt <= TEST_COMMANDS_WRITE_ATTEMPTS && !writeCheck.ok; attempt++) {
   const label = attempt === 1 ? 'resolve-test-commands-write' : `resolve-test-commands-write.retry-${attempt - 1}`
-  writeCheck = checkTestCommandsWritten(await failOpenAgent(testCommandsWritePrompt(prepared.commands_file, writeArg),
+  writeCheck = checkTestCommandsWritten(await failOpenAgent(testCommandsWritePrompt(PLUGIN_ROOT, prepared.commands_file, writeArg),
     { agentType: 'dev-runner-haiku', schema: TEST_COMMANDS_WRITE, label, phase: 'Setup' }), prepared.commands_file, resolved.record)
   if (!writeCheck.ok) log(`⚠️ テストコマンド: コマンドファイルを書けなかった（${attempt}/${TEST_COMMANDS_WRITE_ATTEMPTS} 回目: ${writeCheck.reason}）`)
 }

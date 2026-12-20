@@ -163,7 +163,7 @@ function hookDecision(prompt, tool, toolInput) {
     session_id: 's', hook_event_name: 'PreToolUse', cwd: '/tmp/wt', transcript_path: join(dir, 'session.jsonl'), agent_id: 'a1',
     agent_type: 'dev-flow:security-codex-relay', tool_name: tool, tool_input: toolInput,
   });
-  const r = spawnSync('bash', [HOOK], { input, encoding: 'utf8' });
+  const r = spawnSync('bash', [HOOK], { input, encoding: 'utf8', env: { ...process.env, CLAUDE_PLUGIN_ROOT: '/plugin' } });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout.trim() === '' ? 'allow' : JSON.parse(r.stdout).hookSpecificOutput.permissionDecision;
 }
@@ -186,11 +186,11 @@ test('[security-review][3] 各中継の prompt の最終行のコマンドと、
     ['pr-head', securityPrHeadPrompt({ pr: 5, repo: 'acme/skills' }), SECURITY_PR_HEAD_RELAY_FAILED],
     ['pr-base', securityPrBasePrompt({ base: 'release/v2', repo: 'acme/skills' }), SECURITY_PR_HEAD_RELAY_FAILED],
     ['fetch', securityPrFetchPrompt({ base: 'release/v2', pr: 5 }), SECURITY_CODEX_RUN_DONE],
-    ['scope', securityScopePrompt({ worktree: '/tmp/wt', base: 'd'.repeat(40), head: HEAD, saveDiff: true }), SECURITY_SCOPE_RELAY_FAILED],
-    ['prep', codexPrepPrompt({ reviewDir: d, headSha: HEAD, pr: 5, verifyFrom: '/tmp/x/dev-flow-security-review-Zz98Yy' }), SECURITY_CODEX_RELAY_FAILED],
+    ['scope', securityScopePrompt({ pluginRoot: '/plugin', worktree: '/tmp/wt', base: 'd'.repeat(40), head: HEAD, saveDiff: true }), SECURITY_SCOPE_RELAY_FAILED],
+    ['prep', codexPrepPrompt({ pluginRoot: '/plugin', reviewDir: d, headSha: HEAD, pr: 5, verifyFrom: '/tmp/x/dev-flow-security-review-Zz98Yy' }), SECURITY_CODEX_RELAY_FAILED],
     ['run', codexRunPrompt({ reviewDir: d }), SECURITY_CODEX_RUN_DONE],
-    ['verdict', codexVerdictPrompt({ reviewDir: d, headSha: HEAD }), SECURITY_CODEX_VERDICT_RELAY_FAILED],
-    ['issues', codexIssuesPrompt({ reviewDir: d, headSha: HEAD }), SECURITY_CODEX_RELAY_FAILED],
+    ['verdict', codexVerdictPrompt({ pluginRoot: '/plugin', reviewDir: d, headSha: HEAD }), SECURITY_CODEX_VERDICT_RELAY_FAILED],
+    ['issues', codexIssuesPrompt({ pluginRoot: '/plugin', reviewDir: d, headSha: HEAD }), SECURITY_CODEX_RELAY_FAILED],
   ]) {
     assert.ok(prompt.includes(JSON.stringify(failed)), `${name}: prompt に失敗時の JSON が無い`);
     assert.equal(hookDecision(prompt, 'Bash', { command: lastLine(prompt) }), 'allow', `${name}: prompt のコマンドを通さない`);

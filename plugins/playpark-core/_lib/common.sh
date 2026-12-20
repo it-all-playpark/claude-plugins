@@ -2,9 +2,9 @@
 # common.sh - Shared utilities for skill scripts
 # Source this file:
 #   - 同一 plugin（playpark-core）内: source "$(dirname "$0")/../../_lib/common.sh"
-#   - 他 plugin（dev-flow / playpark-skills）から: core の bin/journal を PATH 上の
-#     起点にする 3 行 locator を使う（plugin 境界を ../ で跨げないため）。
-#     詳細: README / docs/skill-creation-guide.md
+#   - 他 plugin（dev-flow / playpark-skills）から: 自 plugin の _lib/core/ にある生成コピーを SCRIPT_DIR 起点で
+#     source する（plugin 境界を ../ で跨げず、PATH にも core を探しに行かないため。コピーは
+#     tools/sync-core-copies.mjs が正本から作る）。詳細: README / docs/skill-creation-guide.md
 
 [[ -n "${_SKILL_COMMON_LOADED:-}" ]] && return 0
 _SKILL_COMMON_LOADED=1

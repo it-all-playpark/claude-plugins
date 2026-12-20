@@ -67,6 +67,9 @@ jobs:
       - name: Install dependencies
         shell: bash
         run: npm ci
+      - name: Check generated copies of playpark-core (plugins/*/_lib/core)
+        shell: bash
+        run: node tools/sync-core-copies.mjs --check
       - name: Run tests/run-node-tests.sh --strict
         shell: bash
         run: |

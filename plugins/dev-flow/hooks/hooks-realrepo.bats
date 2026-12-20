@@ -138,7 +138,6 @@ build_fixture() {
   run env \
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" \
     CLAUDE_JOURNAL_DIR="$local_journal_dir" \
-    PATH="$REPO_ROOT/plugins/playpark-core/bin:$PATH" \
     HOME="$BATS_TEST_TMPDIR/h" \
     bash -c "$cmd" </dev/null
   echo "$output"

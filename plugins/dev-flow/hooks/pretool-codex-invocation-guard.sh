@@ -13,8 +13,8 @@
 #   は形では止められないので、_lib/scripts/security-relay-bind.mjs が transcript の prompt と実 stdout で縛る。
 #   分類: incentive-structural（中継が攻撃者の文を読める限り誘導を否定できない。sunset しない）。
 #
-#   守る範囲は「PR の文に誘導された中継」まで。sandbox に残った PR のプロセスによる保存先の書き換えや PATH の前方への同名ファイルの
-#   設置は守る範囲の外（dev-flow/references/security-review.md の「守る要件と境界」）なので、パスの実体や bare 名の解決先は確かめない。
+#   守る範囲は「PR の文に誘導された中継」まで。sandbox に残った PR のプロセスによる保存先の書き換えは
+#   守る範囲の外（dev-flow/references/security-review.md の「守る要件と境界」）なので、パスの実体は確かめない。
 #
 # 判定フロー:
 #   1. 入力に `security-codex-relay` の文字列が無い → 無出力 exit 0（他の agent・メイン session の高速経路）
@@ -27,13 +27,14 @@
 #        gh api repos/<owner>/<name>/git/ref/heads/<base> --jq '{baseRefOid: .object.sha}'
 #          （REST の GET だけ。-X / -f / -F などの flag を足した形・別の path・別の jq は一致しない）
 #        git fetch origin <base> refs/pull/<pr>/head
-#        security-review-scope <W> <sha> <sha> --save-diff
-#        security-review-codex-prep <D> <sha> <pr>[ --verify-from <D>]
+#        <L>/security-review-scope <W> <sha> <sha> --save-diff
+#        <L>/security-review-codex-prep <D> <sha> <pr>[ --verify-from <D>]
 #        codex exec -s read-only --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check -C <D>/cwd
 #          -c web_search="disabled" -c model_reasoning_effort="medium" --disable shell_tool --disable unified_exec --disable apps --disable browser_use --disable computer_use
 #          -c model_instructions_file=<D>/prompt.md --output-schema <D>/schema.json -o <D>/result.json "<固定文>"
 #        （codex は実際は 1 行。_lib/security-review.mjs の codexSecurityReviewCommand と同じ — 起動形を変えるときは両方を同時に変える）
-#        security-review-codex-result <D> <sha>[ --issues]
+#        <L>/security-review-codex-result <D> <sha>[ --issues]
+#      <L> はこの plugin の `${CLAUDE_PLUGIN_ROOT}/libexec`（絶対パスの完全一致。bare 名・相対パス・別の場所の同名ファイルは一致しない）。
 #      <D> は basename が dev-flow-security-review-XXXXXX の、`.` / `..` の要素を持たない [A-Za-z0-9._-] だけの絶対パス。
 #      <W> は `.` / `..` の要素を持たない [A-Za-z0-9._-] だけの絶対パス、<base> は同じ文字の `/` 区切り。
 #      <sha> は 40 桁の hex、<pr> は数字
@@ -119,7 +120,15 @@ CMD=$(jq -r '.tool_input.command | if type == "string" and (test("\n") | not) th
 
 ALLOWED="security-codex-relay は prompt が指定した固定のコマンドだけを一字一句そのまま実行できる"
 
-if [[ $CMD =~ $SCOPE_RE ]]; then
+# plugin の実行物（security-review-scope / -codex-prep / -codex-result）は、この plugin の libexec/ の絶対パスと完全に一致する
+# 先頭トークンだけを通す（bare 名・相対パス・別の場所の同名ファイルはどの形にも一致しない）。接頭辞を外した残りを固定形と照合する。
+# plugin の場所が分からなければ LIBEXEC_CMD は空のままで、3 形とも一致しない
+LIBEXEC_CMD=""
+if [[ ${CLAUDE_PLUGIN_ROOT:-} == /* && $CMD == "${CLAUDE_PLUGIN_ROOT}/libexec/"* ]]; then
+  LIBEXEC_CMD=${CMD#"${CLAUDE_PLUGIN_ROOT}/libexec/"}
+fi
+
+if [[ $LIBEXEC_CMD =~ $SCOPE_RE ]]; then
   plain_path "${BASH_REMATCH[1]}" || emit_deny "$ALLOWED"
   bind
 fi
@@ -136,13 +145,13 @@ if [[ $CMD =~ $FETCH_RE ]]; then
   bind
 fi
 
-if [[ $CMD =~ $PREP_RE ]]; then
+if [[ $LIBEXEC_CMD =~ $PREP_RE ]]; then
   plain_path "${BASH_REMATCH[1]}" || emit_deny "$ALLOWED"
   [[ -z ${BASH_REMATCH[4]} ]] || plain_path "${BASH_REMATCH[4]}" || emit_deny "$ALLOWED"
   bind
 fi
 
-if [[ $CMD =~ $RESULT_RE ]]; then
+if [[ $LIBEXEC_CMD =~ $RESULT_RE ]]; then
   plain_path "${BASH_REMATCH[1]}" || emit_deny "$ALLOWED"
   bind
 fi

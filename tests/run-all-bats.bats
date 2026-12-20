@@ -207,7 +207,7 @@ write_weighted_fixture() {
 # fixture repo:
 #   plugins/x/scripts/direct.bats  本文に direct.mjs を含む（ok）
 #   plugins/x/scripts/other.bats   どの変更ファイル名も含まない（ok / leak は各テストで選ぶ）
-#   plugins/x/bin/via-bin         via-bin.mjs を名前で呼ぶ shell 側ファイル
+#   plugins/x/libexec/via-libexec         via-libexec.mjs を名前で呼ぶ shell 側ファイル
 #   plugins/x/hooks/guard.sh       guide-ref.md を名前で読む shell 側ファイル
 
 write_ref_fixture() {
@@ -215,15 +215,15 @@ write_ref_fixture() {
 }
 
 setup_selection_repo() {
-    mkdir -p "$FIXTURE/plugins/x/scripts" "$FIXTURE/plugins/x/bin" "$FIXTURE/plugins/x/hooks"
+    mkdir -p "$FIXTURE/plugins/x/scripts" "$FIXTURE/plugins/x/libexec" "$FIXTURE/plugins/x/hooks"
     write_ref_fixture "$FIXTURE/plugins/x/scripts/direct.bats" "direct.mjs"
     if [[ "${1:-ok}" == leak ]]; then
         write_leak_fixture "$FIXTURE/plugins/x/scripts/other.bats"
     else
         write_ok_fixture "$FIXTURE/plugins/x/scripts/other.bats"
     fi
-    printf '#!/usr/bin/env bash\nexec node "$(dirname "$0")/../scripts/via-bin.mjs" "$@"\n' \
-        > "$FIXTURE/plugins/x/bin/via-bin"
+    printf '#!/usr/bin/env bash\nexec node "$(dirname "$0")/../scripts/via-libexec.mjs" "$@"\n' \
+        > "$FIXTURE/plugins/x/libexec/via-libexec"
     printf '#!/usr/bin/env bash\ncat "$(dirname "$0")/guide-ref.md"\n' > "$FIXTURE/plugins/x/hooks/guard.sh"
     CHANGED="$BATS_TEST_TMPDIR/changed.txt"
 }
@@ -295,7 +295,7 @@ assert_full_run() {
 @test "selection: .mjs/.js/.md 以外の拡張子（.bats/.json/.jsonl/拡張子なし）は全件" {
     setup_selection_repo
 
-    for p in plugins/x/scripts/direct.bats plugins/x/data.json plugins/x/log.jsonl plugins/x/bin/via-bin; do
+    for p in plugins/x/scripts/direct.bats plugins/x/data.json plugins/x/log.jsonl plugins/x/libexec/via-libexec; do
         write_changed "$p"
         DEVFLOW_CHANGED_FILES="$CHANGED" run bash "$FIXTURE/tests/run-all-bats.sh"
         assert_full_run
@@ -325,12 +325,12 @@ assert_full_run() {
 
 @test "selection: shell 側（bin/・hooks/・*.sh）から basename で参照される .mjs/.md は全件" {
     setup_selection_repo
-    write_changed "plugins/x/scripts/via-bin.mjs"
+    write_changed "plugins/x/scripts/via-libexec.mjs"
 
     DEVFLOW_CHANGED_FILES="$CHANGED" run bash "$FIXTURE/tests/run-all-bats.sh"
 
     assert_full_run
-    [[ "$output" == *"Selection: all (plugins/x/scripts/via-bin.mjs: basename referenced by shell-side file plugins/x/bin/via-bin)"* ]]
+    [[ "$output" == *"Selection: all (plugins/x/scripts/via-libexec.mjs: basename referenced by shell-side file plugins/x/libexec/via-libexec)"* ]]
 
     write_changed "plugins/x/hooks/guide-ref.md"
     DEVFLOW_CHANGED_FILES="$CHANGED" run bash "$FIXTURE/tests/run-all-bats.sh"

@@ -512,35 +512,33 @@ done
 }
 
 # --------------------------------------------------------------------------
-# plugin cache mode: PATH に journal が無くても、
-# <cache>/<marketplace>/playpark-core/<version>/journal/scripts/journal.sh の最新版へ流す
+# payload の journal_sh が実行できる絶対パスでないとき（PATH に journal は無い）、hook は自分の plugin の
+# libexec/journal へ流す。別の場所（隣の plugin・PATH）の journal は探さない
 # --------------------------------------------------------------------------
 {
   tmpd=$(make_tmpdir)
-  cache="${tmpd}/cache/playpark"
-  mkdir -p "${cache}/dev-flow/aaa111/hooks" "${tmpd}/journal/pending"
-  cp "$HOOK" "${cache}/dev-flow/aaa111/hooks/stop-devflow-telemetry.sh"
-  for v in old000 new999; do
-    mkdir -p "${cache}/playpark-core/${v}/journal/scripts"
-    make_stub_journal "${cache}/playpark-core/${v}/journal/scripts/journal.sh" "${tmpd}/capture-${v}.txt" 0
-  done
-  touch -t 202001010000 "${cache}/playpark-core/old000/journal/scripts/journal.sh"
-  make_handoff "${tmpd}/journal/pending" "cache.json" '.journal_sh = "journal"'
+  plugin="${tmpd}/plugins/dev-flow"
+  mkdir -p "${plugin}/hooks" "${plugin}/libexec" "${tmpd}/plugins/playpark-core/libexec" "${tmpd}/pathbin" "${tmpd}/journal/pending"
+  cp "$HOOK" "${plugin}/hooks/stop-devflow-telemetry.sh"
+  make_stub_journal "${plugin}/libexec/journal" "${tmpd}/capture-own.txt" 0
+  make_stub_journal "${tmpd}/plugins/playpark-core/libexec/journal" "${tmpd}/capture-sibling.txt" 0
+  make_stub_journal "${tmpd}/pathbin/journal" "${tmpd}/capture-path.txt" 0
+  make_handoff "${tmpd}/journal/pending" "own.json" '.journal_sh = "journal"'
 
   jq_dir="$(dirname "$(command -v jq)")"
   RUN_EXIT=0
-  RUN_OUT=$(env "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" "PATH=${jq_dir}:/usr/bin:/bin" \
-    bash "${cache}/dev-flow/aaa111/hooks/stop-devflow-telemetry.sh" </dev/null 2>&1) || RUN_EXIT=$?
+  RUN_OUT=$(env "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" "PATH=${tmpd}/pathbin:${jq_dir}:/usr/bin:/bin" \
+    bash "${plugin}/hooks/stop-devflow-telemetry.sh" </dev/null 2>&1) || RUN_EXIT=$?
 
-  if [[ $RUN_EXIT -eq 0 && -s "${tmpd}/capture-new999.txt" && ! -s "${tmpd}/capture-old000.txt" ]]; then
-    pass "cache_mode_resolves_newest_playpark_core_journal"
+  if [[ $RUN_EXIT -eq 0 && -s "${tmpd}/capture-own.txt" && ! -s "${tmpd}/capture-sibling.txt" && ! -s "${tmpd}/capture-path.txt" ]]; then
+    pass "own_libexec_journal_used_when_payload_path_not_executable"
   else
-    fail "cache_mode_resolves_newest_playpark_core_journal" "exit=${RUN_EXIT} new=$(cat "${tmpd}/capture-new999.txt" 2>/dev/null) old=$(cat "${tmpd}/capture-old000.txt" 2>/dev/null) log=$(cat "${tmpd}/.claude/logs/stop-devflow-telemetry.log" 2>/dev/null)"
+    fail "own_libexec_journal_used_when_payload_path_not_executable" "exit=${RUN_EXIT} own=$(cat "${tmpd}/capture-own.txt" 2>/dev/null) sibling=$(cat "${tmpd}/capture-sibling.txt" 2>/dev/null) path=$(cat "${tmpd}/capture-path.txt" 2>/dev/null) log=$(cat "${tmpd}/.claude/logs/stop-devflow-telemetry.log" 2>/dev/null)"
   fi
-  if [[ ! -e "${tmpd}/journal/pending/cache.json" ]]; then
-    pass "cache_mode_handoff_flushed"
+  if [[ ! -e "${tmpd}/journal/pending/own.json" ]]; then
+    pass "own_libexec_journal_handoff_flushed"
   else
-    fail "cache_mode_handoff_flushed" "pending handoff should be removed after flush"
+    fail "own_libexec_journal_handoff_flushed" "pending handoff should be removed after flush"
   fi
   rm -rf "$tmpd"
 }

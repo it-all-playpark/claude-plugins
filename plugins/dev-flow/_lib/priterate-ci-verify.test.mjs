@@ -50,10 +50,10 @@ test('[ci-verify] success: round の CI 判定から e2e を外し、LGTM 後の
   assert.ok(roundCi.prompt.includes(`--exclude 'e2e'`), `round の CI 判定は e2e を外す: ${roundCi.prompt}`);
   const v = verifyCalls(calls);
   assert.deepEqual(v.map((c) => c.label), ['ci-verify#1.1', 'ci-verify#1.2']);
-  assert.equal(v[0].prompt, ciVerifyPrompt({ pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: 0 }));
-  assert.equal(v[1].prompt, ciVerifyPrompt({ pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS }));
-  assert.ok(v[1].prompt.endsWith(`\n${checkCiCommand({ pr: 5, repo: 'acme/skills', only: ['e2e'], wait: CI_VERIFY_POLL_SECONDS })}`), v[1].prompt);
-  assert.ok(v[0].prompt.endsWith(`\n${checkCiCommand({ pr: 5, repo: 'acme/skills', only: ['e2e'] })}`), '1 回目の poll は待たない');
+  assert.equal(v[0].prompt, ciVerifyPrompt({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: 0 }));
+  assert.equal(v[1].prompt, ciVerifyPrompt({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS }));
+  assert.ok(v[1].prompt.endsWith(`\n${checkCiCommand({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', only: ['e2e'], wait: CI_VERIFY_POLL_SECONDS })}`), v[1].prompt);
+  assert.ok(v[0].prompt.endsWith(`\n${checkCiCommand({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', only: ['e2e'] })}`), '1 回目の poll は待たない');
   for (const c of v) assert.equal(JSON.stringify(c.schema), JSON.stringify(CI_RELAY_STDOUT), `${c.label} の schema は canonical の CI_RELAY_STDOUT であるべき`);
   assert.equal(calls.filter((c) => c.label.startsWith('fix#')).length, 0);
 });
@@ -146,7 +146,7 @@ for (const [name, response] of [
 }
 
 test('[ci-verify] ci_verify を渡さない run は ci-verify を起動せず、round の CI 判定も check を外さない', async () => {
-  const { result, calls } = await run({}, '5');
+  const { result, calls } = await run({}, { pr: '5' });
   assert.equal(result.status, 'lgtm');
   assert.equal(verifyCalls(calls).length, 0);
   assert.equal('ci_verify' in result, false);

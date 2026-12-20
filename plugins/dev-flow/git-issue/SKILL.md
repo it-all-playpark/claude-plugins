@@ -239,7 +239,7 @@ AC 節と閉じたコードフェンスの中身を除いた本文の文章は 4
 After the body file is written, run the shared AC contract lint against it:
 
 ```bash
-ac-lint /tmp/git-issue-body.md
+${CLAUDE_PLUGIN_ROOT}/libexec/ac-lint /tmp/git-issue-body.md
 ```
 
 stdout は 1 行 JSON `{"ok":true,"verdict":"t1|t2|non_compliant",...}`、exit code は `0` = t1/t2、
@@ -336,18 +336,17 @@ python3 ${CLAUDE_PLUGIN_ROOT}/git-issue/scripts/create_issue.py \
 Run（Phase 6 で起票した agent issue の番号を起票順に全部渡す。human issue は渡さない）:
 
 ```bash
-dev-flow-ready-set [--repo owner/repo] --with-in-flight <M1> <M2> ...
+${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-ready-set [--repo owner/repo] --with-in-flight <M1> <M2> ...
 ```
 
-- bare 名を先頭トークンにして実行する（`cd` / env 前置・パイプ・リダイレクトを付けない。plugin の `bin/` は
-  PATH 上の bare 名で解決する）
+- 上の絶対パスを先頭トークンにして実行する（`cd` / env 前置・パイプ・リダイレクトを付けない）
 - in_flight の判定はカレントの git repo の local branch / worktree を読むので、対象 repo の作業ツリーの中で
   実行する。カレントが対象 repo でなければ実行せず、上のコマンドを `## Launch Order` に載せて人間に渡す
 - `--dry-run` では issue 番号が無いので実行しない（`## Launch Order` は `- Dry-run: 起票後に判定`）
 - 出力が `{"ok":false,...}` なら起票は成功のまま扱い、`error` と上のコマンドを `## Launch Order` に載せる
   （失敗した判定を launch として見せない）
 
-stdout の 1 行 JSON を `## Launch Order` へ写す規則は `references/output-contract.md`。
+stdout の 1 行 JSON を `## Launch Order` へ写す規則は `references/output-contract.md`（中の `<plugin_root>` はこの plugin の場所 `${CLAUDE_PLUGIN_ROOT}`）。
 
 続けて、起票した issue 間の依存を `dep_graph.py` で Mermaid の図に組み、Output Contract の `## 依存グラフ` に載せる
 （図は手で書かない）。Phase 6 で起票した全 issue（human issue と agent issue）の番号・タイトルと、`--blocked-by` に
@@ -436,10 +435,10 @@ On completion, log execution to journal:
 
 ```bash
 # On success
-journal log git-issue success \
+${CLAUDE_PLUGIN_ROOT}/libexec/journal log git-issue success \
   --duration-turns $TURNS
 
 # On failure
-journal log git-issue failure \
+${CLAUDE_PLUGIN_ROOT}/libexec/journal log git-issue failure \
   --error-category <category> --error-msg "<message>"
 ```

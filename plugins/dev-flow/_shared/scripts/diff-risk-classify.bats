@@ -43,14 +43,7 @@ setup() {
     REPO="$(mktemp -d)"
     cp -R "$TEMPLATE_REPO/." "$REPO/"
 
-    # CORE_BIN_DIR: common.sh locator (issue #571) resolves playpark-core's
-    # _lib/common.sh via `dirname "$(command -v journal)")/../_lib`, which only
-    # works if `journal` is found at its *real* location (not a symlink into a
-    # scratch dir -- dirname on a symlink resolves to the symlink's own
-    # directory, not the target's). Appended (not symlinked into FAKE_BIN) so
-    # jq remains absent for the has_jq==false fallback-path tests.
     PLUGIN_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-    CORE_BIN_DIR="$PLUGIN_ROOT/../playpark-core/bin"
 }
 
 teardown() {
@@ -384,7 +377,7 @@ assert_hit() {
     mkdir -p "$REPO/src"
     printf 'const x = eval(userInput);\n' > "$REPO/src/wt-only.ts"
 
-    run bash -c "cd '$REPO' && PATH='$STUB_BIN':\"\$PATH\" '$SCRIPT' --working-tree '$BASE'"
+    run bash -c "cd '$REPO' && DEVFLOW_VERIFY_SNAPSHOT='$STUB_BIN/verify-snapshot' '$SCRIPT' --working-tree '$BASE'"
     rm -rf "$STUB_BIN"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '.ok == true and .hits == [{file: "src/snap.ts", class: "public-api", severity: "critical"}]'
@@ -396,7 +389,7 @@ assert_hit() {
     chmod +x "$STUB_BIN/verify-snapshot"
     printf 'const x = eval(userInput);\n' > "$REPO/danger.ts"
 
-    run bash -c "cd '$REPO' && PATH='$STUB_BIN':\"\$PATH\" '$SCRIPT' --working-tree '$BASE'"
+    run bash -c "cd '$REPO' && DEVFLOW_VERIFY_SNAPSHOT='$STUB_BIN/verify-snapshot' '$SCRIPT' --working-tree '$BASE'"
     rm -rf "$STUB_BIN"
     [ "$status" -ne 0 ]
     printf '%s\n' "$output" | jq -e '.ok == false and .hits == []'
@@ -925,7 +918,7 @@ assert_hit() {
     run bash -c "PATH='$FAKE_BIN' command -v jq"
     [ "$status" -ne 0 ]
 
-    run bash -c "cd '$REPO' && PATH='$FAKE_BIN:$CORE_BIN_DIR' '$SCRIPT' '$BASE'"
+    run bash -c "cd '$REPO' && PATH='$FAKE_BIN' '$SCRIPT' '$BASE'"
     [ "$status" -eq 0 ]
     [[ "$output" == *'"class":"test-weakening"'* ]]
     [[ "$output" == *'"pattern":"skip"'* ]]
@@ -939,7 +932,7 @@ assert_hit() {
     git -C "$REPO" add -A
     git -C "$REPO" commit -q -m change
 
-    run bash -c "cd '$REPO' && PATH='$FAKE_BIN:$CORE_BIN_DIR' '$SCRIPT' '$BASE'"
+    run bash -c "cd '$REPO' && PATH='$FAKE_BIN' '$SCRIPT' '$BASE'"
     [ "$status" -eq 0 ]
     [[ "$output" == *'"class":"auth"'* ]]
     [[ "$output" != *'"pattern"'* ]]

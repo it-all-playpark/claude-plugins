@@ -26,7 +26,7 @@ const prIterateSrc = readFileSync(join(here, '..', '.claude/workflows/pr-iterate
 
 const SECTIONS = ['## Objective', '## Output format', '## Tools', '## Boundary', '## Token cap'];
 
-async function fixPromptOf(overrides, args = '5') {
+async function fixPromptOf(overrides, args = { pr: 5 }) {
   const { ctx, calls } = makePrIterateSandbox({ overrides, args });
   const { error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assertNoCrash(error, 'fix-prompt-contract');
@@ -86,9 +86,9 @@ test('[fix-prompt-contract] (b) ci_gate の fix#1 prompt も同じ 5 要素と B
 
 // push は pr-push の start / wait だけで行い、Bash timeout: 600000 指定・run_in_background 禁止
 const PUSH_LOG = prPushLogPath('/tmp/wt');
-const WAIT_COMMAND = `pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`;
+const WAIT_COMMAND = `/plugin/libexec/pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`;
 function assertPushRule(prompt, label) {
-  assert.ok(prompt.includes(`\`pr-push start ${PUSH_LOG}\` → \`${WAIT_COMMAND}\``), `${label}: push の start / wait が無い: ${prompt}`);
+  assert.ok(prompt.includes(`\`/plugin/libexec/pr-push start ${PUSH_LOG}\` → \`${WAIT_COMMAND}\``), `${label}: push の start / wait が無い: ${prompt}`);
   assert.ok(prompt.includes('git の push サブコマンドを直接実行しない'), `${label}: pr-push 以外で push させない指示が無い`);
   assert.ok(prompt.includes('Bash tool の `timeout: 600000` を指定して実行'), `${label}: timeout: 600000 指定が無い: ${prompt}`);
   assert.ok(prompt.includes('`run_in_background` は使わない（禁止）'), `${label}: run_in_background 禁止が無い`);
@@ -122,7 +122,7 @@ test('[fix-prompt-contract] (d) AC-4: fix_loop / ci_gate の fix#1 prompt は ru
 
 test('[fix-prompt-contract] (d) AC-4: agents/pr-fixer.md も running の間 pr-push wait を繰り返し、push を再発行しないと指示する', () => {
   const agentDoc = readFileSync(join(here, '..', 'agents', 'pr-fixer.md'), 'utf8');
-  assert.ok(agentDoc.includes('`running` の間は `pr-push wait` を繰り返し、push を再発行しない'), agentDoc);
+  assert.ok(agentDoc.includes('`running` の間は `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait` を繰り返し、push を再発行しない'), agentDoc);
   assert.ok(agentDoc.includes('`failed` は `tail` と log を読み、'), agentDoc);
   // agent 定義の出力 schema は fix prompt の Output format と同じフィールドを指す（issue #1289）
   assert.ok(agentDoc.includes('（`{applied, files, summary, deferred_security_ids}`）に厳密に従う'), agentDoc);
@@ -181,7 +181,7 @@ test('[fix-prompt-contract] (f) AC がある run の security review の指摘�
   assertFiveElements(withAc, 'security fix with AC');
 
   // AC が無い・空の run（単体の /pr-iterate）は security の指摘を含む fix でも入れない
-  for (const args of ['5', { pr: '5', acceptance_criteria: [] }]) {
+  for (const args of [{ pr: '5' }, { pr: '5', acceptance_criteria: [] }]) {
     const noAc = await fixPromptOf(SECURITY_FINDING, args);
     assert.ok(noAc.includes('security review の指摘の直し方:'), `${JSON.stringify(args)}: security の指摘を含む fix#1 ではない`);
     assert.ok(!noAc.includes('受入条件'), `${JSON.stringify(args)}: AC の無い run の fix#1 に AC の区間が入っている`);
@@ -224,7 +224,7 @@ test('[fix-prompt-contract] (g) visual_snapshots の宣言がある run の fix#
     assertFiveElements(withDecl, `${label} with visual_snapshots`);
 
     // 宣言が無い run（引数に無い・null）の fix#1 には入れない
-    for (const args of ['5', { pr: '5', visual_snapshots: null }]) {
+    for (const args of [{ pr: '5' }, { pr: '5', visual_snapshots: null }]) {
       const noDecl = await fixPromptOf(overrides, args);
       assert.ok(!noDecl.includes('撮影シナリオ'), `${label} ${JSON.stringify(args)}: 宣言の無い run の fix#1 に撮影シナリオの指示が入っている: ${noDecl}`);
       assert.ok(!noDecl.includes('visual_snapshots'), `${label} ${JSON.stringify(args)}: 宣言の無い run の fix#1 に visual_snapshots の注記が入っている`);

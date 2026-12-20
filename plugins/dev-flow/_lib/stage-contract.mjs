@@ -14,7 +14,7 @@
 // dev-flow-test-commands.js（テストコマンドの解決。issue #1278）の引数と返り値。返り値はコマンドファイルの中身
 // （_lib/test-commands.mjs）に commands_file（run-tests の --commands。解決できなければ null もある）と error を足したもの。
 // dev-flow は Setup で 1 回だけ起動し、返り値を test_commands として pr-iterate / finalize へ渡す。
-export const TEST_COMMANDS_ARGS_SPEC = { worktree: 'string', base: 'string' }
+export const TEST_COMMANDS_ARGS_SPEC = { plugin_root: 'string', worktree: 'string', base: 'string' }
 export const TEST_COMMANDS_RESULT_SPEC = {
   source: 'string|null', status: 'string', commands: 'array|null',
   sources: 'array', commands_file: 'string|null', error: 'string|null',
@@ -23,6 +23,7 @@ export const TEST_COMMANDS_RESULT_SPEC = {
 // dev-flow-evaluate.js（Diff triage）の引数。
 // state は Validate までの state をそのまま渡す（ledger・shape・security review の対象判定は子が決める）。
 export const EVALUATE_ARGS_SPEC = {
+  plugin_root: 'string',
   base: 'string',
   worktree: 'string',
   gate_policy: 'string',
@@ -53,6 +54,7 @@ export const EVALUATE_RESULT_SPEC = {
 // dev-flow-finalize.js（pr-iterate の後の Final reconcile・Merge tier・終端サマリー）の引数。
 // state は Implement〜PR の state をそのまま渡す（子は Final reconcile と merge-tier-facts を自分で取り直す）。
 export const FINALIZE_ARGS_SPEC = {
+  plugin_root: 'string',
   issue: 'string',
   repo: 'string|null',
   base: 'string',
@@ -116,4 +118,17 @@ export function validateStageArgs(stage, args, spec) {
   const errors = stageShapeErrors(args, spec)
   if (errors.length) throw new Error(`${stage}: 引数の形が不正 — ${errors.join(' / ')}`)
   return args
+}
+
+// plugin の場所（args.plugin_root）。workflow script は自分の plugin がどこに置かれたかを知らず、plugin の実行物は PATH に
+// 載らない（top-level bin/ を持つ plugin は claude.ai の配布に載らない）ので、SKILL.md wrapper が `${CLAUDE_PLUGIN_ROOT}` を
+// args.plugin_root で渡し、prompt は実行物を `<plugin_root>/libexec/<name>` の絶対パスで書く。dev-flow は nested に起動する
+// workflow へ同じ値を引数で渡す。無い・絶対パスでないなら throw する（bare 名や相対パスの prompt を組んで進めない —
+// hook は自分の plugin の libexec/ の絶対パスと完全に一致する先頭トークンだけを通す）。
+export function requirePluginRoot(stage, args) {
+  const root = args?.plugin_root
+  if (typeof root !== 'string' || !root.startsWith('/')) {
+    throw new Error(`${stage}: args.plugin_root が無い・絶対パスでない（受信: ${JSON.stringify(root ?? null)}）— SKILL.md wrapper が \${CLAUDE_PLUGIN_ROOT} を Workflow の args.plugin_root に渡す`)
+  }
+  return root
 }

@@ -1,5 +1,5 @@
 // security-review-codex-result.mjs - Codex 経路の security review（issue #1087）の結果ファイルを読んで判定する CLI。
-// bin/security-review-codex-result（_shared/scripts/security-review-codex-result.sh 経由）から呼ぶ。
+// libexec/security-review-codex-result（_shared/scripts/security-review-codex-result.sh 経由）から呼ぶ。
 // 判定の規則は _lib/security-review.mjs の codexResultVerdict（schema 適合 + securityReviewVerdict と同じ規則）の 1 か所に置く。
 //
 // Usage: node security-review-codex-result.mjs <review_dir> <head_sha> [--issues]

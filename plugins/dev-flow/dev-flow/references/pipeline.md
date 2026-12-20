@@ -40,7 +40,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 - `agent()` の agentType は `nsAgentOpts()`（`_lib/agent-namespace.mjs`）でだけ namespace を付ける。判断系 leaf は `agents/` の subagent
 - model・effort は subagent の frontmatter で決め、call site は opts で渡さない。例外は Validate の green-fix の sonnet だけ
   （`_lib/impl-model-default.test.mjs`・`_lib/agent-frontmatter.test.mjs` が pin）。割り当ての判断は `capability-bound.md`
-- 決定論処理は `bin/` の bare 名の script を dev-runner 系 subagent に実行させる（exec-proxy。`exec-proxy.md`）
+- 決定論処理は `<plugin_root>/libexec/` の script を dev-runner 系 subagent に実行させる（`exec-proxy.md`）
 - worktree の後片付けは `_shared/scripts/worktree-teardown.sh`。merge は常に人間
 
 ## Setup
@@ -48,7 +48,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 - **判定**: wrapper（`dev-flow/SKILL.md`）が `dev-flow-prerun --issue <N> --worktree <path>` で base 解決・worktree の作成/再利用・
   起点検証・書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の決定論 parse + Jev 有界判定）・
   framework 検出を済ませ、別の Bash 呼び出しの `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` で deps を入れる
-  （install は repo の任意コードを走らせるので prerun の子にしない）。`EnterWorktree` → `Workflow({ args: { issue, setup } })` の順で起動し、
+  （install は repo の任意コードを走らせるので prerun の子にしない）。`EnterWorktree` → `Workflow({ args: {issue, plugin_root, setup} })` の順で起動し、
   Setup は `args.setup` を検証して REQ を組み、次を順に行う:
   - blocked_by ゲート — `args.setup.analyze.blockers` に open な issue が 1 つでもあれば止める
   - analyze ゲート — AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC。引いたときだけ missing_context を書く

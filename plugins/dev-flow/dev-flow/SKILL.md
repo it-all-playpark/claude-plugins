@@ -44,10 +44,10 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    ハイフン区切りにした slug（`^[a-z0-9]+(-[a-z0-9]+)*$`・40 文字以内。例: 「ログインのタイムアウトを直す」→
    `fix-login-timeout`）を自分で作る（subagent は起動しない。タイトルが日本語でも訳して作る）。
    次に今の cwd（launch dir。リポジトリルートか、その worktree）で Bash 1 コマンドとして
-   `dev-flow-prerun --issue <N> --worktree <手順1で決めた絶対パス> --slug <slug>` を実行する（`args.base` を
+   `${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-prerun --issue <N> --worktree <手順1で決めた絶対パス> --slug <slug>` を実行する（`args.base` を
    明示する場合のみ `--base <ref>` を付ける）。`--slug` は書式に `{slug}` があり新しいブランチ名を作るときだけ使われ、
    書式に `{slug}` が無い・書式に合う既存ブランチを使うときは無視される。前置形（`cd X && ...` / `VAR=x ...` /
-   `bash <path>` 等）は使わず、bare 名を先頭トークンにする。stdout の JSON 1 行で分岐する
+   `bash <path>` 等）は使わず、上の絶対パス（`${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-prerun`）を先頭トークンにする。stdout の JSON 1 行で分岐する
    （`{ok, issue, base, worktree, worktree_status, worktree_registered?, stack, analyze, epoch, ...}`）。
    `dev-flow-prerun` は base 解決・使う worktree と作業ブランチの判定・起点一致検証を行い、worktree は作らない
    （worktree を作る・消す・prune する git コマンドを呼ばない）。cwd が使う worktree の中でなければ、worktree の中には何も書かず
@@ -56,7 +56,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `worktree-<ディレクトリ名>`（未コミットの変更が無いもの）を作業ブランチへ `git switch` で付け替え（新しい branch は
    `origin/<base>` から track なしで作り、local の既存 branch はそのまま switch する。`worktree-<ディレクトリ名>` の branch は
    消さずに残る）、独自コミット・未コミット変更の無い再利用 worktree は base へ fast-forward し、worktree 直下への
-   書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の
+   書き込み probe・`.devflow-tmp` の clean・issue analyze（`${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue --contract` の
    決定論 parse + Jev 有界判定）・framework 検出まで 1 コマンドで行い、`ok:true` なら同じ JSON を
    `<worktree>/.devflow-tmp/prerun-setup.json` にも書く。deps install はしない（手順4）。
    repo 設定（`"dev-flow"` の `ci_verify` / `local_verify` / `visual_snapshots` / `pr_title_format` / `security_reviewer` / `branch_format`）は、すべて
@@ -138,8 +138,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    入ったら、手順2 の `dev-flow-prerun` を**同じ引数で**もう一度実行し、その出力で手順2 の分岐をやり直す
    （2 回目は cwd が worktree の中なので `enter_required` は返らない。返ったら出力を人間に報告して停止する）。
 
-4. **deps install**: 手順2 とは**別の** Bash 呼び出しで、bare 名を先頭トークンにして
-   `ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json` を 1 回実行する
+4. **deps install**: 手順2 とは**別の** Bash 呼び出しで、次の絶対パスを先頭トークンにして
+   `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json` を 1 回実行する
    （前置形は使わない。手順2 のコマンドに `&&` / `;` / パイプで繋がない）。stdout の JSON 1 行が prerun の出力に
    `deps`（`{ok, note}`）と `epoch_end`（install 完了後の時刻）を足し、`hooks_not_running` を install 後の状態で
    上書きした **setup** で、手順5 にこれを渡す。
@@ -148,8 +148,9 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    （run 内で implementer への警告になる）。exit 2（stdout 空）は setup ファイルが読めない場合で、
    stderr を verbatim で人間に報告して停止する。
 
-5. **Workflow 起動**: `Workflow({ name: 'dev-flow:dev-flow-run', args: { issue: <N>, setup: <手順4の
-   stdout JSON を parse した object> } })`。`setup` は加工・要約・キー削除をせずそのまま渡す（手順2 の
+5. **Workflow 起動**: `Workflow({ name: 'dev-flow:dev-flow-run', args: { issue: <N>, plugin_root: '${CLAUDE_PLUGIN_ROOT}', setup: <手順4の
+   stdout JSON を parse した object> } })`。`plugin_root` は dev-flow plugin の場所の絶対パスで、上の値をそのまま渡す
+   （workflow は実行物を `<plugin_root>/libexec/<name>` で呼ぶ。無い・相対パスなら `dev-flow-run` が即 throw する）。`setup` は加工・要約・キー削除をせずそのまま渡す（手順2 の
    prerun 出力は `deps` / `epoch_end` を持たないので、渡すと `dev-flow-run` が即 throw する）。
    `args.base` は渡さない（base は `dev-flow-prerun` が解決済みで、渡すと `dev-flow-run` が
    即 throw する）。
@@ -182,16 +183,16 @@ workflow・スクリプトで動き、PR 自身が書き換えられるため、
 
 PR phase（commit / push / PR の作成）が失敗した run は throw せず、`status` / `error_category` が
 `"pr_phase_failed"` の返り値で終わる（PR は無いか label の付与に失敗したままで、pr-iterate・Merge tier・終端サマリは走っていない）。push は
-`pr-push start <log>` で切り離して `pr-push wait <log> --wait-sec <n>` で待ち（lock の待ち上限 1800 秒）、待機の累計が 3600 秒に
-達したら `pr-push stop <log>` で止めて同じ終端になる。返り値には
+`${CLAUDE_PLUGIN_ROOT}/libexec/pr-push start <log>` で切り離して `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait <log> --wait-sec <n>` で待ち（lock の待ち上限 1800 秒）、待機の累計が 3600 秒に
+達したら `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop <log>` で止めて同じ終端になる。返り値には
 `failed_step`（`commit` / `push` / `pr-create` / `unknown`）・`failure_reason`（失敗コマンドの stderr 末尾 verbatim。push は pr-push が
 返した末尾行の verbatim か固定文言）・
 `committed`・`head_sha`（取れた場合）・`push_log`（push 失敗時。pr-push が出力全文を残したファイル。proxy が
-pr-push を経ずに push した場合は載らず、`failure_reason` が `pr-push not invoked` で始まる固定文言になる）・`branch`・
+pr-push を経ずに push した場合は載らず、`failure_reason` が「pr-push not invoked」で始まる固定文言になる）・`branch`・
 `worktree`・`shape`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。PR を作成した後の label の付与の失敗も
 `pr-create` の失敗で、作成済みの PR の `pr_url`・`pr_number` が載る。
 
-push が pr-push の `failed` で終わった run だけ、workflow が `pre-push-hook start <worktree>` → `wait` で対象 repo の pre-push hook を
+push が pr-push の `failed` で終わった run だけ、workflow が `${CLAUDE_PLUGIN_ROOT}/libexec/pre-push-hook start <worktree>` → `wait` で対象 repo の pre-push hook を
 push せずに単体実行する。結果が `failed`（hook が exit 非 0）なら exit code とログのパスを渡して dev-implementer に 1 回だけ差し戻し、
 Validate をやり直してから stage → commit → push → PR の作成をもう 1 回行う。2 回目の push が通った run は PR を作って
 pr-iterate に進み、`pr_phase_failed` にならない（lite route には入らず、Final reconcile が最終 tree の全件テストと AC の再判定を行う）。
@@ -246,10 +247,10 @@ issue ごとに別セッションで `/dev-flow <N>` を起動すれば、各 ru
 作業ブランチ（既定 `feature/issue-<N>`。`branch_format` を設定した repo ではその書式の名前）を持つので並列になる。どれを同時に流してよいかは `dev-flow-ready-set` が決める:
 
 ```
-dev-flow-ready-set [--repo owner/repo] [--label <label>] [--with-in-flight] [<issue>...]
+${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-ready-set [--repo owner/repo] [--label <label>] [--with-in-flight] [<issue>...]
 ```
 
-リポジトリルートで bare 名を先頭トークンにして実行する（read-only。issue / PR / label・push・ファイルに
+リポジトリルートで上の絶対パスを先頭トークンにして実行する（read-only。issue / PR / label・push・ファイルに
 書き込まない）。stdout の 1 行 JSON `{ok, launch, in_flight, waiting}` を次の波で回す:
 
 1. 人間が流すよう指示した issue を、agent が **issue ごとに別セッション**で自分で起動する（人間に起動を頼まない）。
@@ -307,7 +308,7 @@ local branch・worktree → in_flight / それ以外 → ready。作業ブラン
 
 それ以外の `needs_clarification` は、AskUserQuestion で人間に確認したうえで、
 **同じ worktree を保持したまま手順2 から**やり直す（`dev-flow-prerun` を同じ `--worktree` で
-再実行 → 手順4 の `ensure-worktree-deps --setup` を再実行 → その新しい stdout JSON を `setup` として
+再実行 → 手順4 の `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup` を再実行 → その新しい stdout JSON を `setup` として
 手順5 を起動。その worktree に入ったままなので prerun は `enter_required` を返さず、手順3 は不要）。
 
 `source: "analyze"` の返り値には `missing_context` と並んで `clarify_questions`

@@ -33,6 +33,7 @@ function isStructuredOutputFailure(e) {
 // ==== END inline: _lib/structured-output-failure.mjs ====
 // ==== BEGIN inline: _lib/stage-contract.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 const EVALUATE_ARGS_SPEC = {
+  plugin_root: 'string',
   base: 'string',
   worktree: 'string',
   gate_policy: 'string',
@@ -71,6 +72,14 @@ function validateStageArgs(stage, args, spec) {
   const errors = stageShapeErrors(args, spec)
   if (errors.length) throw new Error(`${stage}: 引数の形が不正 — ${errors.join(' / ')}`)
   return args
+}
+
+function requirePluginRoot(stage, args) {
+  const root = args?.plugin_root
+  if (typeof root !== 'string' || !root.startsWith('/')) {
+    throw new Error(`${stage}: args.plugin_root が無い・絶対パスでない（受信: ${JSON.stringify(root ?? null)}）— SKILL.md wrapper が \${CLAUDE_PLUGIN_ROOT} を Workflow の args.plugin_root に渡す`)
+  }
+  return root
 }
 // ==== END inline: _lib/stage-contract.mjs ====
 // ==== BEGIN inline: _lib/goal-ledger.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
@@ -701,9 +710,9 @@ function visualSnapshotsRunState(lastTree = null) {
   return { lastTree, attempts: 0, note: null }
 }
 
-async function captureVisualSnapshots({ decl, wt, run, readTree, at, carryOn, spawn, log }) {
+async function captureVisualSnapshots({ pluginRoot, decl, wt, run, readTree, at, carryOn, spawn, log }) {
   try {
-    return await captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn, spawn, log })
+    return await captureVisualSnapshotsOnce({ pluginRoot, decl, wt, run, readTree, at, carryOn, spawn, log })
   } catch (e) {
     run.note = `撮影の途中で例外が起きたため、撮影の結果を確かめられていない（${String(e && e.message ? e.message : e).slice(0, 200)}）`
     run.lastTree = null
@@ -711,7 +720,7 @@ async function captureVisualSnapshots({ decl, wt, run, readTree, at, carryOn, sp
     return { attempted: true, captured: false, before: null, after: null }
   }
 }
-async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn, spawn, log }) {
+async function captureVisualSnapshotsOnce({ pluginRoot, decl, wt, run, readTree, at, carryOn, spawn, log }) {
   const before = await readTree('before')
   if (before == null) {
     run.note = '撮影前の worktree の tree を取得できなかったため撮影していない'
@@ -730,20 +739,20 @@ async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn
   let res = null
   try {
     const start = await spawn(
-      proxy(`local-verify start --worktree '${wt}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(decl)}`),
+      proxy(`${pluginRoot}/libexec/local-verify start --worktree '${wt}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(decl)}`),
       runner(VISUAL_SNAPSHOTS_RESULT, `visual-snapshots-start#${n}`),
     )
     res = await waitBgJob({
       start,
       wait: (k) => spawn(
-        proxy(`local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
+        proxy(`${pluginRoot}/libexec/local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
         runner(VISUAL_SNAPSHOTS_RESULT, `visual-snapshots-wait#${n}.${k}`),
       ),
       maxPolls: localVerifyWaitPolls(decl.timeout_seconds),
       schema: VISUAL_SNAPSHOTS_RESULT,
     })
   } finally {
-    const stop = await spawn(proxy(`local-verify stop --state-dir '${stateDir}'`), runner(VISUAL_SNAPSHOTS_STOP, `visual-snapshots-stop#${n}`))
+    const stop = await spawn(proxy(`${pluginRoot}/libexec/local-verify stop --state-dir '${stateDir}'`), runner(VISUAL_SNAPSHOTS_STOP, `visual-snapshots-stop#${n}`))
     if (!stop || stop.ok !== true) log(`⚠️ visual-snapshots-stop#${n}: 停止を確認できない（${stop?.error ?? 'proxy の応答が無い'}）— 後片付けは local-verify の supervisor の trap に委ねる`)
   }
   const outcome = visualSnapshotsOutcome(res, localVerifyVerdict(res), decl.timeout_seconds)
@@ -790,13 +799,13 @@ const SECURITY_SCOPE_SCHEMA = {
 
 const SECURITY_SCOPE_RELAY_FAILED = { ok: false, target: true, reasons: [], reviewer_context_changed: true, error: 'relay_failed' };
 
-function securityScopePrompt({ worktree, base, head = null, saveDiff = false }) {
+function securityScopePrompt({ pluginRoot, worktree, base, head = null, saveDiff = false }) {
   const tail = head == null ? '--working-tree' : `${head}${saveDiff ? ' --save-diff' : ''}`;
   return '次のコマンドを 1 回だけ実行し、**stdout の JSON object をそのまま** 返せ（判定・要約・脚色をしない。'
     + `exit 非0・stdout 空・JSON 不正なら ${JSON.stringify(SECURITY_SCOPE_RELAY_FAILED)} で返せ。`
-    + '失敗時に target:false を生成してはならない）。先頭トークンが bare 名の単文で実行し、cd 前置・`bash` 前置・'
+    + '失敗時に target:false を生成してはならない）。一字一句そのままの単文で実行し、cd 前置・`bash` 前置・'
     + '環境変数代入前置・&& 連結・パイプ・リダイレクトは付けない:\n'
-    + `security-review-scope ${worktree} ${base} ${tail}`;
+    + `${pluginRoot}/libexec/security-review-scope ${worktree} ${base} ${tail}`;
 }
 
 function isSecurityScopeExempt(res) {
@@ -810,6 +819,7 @@ function isReviewerContextChanged(res) {
 
 // 親（dev-flow.js）の判定結果は引数でだけ受け取る。形が違えば throw し、親が PR を作らず HOLD で終える。
 const ARGS = validateStageArgs('dev-flow-evaluate', args, EVALUATE_ARGS_SPEC)
+const PLUGIN_ROOT = requirePluginRoot('dev-flow-evaluate', ARGS)
 const BASE = ARGS.base
 const WT = ARGS.worktree
 const GATE_POLICY = ARGS.gate_policy
@@ -880,7 +890,7 @@ function diffTriagePrompt() {
     + `（判定や脚色をしない。exit 非0・stdout 空・JSON 不正なら `
     + `{"risk":{"ok":false,"hits":[],"error":"..."},"files":null,"diffhash":null,"lines":null} で返せ。`
     + `失敗時に risk.ok:true を生成してはならない）:\n`
-    + `diff-triage ${WT} origin/${BASE}`
+    + `${PLUGIN_ROOT}/libexec/diff-triage ${WT} origin/${BASE}`
 }
 
 async function execDiffTriagePhase(state) {
@@ -909,7 +919,7 @@ async function execDiffTriagePhase(state) {
   // 敵対的 security review の対象判定: merge-base と作業ツリーの diff が許可リスト（_lib/security-review-scope.mjs）だけなら
   // 対象外。null・取得失敗・形の崩れは対象（fail-closed）。pr-iterate は PR head で判定し直し、一度対象なら対象のまま。
   const secScope = await failOpenAgent(
-    securityScopePrompt({ worktree: WT, base: `origin/${BASE}` }),
+    securityScopePrompt({ pluginRoot: PLUGIN_ROOT, worktree: WT, base: `origin/${BASE}` }),
     { agentType: 'dev-runner-haiku-ro', schema: SECURITY_SCOPE_SCHEMA, label: 'security-scope', phase: 'Diff triage', retryOnContractViolation: true },
   )
   const securityReview = {
@@ -1052,7 +1062,7 @@ const visualSnapshotsSpawn = (prompt, o) => failOpenAgent(prompt, { ...o, phase:
 async function captureVisualSnapshotsBeforePr(dhPrompt) {
   if (!VISUAL_SNAPSHOTS) return
   await captureVisualSnapshots({
-    decl: VISUAL_SNAPSHOTS, wt: WT, run: visualSnapshotsRun, at: 'PR 作成', carryOn: 'PR の作成は続ける',
+    pluginRoot: PLUGIN_ROOT, decl: VISUAL_SNAPSHOTS, wt: WT, run: visualSnapshotsRun, at: 'PR 作成', carryOn: 'PR の作成は続ける',
     readTree: async (when) => {
       const dh = await failOpenAgent(dhPrompt, { agentType: 'dev-runner-haiku-ro', schema: DIFFHASH, label: when === 'before' ? 'diff-hash-snapshot#1' : 'diff-hash-snapshot-after#1', phase: 'Diff triage', retryOnContractViolation: true })
       return dh && typeof dh.hash === 'string' ? dh.hash : null

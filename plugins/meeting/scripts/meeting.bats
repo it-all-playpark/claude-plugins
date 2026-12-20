@@ -46,8 +46,8 @@ PY
     [[ "$output" == *"meeting skip"* ]]
 }
 
-@test "bin/meeting wrapper から起動できる" {
-    run bash "$BATS_TEST_DIRNAME/../bin/meeting" help
+@test "libexec/meeting wrapper から起動できる" {
+    run bash "$BATS_TEST_DIRNAME/../libexec/meeting" help
     [ "$status" -eq 0 ]
     [[ "$output" == *"meeting rec"* ]]
 }

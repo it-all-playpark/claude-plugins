@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CHECK_CI = join(pluginRoot, 'pr-iterate', 'scripts', 'check-ci.sh');
 const MERGE_TIER_FACTS = join(pluginRoot, '_shared', 'scripts', 'merge-tier-facts.sh');
-const CORE_BIN = join(pluginRoot, '..', 'playpark-core', 'bin');
 const GH_REST_STUB = join(pluginRoot, '_lib', 'test-helpers', 'gh-rest-stub.sh');
 export const CHECK_CI_STUB_HEAD_SHA = '0123456789abcdef0123456789abcdef01234567';
 
@@ -27,7 +26,7 @@ function runWithRollupStub(script, args, rollupText, stubs = {}) {
     for (const [name, body] of Object.entries(stubs)) writeFileSync(join(dir, name), body, { mode: 0o755 });
     return spawnSync('bash', [script, ...args], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: `${dir}:${CORE_BIN}:${process.env.PATH}`, CHECK_CI_GH_STUB_RESPONSE: response },
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CHECK_CI_GH_STUB_RESPONSE: response },
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

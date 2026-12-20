@@ -42,25 +42,25 @@ async function job(responses) {
     const v = responses[opts.label];
     return typeof v === 'function' ? v() : v;
   };
-  const run = runTestsJob({ wt: '/wt', startPrompt: 'START', label: 'test#1', schema: SCHEMA, waitJob: waitBgJob, spawn: respond, spawnStop: respond });
+  const run = runTestsJob({ pluginRoot: '/plugin', wt: '/wt', startPrompt: 'START', label: 'test#1', schema: SCHEMA, waitJob: waitBgJob, spawn: respond, spawnStop: respond });
   return { calls, run };
 }
 
 // ---- 偽の spawn ----
 
 test('[run-tests-prompt] prompt は start / wait / stop の bare 単文で、wait は 1 回の Bash に収まる秒数だけ待つ', () => {
-  assert.equal(runTestsPrompt('/wt', 'origin/main', '/tmp/tc/commands.json').split('\n').at(-1), 'run-tests start /wt --base origin/main --commands /tmp/tc/commands.json');
-  assert.equal(runTestFilesPrompt('/wt', 'origin/main', '/tmp/tc/commands.json', ['a.bats', 'b.bats']).split('\n').at(-1), 'run-tests start /wt --base origin/main --commands /tmp/tc/commands.json --files a.bats b.bats');
+  assert.equal(runTestsPrompt('/plugin', '/wt', 'origin/main', '/tmp/tc/commands.json').split('\n').at(-1), '/plugin/libexec/run-tests start /wt --base origin/main --commands /tmp/tc/commands.json');
+  assert.equal(runTestFilesPrompt('/plugin', '/wt', 'origin/main', '/tmp/tc/commands.json', ['a.bats', 'b.bats']).split('\n').at(-1), '/plugin/libexec/run-tests start /wt --base origin/main --commands /tmp/tc/commands.json --files a.bats b.bats');
   // テストコマンドの解決の工程が失敗した run（commands_file null）は --commands を付けない
-  assert.equal(runTestsPrompt('/wt', 'origin/main', null).split('\n').at(-1), 'run-tests start /wt --base origin/main');
-  assert.equal(runTestFilesPrompt('/wt', 'origin/main', null, ['a.bats']).split('\n').at(-1), 'run-tests start /wt --base origin/main --files a.bats');
-  assert.equal(runTestsWaitPrompt('/wt').split('\n').at(-1), `run-tests wait /wt --wait-sec ${RUN_TESTS_WAIT_SEC}`);
-  assert.equal(runTestsStopPrompt('/wt').split('\n').at(-1), 'run-tests stop /wt');
+  assert.equal(runTestsPrompt('/plugin', '/wt', 'origin/main', null).split('\n').at(-1), '/plugin/libexec/run-tests start /wt --base origin/main');
+  assert.equal(runTestFilesPrompt('/plugin', '/wt', 'origin/main', null, ['a.bats']).split('\n').at(-1), '/plugin/libexec/run-tests start /wt --base origin/main --files a.bats');
+  assert.equal(runTestsWaitPrompt('/plugin', '/wt').split('\n').at(-1), `/plugin/libexec/run-tests wait /wt --wait-sec ${RUN_TESTS_WAIT_SEC}`);
+  assert.equal(runTestsStopPrompt('/plugin', '/wt').split('\n').at(-1), '/plugin/libexec/run-tests stop /wt');
   assert.ok(RUN_TESTS_WAIT_SEC < 600, '1 回の wait は Bash の上限 600 秒より短い');
   assert.equal(RUN_TESTS_MAX_WAIT_SEC, 3600);
   // 固定 JSON は stop の schema の必須キーを持つ
-  assert.ok(runTestsStopPrompt('/wt').includes('{"ok":false,"error":"run-tests did not return JSON"}'));
-  assert.ok(!runTestsStopPrompt('/wt').includes('"tests":"error"'));
+  assert.ok(runTestsStopPrompt('/plugin', '/wt').includes('{"ok":false,"error":"run-tests did not return JSON"}'));
+  assert.ok(!runTestsStopPrompt('/plugin', '/wt').includes('"tests":"error"'));
 });
 
 test('[run-tests-prompt] start が running なら wait を繰り返し、結果の JSON をそのまま返す（stop は呼ばない）', async () => {
@@ -68,7 +68,7 @@ test('[run-tests-prompt] start が running なら wait を繰り返し、結果�
   assert.equal(await run, FAILED);
   assert.deepEqual(calls.map((c) => c.label), ['test#1', 'test#1.wait-1', 'test#1.wait-2']);
   assert.equal(calls[0].prompt, 'START');
-  assert.equal(calls[1].prompt, runTestsWaitPrompt('/wt'));
+  assert.equal(calls[1].prompt, runTestsWaitPrompt('/plugin', '/wt'));
   assert.equal(calls[1].schema, SCHEMA);
 });
 
@@ -84,7 +84,7 @@ test('[run-tests-prompt] 待機の累計が上限に達したら stop を呼び 
   const labels = calls.map((c) => c.label);
   assert.equal(labels.filter((l) => l.startsWith('test#1.wait-')).length, POLLS);
   assert.equal(labels.at(-1), 'test#1.stop');
-  assert.equal(calls.at(-1).prompt, runTestsStopPrompt('/wt'));
+  assert.equal(calls.at(-1).prompt, runTestsStopPrompt('/plugin', '/wt'));
   assert.equal(calls.at(-1).schema, RUN_TESTS_STOP_SCHEMA);
 });
 
@@ -186,9 +186,9 @@ function assertValidateTestsNotRun(result) {
 test('[run-tests-prompt] test#i: start の spawn 1 回のあと wait を繰り返し、最後の結果で Validate を判定する', async () => {
   const { result, calls, labels } = await runFlow({ 'test#1': RUNNING, 'test#1.wait-1': RUNNING, 'test#1.wait-2': PASSED });
   assert.deepEqual(labels.filter((l) => l.startsWith('test#')), ['test#1', 'test#1.wait-1', 'test#1.wait-2']);
-  assert.equal(calls.find((c) => c.label === 'test#1').prompt.split('\n').at(-1), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
+  assert.equal(calls.find((c) => c.label === 'test#1').prompt.split('\n').at(-1), `/plugin/libexec/run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
   const w = calls.find((c) => c.label === 'test#1.wait-1');
-  assert.equal(w.prompt, runTestsWaitPrompt('/tmp/wt'));
+  assert.equal(w.prompt, runTestsWaitPrompt('/plugin', '/tmp/wt'));
   assert.equal(w.agentType, 'dev-flow:dev-runner-haiku');
   assert.deepEqual([...w.schema.required], ['tests', 'green']);
   assert.equal(result.validate_tests, 'passed');
@@ -287,7 +287,7 @@ test('[run-tests-prompt] pipeline.md の Validate / Final reconcile と exec-pro
 
   const execProxy = readFileSync(join(references, 'exec-proxy.md'), 'utf8').split('\n');
   const validateRow = execProxy.find((l) => l.startsWith('| validate-test'));
-  for (const token of ['`run-tests start`', '`wait`', '`<label>.wait-<k>`', '`<label>.stop`', '`RUN_TESTS_MAX_WAIT_SEC`']) {
+  for (const token of ['`<plugin_root>/libexec/run-tests start`', '`wait`', '`<label>.wait-<k>`', '`<label>.stop`', '`RUN_TESTS_MAX_WAIT_SEC`']) {
     assert.ok(validateRow.includes(token), `exec-proxy.md の validate-test に ${token} が無い`);
   }
   assert.ok(execProxy.find((l) => l.startsWith('| final-reconcile')).includes('validate-test と同じ形'), 'exec-proxy.md の final-reconcile が validate-test を指していない');
@@ -315,7 +315,7 @@ async function runHold(overrides) {
 test('[run-tests-prompt] hold-test-run: start → wait で待ち、結果を終端サマリーに載せる', async () => {
   const { labels, calls, post } = await runHold({ 'hold-test-run': RUNNING, 'hold-test-run.wait-1': RUNNING, 'hold-test-run.wait-2': PASSED });
   assert.deepEqual(labels.filter((l) => l.startsWith('hold-test-run')), ['hold-test-run', 'hold-test-run.wait-1', 'hold-test-run.wait-2']);
-  assert.equal(calls.find((c) => c.label === 'hold-test-run.wait-1').prompt, runTestsWaitPrompt('/repo-wt/pr-5'));
+  assert.equal(calls.find((c) => c.label === 'hold-test-run.wait-1').prompt, runTestsWaitPrompt('/plugin', '/repo-wt/pr-5'));
   assert.ok(post.includes('最終 tree の全件テスト（run-tests 1 回）: passed'), post);
 });
 

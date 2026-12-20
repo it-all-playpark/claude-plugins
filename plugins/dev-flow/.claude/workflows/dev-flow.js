@@ -93,6 +93,14 @@ function stageShapeErrors(value, spec, path = '') {
   }
   return errors
 }
+
+function requirePluginRoot(stage, args) {
+  const root = args?.plugin_root
+  if (typeof root !== 'string' || !root.startsWith('/')) {
+    throw new Error(`${stage}: args.plugin_root が無い・絶対パスでない（受信: ${JSON.stringify(root ?? null)}）— SKILL.md wrapper が \${CLAUDE_PLUGIN_ROOT} を Workflow の args.plugin_root に渡す`)
+  }
+  return root
+}
 // ==== END inline: _lib/stage-contract.mjs ====
 
 
@@ -111,7 +119,7 @@ function resolvePositiveIntArg(args, name) {
 // ==== BEGIN inline: _lib/prerun-setup.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 const SECURITY_REVIEWERS = ['claude', 'codex'];
 
-const PRERUN_MISSING_MSG = 'dev-flow: args.setup が無い — /dev-flow wrapper（dev-flow/SKILL.md の preflight）で `dev-flow-prerun --issue <N> --worktree <path>` を実行し、続けて別の Bash 呼び出しで `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` を実行して、その stdout JSON を Workflow の args.setup に渡せ（workflow 内 fallback は無い）';
+const PRERUN_MISSING_MSG = 'dev-flow: args.setup が無い — /dev-flow wrapper（dev-flow/SKILL.md の preflight）で `${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-prerun --issue <N> --worktree <path>` を実行し、続けて別の Bash 呼び出しで `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` を実行して、その stdout JSON を Workflow の args.setup に渡せ（workflow 内 fallback は無い）';
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0;
@@ -1277,8 +1285,8 @@ function checkNameArgs(flag, names) {
   return (Array.isArray(names) ? names : []).map((name) => ` ${flag} '${String(name).split("'").join("'\\''")}'`).join('');
 }
 
-function checkCiCommand({ pr, repo, exclude = [], only = [], wait = 0 }) {
-  return `check-ci --pr ${pr}${repo ? ' --repo ' + repo : ''}${checkNameArgs('--only', only)}${checkNameArgs('--exclude', exclude)}`
+function checkCiCommand({ pluginRoot, pr, repo, exclude = [], only = [], wait = 0 }) {
+  return `${pluginRoot}/libexec/check-ci --pr ${pr}${repo ? ' --repo ' + repo : ''}${checkNameArgs('--only', only)}${checkNameArgs('--exclude', exclude)}`
     + (Number(wait) > 0 ? ' --wait ' + wait : '');
 }
 
@@ -1299,10 +1307,10 @@ function ciRelayPrompt({ objective, command }) {
     + command;
 }
 
-function ciCheckPrompt({ pr, repo, exclude = [] }) {
+function ciCheckPrompt({ pluginRoot, pr, repo, exclude = [] }) {
   return ciRelayPrompt({
     objective: `PR #${pr} の head commit sha と CI ステータスを 1 回取得し、stdout を返せ。`,
-    command: checkCiCommand({ pr, repo, exclude }),
+    command: checkCiCommand({ pluginRoot, pr, repo, exclude }),
   });
 }
 // ==== END inline: _lib/ci-check.mjs ====
@@ -1332,6 +1340,9 @@ function acceptanceCriteriaBlock(acceptanceCriteria, { scope = 'full' } = {}) {
 // ==== END inline: _lib/review-ac.mjs ====
 
 const ISSUE = resolvePositiveIntArg(args, 'issue')
+// plugin の場所（wrapper が ${CLAUDE_PLUGIN_ROOT} を渡す）。prompt は実行物を <PLUGIN_ROOT>/libexec/<name> の絶対パスで書き、
+// nested に起動する workflow へ同じ値を引数で渡す
+const PLUGIN_ROOT = requirePluginRoot('dev-flow', args)
 rejectLegacyBaseArg(args) // 旧形式 args.base は受理しない（base は dev-flow-prerun が解決し args.setup.base で渡る）
 let BASE // Setup で args.setup から確定
 let REPO = null // Setup で args.setup から確定。解決不能なら telemetry の repo を省略（fail-open）
@@ -1350,8 +1361,7 @@ async function writeFailureTelemetry({ error_category, error_msg, phase, outcome
     outcome,
     issue: Number(ISSUE),
     repo: REPO,
-    // plugin bin/ の bare 名。Stop hook の [[ -x ]] は偽になり FALLBACK_JOURNAL で解決される（fail-open）
-    journal_sh: 'journal',
+    journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
     error_category,
     error_msg,
     telemetry: {
@@ -2008,7 +2018,7 @@ function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResults, ac
   return sections.join('\n\n') + '\n';
 }
 
-const PR_STAGE_COMMANDS = ['devflow-stage'];
+const prStageCommands = (pluginRoot) => [`${pluginRoot}/libexec/devflow-stage`];
 const PR_PUSH_LOG_NAME = 'push-output.log';
 const PR_PUSH_WAIT_SEC = 450;
 const PR_PUSH_MAX_WAIT_SEC = 3600;
@@ -2061,7 +2071,7 @@ function prLabelCommand({ repo, label, prNumber = '<N>' }) {
   return l ? `gh api -X POST ${ghApiRepo(repo)}/issues/${prNumber}/labels -f ${shellQuote(`labels[]=${l}`)}` : '';
 }
 
-function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, label = null }) {
+function prPhasePrompt({ pluginRoot, wt, base, branch, repo, issue, commitMessage, prBody, label = null }) {
   const msgFile = `${wt}/.devflow-tmp/commit-msg.txt`;
   const bodyFile = `${wt}/.devflow-tmp/pr-body.md`;
   const pushLog = prPushLogPath(wt);
@@ -2078,9 +2088,9 @@ function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, l
     + `git add 等の後続手順を一切実行せず、failed_step:"commit"、failure_reason に \`"cwd branch mismatch: expected ${branch}, got <rev-parse の実際の出力>"\` を入れて中断する`
     + `（pr_url は空文字、pr_number は 0、committed は false、head_sha は空文字）。\n`
     + `一致したら以下を順に bare 単文で実行せよ${PR_BARE_NOTE}。手順 1〜4 のいずれかが失敗（exit 非0）したら**そこで中断**し、後続の手順を実行せず、failed_step にその手順名（1〜2 → "commit"、3 → "push"、4 → "pr-create"）、failure_reason に失敗したコマンドの stderr 末尾 1〜3 行を**一字一句そのまま**（要約・言い換え禁止。手順 3 は手順 3 の指示に従う）入れて返す。中断時は pr_url は空文字、pr_number は 0、committed は手順 2 が成功済みなら true・それ以外は false、head_sha は committed が true なら手順 6 の \`git rev-parse HEAD\` だけを実行してその stdout・それ以外は空文字:\n`
-    + `1. ${PR_STAGE_COMMANDS.map((c) => `\`${c}\``).join(' → ')}（作業ツリーの変更を stage し、run の一時ファイル置き場を stage から外す。git の add を直接実行しない。失敗は failed_step:"commit" で中断）\n`
+    + `1. ${prStageCommands(pluginRoot).map((c) => `\`${c}\``).join(' → ')}（作業ツリーの変更を stage し、run の一時ファイル置き場を stage から外す。git の add を直接実行しない。失敗は failed_step:"commit" で中断）\n`
     + `2. \`git commit -F ${msgFile}\`（exit 非0 かつ stdout/stderr に "nothing to commit" があれば commit 済みとして続行。それ以外の失敗は failed_step:"commit" で中断）\n`
-    + `3. \`pr-push start ${pushLog}\` → \`pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}\` の順に 1 回ずつ実行する（push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない。`
+    + `3. \`${pluginRoot}/libexec/pr-push start ${pushLog}\` → \`${pluginRoot}/libexec/pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}\` の順に 1 回ずつ実行する（push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない。`
     + `どちらも stdout は JSON 1 行。どちらも Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない。`
     + `最後に実行したコマンド（start の status が running でなければ start、それ以外は wait）の stdout の JSON を、キーの追加・削除・値の書き換えをせず push_result に入れる。`
     + `Bash の timeout に達した・stdout に JSON 1 行が無いときだけは ${JSON.stringify(prPushNoResult(pushLog))} を一字一句そのまま push_result に入れる。`
@@ -2120,19 +2130,19 @@ function prPushNoResult(pushLog) {
 }
 
 function prPushCommandPrompt(command, noJson) {
-  return `次のコマンドを bare 単文${PR_BARE_NOTE}で 1 回だけ実行し、**stdout の JSON 1 行だけ** を verbatim で返せ（キーの追加・削除・値の書き換えをしない）。`
+  return `次のコマンドを一字一句そのままの単文${PR_BARE_NOTE}で 1 回だけ実行し、**stdout の JSON 1 行だけ** を verbatim で返せ（キーの追加・削除・値の書き換えをしない）。`
     + `Bash tool の \`timeout: 600000\` を指定し、\`run_in_background\` は使わない（禁止）。再実行しない。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、${noJson} を一字一句そのまま返せ:\n`
     + command;
 }
 
-function prPushWaitPrompt(wt) {
+function prPushWaitPrompt(pluginRoot, wt) {
   const pushLog = prPushLogPath(wt);
-  return prPushCommandPrompt(`pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}`, JSON.stringify(prPushNoResult(pushLog)));
+  return prPushCommandPrompt(`${pluginRoot}/libexec/pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}`, JSON.stringify(prPushNoResult(pushLog)));
 }
 
-function prPushStopPrompt(wt) {
-  return prPushCommandPrompt(`pr-push stop ${prPushLogPath(wt)}`, '{"ok":false,"error":"pr-push did not return JSON"}');
+function prPushStopPrompt(pluginRoot, wt) {
+  return prPushCommandPrompt(`${pluginRoot}/libexec/pr-push stop ${prPushLogPath(wt)}`, '{"ok":false,"error":"pr-push did not return JSON"}');
 }
 
 function prCreatePrompt({ wt, base, branch, repo, issue, commitMessage, label = null }) {
@@ -2146,8 +2156,8 @@ function prCreatePrompt({ wt, base, branch, repo, issue, commitMessage, label = 
     + `## Boundary\nファイルを書かない。上記以外の git / gh 操作禁止。`;
 }
 
-async function prPhaseJob({ wt, issue, label = `pr#${issue}`, prompt, createPrompt, schema, waitJob, spawn, spawnStop }) {
-  const stop = () => spawnStop(prPushStopPrompt(wt), { schema: PR_PUSH_STOP_SCHEMA, label: `${label}.stop` });
+async function prPhaseJob({ pluginRoot, wt, issue, label = `pr#${issue}`, prompt, createPrompt, schema, waitJob, spawn, spawnStop }) {
+  const stop = () => spawnStop(prPushStopPrompt(pluginRoot, wt), { schema: PR_PUSH_STOP_SCHEMA, label: `${label}.stop` });
   try {
     const first = await spawn(prompt, { schema, label });
     if (first == null) {
@@ -2162,7 +2172,7 @@ async function prPhaseJob({ wt, issue, label = `pr#${issue}`, prompt, createProm
     }
     const res = await waitJob({
       start: pushed,
-      wait: (k) => spawn(prPushWaitPrompt(wt), { schema: PR_PUSH_RESULT_SCHEMA, label: `${label}.wait-${k}` }),
+      wait: (k) => spawn(prPushWaitPrompt(pluginRoot, wt), { schema: PR_PUSH_RESULT_SCHEMA, label: `${label}.wait-${k}` }),
       maxPolls: Math.ceil(PR_PUSH_MAX_WAIT_SEC / PR_PUSH_WAIT_SEC) - 1,
       schema: PR_PUSH_RESULT_SCHEMA,
     });
@@ -2215,10 +2225,10 @@ function prPhaseFailure(pr, { pushLog } = {}) {
   return `dev-flow: PR phase 失敗（step: ${facts.failed_step}、reason: ${facts.failure_reason}${log}）— proxy 応答 ${raw}。closes-check / nested pr-iterate へは進まない`;
 }
 
-function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null, prNumber = null }) {
+function prPhaseRecoveryCommands({ pluginRoot, committed, failedStep, base, branch, repo, commitMessage, label = null, prNumber = null }) {
   if (prNumber) return [prLabelCommand({ repo, label, prNumber }), `/pr-iterate ${prNumber}`].filter(Boolean);
   const cmds = [];
-  if (committed !== true) cmds.push(...PR_STAGE_COMMANDS, 'git commit -F .devflow-tmp/commit-msg.txt');
+  if (committed !== true) cmds.push(...prStageCommands(pluginRoot), 'git commit -F .devflow-tmp/commit-msg.txt');
   if (committed !== true || failedStep !== 'pr-create') cmds.push('git push origin HEAD');
   cmds.push(prCreateCommand({ wt: '', base, branch, repo, commitMessage }));
   const labelCommand = prLabelCommand({ repo, label });
@@ -2403,26 +2413,26 @@ function crossRepoReturnNote(artifacts) {
 const RUN_TESTS_WAIT_SEC = 450
 const RUN_TESTS_MAX_WAIT_SEC = 3600
 
-function runTestsStartCommand(wt, base, commandsFile) {
-  return `run-tests start ${wt} --base ${base}${commandsFile ? ` --commands ${commandsFile}` : ''}`;
+function runTestsStartCommand(pluginRoot, wt, base, commandsFile) {
+  return `${pluginRoot}/libexec/run-tests start ${wt} --base ${base}${commandsFile ? ` --commands ${commandsFile}` : ''}`;
 }
 
-function runTestsPrompt(wt, base, commandsFile) {
-  return runTestsCommandPrompt(runTestsStartCommand(wt, base, commandsFile));
+function runTestsPrompt(pluginRoot, wt, base, commandsFile) {
+  return runTestsCommandPrompt(pluginRoot, runTestsStartCommand(pluginRoot, wt, base, commandsFile));
 }
 
-function runTestsWaitPrompt(wt) {
-  return runTestsCommandPrompt(`run-tests wait ${wt} --wait-sec ${RUN_TESTS_WAIT_SEC}`);
+function runTestsWaitPrompt(pluginRoot, wt) {
+  return runTestsCommandPrompt(pluginRoot, `${pluginRoot}/libexec/run-tests wait ${wt} --wait-sec ${RUN_TESTS_WAIT_SEC}`);
 }
 
-function runTestsStopPrompt(wt) {
-  return runTestsCommandPrompt(`run-tests stop ${wt}`, '{"ok":false,"error":"run-tests did not return JSON"}');
+function runTestsStopPrompt(pluginRoot, wt) {
+  return runTestsCommandPrompt(pluginRoot, `${pluginRoot}/libexec/run-tests stop ${wt}`, '{"ok":false,"error":"run-tests did not return JSON"}');
 }
 
-function runTestsCommandPrompt(command, noJson = '{"tests":"error","green":false,"summary":"run-tests did not return JSON"}') {
-  return `次のコマンドを **先頭トークンが run-tests の bare 単文** で 1 回だけ実行し、`
+function runTestsCommandPrompt(pluginRoot, command, noJson = '{"tests":"error","green":false,"summary":"run-tests did not return JSON"}') {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/run-tests の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。`
     + `Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない（常駐化はコマンド自身が行う）。再実行しない（timeout に達した場合も含む）。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、`
     + `${noJson} を一字一句そのまま返せ:\n`
@@ -2434,8 +2444,8 @@ const RUN_TESTS_STOP_SCHEMA = {
   properties: { ok: { type: 'boolean' }, stopped: { type: 'boolean' }, was_running: { type: 'boolean' }, error: { type: 'string' } },
 }
 
-async function runTestsJob({ wt, startPrompt, label, schema, waitJob, spawn, spawnStop }) {
-  const stop = () => spawnStop(runTestsStopPrompt(wt), { schema: RUN_TESTS_STOP_SCHEMA, label: `${label}.stop` });
+async function runTestsJob({ pluginRoot, wt, startPrompt, label, schema, waitJob, spawn, spawnStop }) {
+  const stop = () => spawnStop(runTestsStopPrompt(pluginRoot, wt), { schema: RUN_TESTS_STOP_SCHEMA, label: `${label}.stop` });
   const stoppedError = async (why) => {
     const stopped = await stop();
     return { tests: 'error', green: false, summary: `${why}${stopped?.ok === true ? '' : '（テストの停止を確認できない）'}` };
@@ -2444,7 +2454,7 @@ async function runTestsJob({ wt, startPrompt, label, schema, waitJob, spawn, spa
   try {
     res = await waitJob({
       start: await spawn(startPrompt, { schema, label }),
-      wait: (k) => spawn(runTestsWaitPrompt(wt), { schema, label: `${label}.wait-${k}` }),
+      wait: (k) => spawn(runTestsWaitPrompt(pluginRoot, wt), { schema, label: `${label}.wait-${k}` }),
       maxPolls: Math.ceil(RUN_TESTS_MAX_WAIT_SEC / RUN_TESTS_WAIT_SEC),
       schema,
     });
@@ -2482,14 +2492,14 @@ const PRE_COMMIT_HOOK_SCHEMA = {
   },
 };
 
-function preCommitHookPrompt(wt) {
-  return `次のコマンドを **先頭トークンが pre-commit-hook の bare 単文** で 1 回だけ実行し、`
+function preCommitHookPrompt(pluginRoot, wt) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/pre-commit-hook の単文** で 1 回だけ実行し、`
     + `exit code に関わらず **stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・引数の追加は禁止。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・引数の追加は禁止。`
     + `Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。再実行しない（timeout に達した場合も含む）。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、`
     + `{"hook":"error","error":"pre-commit-hook did not return JSON"} を一字一句そのまま返せ:\n`
-    + `pre-commit-hook ${wt}`;
+    + `${pluginRoot}/libexec/pre-commit-hook ${wt}`;
 }
 
 function preCommitHookFailure(res) {
@@ -2541,10 +2551,10 @@ const PUSH_HOOK_LABELS = {
   validate: 'push-hook',
 };
 
-function prePushHookCommandPrompt(command, noJson) {
-  return `次のコマンドを **先頭トークンが pre-push-hook の bare 単文** で 1 回だけ実行し、`
+function prePushHookCommandPrompt(pluginRoot, command, noJson) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/pre-push-hook の単文** で 1 回だけ実行し、`
     + `exit code に関わらず **stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・引数の追加は禁止。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・引数の追加は禁止。`
     + `Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない。再実行しない（timeout に達した場合も含む）。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、${noJson} を一字一句そのまま返せ:\n`
     + command;
@@ -2552,22 +2562,22 @@ function prePushHookCommandPrompt(command, noJson) {
 
 const PRE_PUSH_HOOK_NO_JSON = '{"hook":"error","error":"pre-push-hook did not return JSON"}';
 
-function prePushHookStartPrompt(wt) {
-  return prePushHookCommandPrompt(`pre-push-hook start ${wt}`, PRE_PUSH_HOOK_NO_JSON);
+function prePushHookStartPrompt(pluginRoot, wt) {
+  return prePushHookCommandPrompt(pluginRoot, `${pluginRoot}/libexec/pre-push-hook start ${wt}`, PRE_PUSH_HOOK_NO_JSON);
 }
 
-function prePushHookWaitPrompt(wt) {
-  return prePushHookCommandPrompt(`pre-push-hook wait ${wt} --wait-sec ${PRE_PUSH_HOOK_WAIT_SEC}`, PRE_PUSH_HOOK_NO_JSON);
+function prePushHookWaitPrompt(pluginRoot, wt) {
+  return prePushHookCommandPrompt(pluginRoot, `${pluginRoot}/libexec/pre-push-hook wait ${wt} --wait-sec ${PRE_PUSH_HOOK_WAIT_SEC}`, PRE_PUSH_HOOK_NO_JSON);
 }
 
-function prePushHookStopPrompt(wt) {
-  return prePushHookCommandPrompt(`pre-push-hook stop ${wt}`, '{"ok":false,"error":"pre-push-hook did not return JSON"}');
+function prePushHookStopPrompt(pluginRoot, wt) {
+  return prePushHookCommandPrompt(pluginRoot, `${pluginRoot}/libexec/pre-push-hook stop ${wt}`, '{"ok":false,"error":"pre-push-hook did not return JSON"}');
 }
 
-function uncommittedChangesPrompt(wt) {
-  return `次のコマンドを **先頭トークンが worktree-diff-hash の bare 単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止:\n`
-    + `worktree-diff-hash ${wt} HEAD`;
+function uncommittedChangesPrompt(pluginRoot, wt) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/worktree-diff-hash の単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止:\n`
+    + `${pluginRoot}/libexec/worktree-diff-hash ${wt} HEAD`;
 }
 
 function isPrePushHookLogPath(p) {
@@ -2593,15 +2603,15 @@ function prePushHookOutcome(res) {
   };
 }
 
-async function prePushHookJob({ wt, maxWaitSec, spawn }) {
+async function prePushHookJob({ pluginRoot, wt, maxWaitSec, spawn }) {
   const maxPolls = Math.ceil(maxWaitSec / PRE_PUSH_HOOK_WAIT_SEC);
-  let res = await spawn(prePushHookStartPrompt(wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.start });
+  let res = await spawn(prePushHookStartPrompt(pluginRoot, wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.start });
   for (let k = 1; res?.hook === 'running' && k <= maxPolls; k++) {
-    res = await spawn(prePushHookWaitPrompt(wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.wait(k) });
+    res = await spawn(prePushHookWaitPrompt(pluginRoot, wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.wait(k) });
   }
   const outcome = prePushHookOutcome(res);
   if (!['none', 'passed', 'failed'].includes(outcome.result)) {
-    await spawn(prePushHookStopPrompt(wt), { schema: PRE_PUSH_HOOK_STOP_SCHEMA, label: PUSH_HOOK_LABELS.stop });
+    await spawn(prePushHookStopPrompt(pluginRoot, wt), { schema: PRE_PUSH_HOOK_STOP_SCHEMA, label: PUSH_HOOK_LABELS.stop });
   }
   return outcome;
 }
@@ -2621,9 +2631,9 @@ function prePushHookFeedback(outcome) {
   }];
 }
 
-async function runPushHookReimpl({ pr, wt, maxWaitSec, spawn, reimplement, hasUncommittedChanges, revalidate, repush, log }) {
+async function runPushHookReimpl({ pr, pluginRoot, wt, maxWaitSec, spawn, reimplement, hasUncommittedChanges, revalidate, repush, log }) {
   if (!pushFailureNeedsHookCheck(pr)) return { pr, pushHook: null };
-  const outcome = await prePushHookJob({ wt, maxWaitSec, spawn });
+  const outcome = await prePushHookJob({ pluginRoot, wt, maxWaitSec, spawn });
   const pushHook = { ...outcome, reimpl: false };
   if (outcome.result !== 'failed') {
     log(`push-hook: push は失敗したが pre-push hook の単体実行は ${outcome.result} — hook の失敗と確定しないので差し戻さない（pr_phase_failed）`);
@@ -2786,14 +2796,14 @@ function implementDrops(plan, results) {
   return Math.max(0, (plan.serial ?? []).length - results.length)
 }
 
-function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFailOpen, log, notes }) {
-  const testRunPrompt = runTestsPrompt(wt, `origin/${base}`, commandsFile)
-  const hookPrompt = preCommitHookPrompt(wt)
+function makeImplementLoop({ pluginRoot, wt, issue, repo, base, commandsFile, spawn, spawnFailOpen, log, notes }) {
+  const testRunPrompt = runTestsPrompt(pluginRoot, wt, `origin/${base}`, commandsFile)
+  const hookPrompt = preCommitHookPrompt(pluginRoot, wt)
 
   function runTestsAgent(label, phase) {
     const opts = { agentType: 'dev-runner-haiku', phase }
     return runTestsJob({
-      wt, startPrompt: testRunPrompt, label, schema: GREEN, waitJob: waitBgJob,
+      pluginRoot, wt, startPrompt: testRunPrompt, label, schema: GREEN, waitJob: waitBgJob,
       spawn: (prompt, o) => spawn(prompt, { ...opts, ...o }),
       spawnStop: (prompt, o) => spawnFailOpen(prompt, { ...opts, ...o }),
     })
@@ -2857,14 +2867,14 @@ function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFa
 
 
   function validateDiffFilesPrompt() {
-    return `次の 2 コマンドを順に、それぞれ **先頭トークンが verify-snapshot / git の bare 単文** で 1 回ずつ実行せよ`
+    return `次の 2 コマンドを順に、それぞれ一字一句そのままの単文で 1 回ずつ実行せよ`
       + `（cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。worktree は引数で渡しているため cd は不要）。`
       + `1 つ目は worktree の今の状態から検証用の commit を作り、stdout に JSON 1 行 {"commit":"<sha>","tree":"<tree id>"} を出す。`
       + `2 つ目の <commit> は、1 つ目の stdout の commit の値（hex の sha）に一字一句置き換えてから実行する。`
       + `2 つ目の stdout の各行（ファイルパス）を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
       + `（stdout が空なら {"ok": true, "lines": []}。どちらかが exit 非0・実行不能、または 1 つ目の stdout から commit を読めないなら ok:false/error で返せ。`
       + `失敗時に ok:true を生成してはならない。作業ツリーを読む git のコマンドで代えてはならない）:\n`
-      + `verify-snapshot commit ${wt}\n`
+      + `${pluginRoot}/libexec/verify-snapshot commit ${wt}\n`
       + `git -C ${wt} diff --name-only origin/${base} <commit>`
   }
 
@@ -3090,7 +3100,7 @@ const setup = PRERUN
 // issue の転写・要件抽出はさせない（LLM に要件を再構成させると転写事故への provenance 突合が再び要る）。
 // 失敗は fail-open でゲート理由をそのまま missing_context にする。
 const clarifyPrompt = (gateReasons) => `issue #${ISSUE} は決定論の analyze（analyze-issue --contract + Jev 有界判定）で次の理由により実装に進めないと判定された。\n`
-  + `\`analyze-issue ${ISSUE}${REPO ? ' --repo ' + REPO : ''} --depth comprehensive --dump-body "\${TMPDIR:-/tmp}/issue-${ISSUE}-body.md"\` を実行して issue の本文・comments を読め。`
+  + `\`${PLUGIN_ROOT}/libexec/analyze-issue ${ISSUE}${REPO ? ' --repo ' + REPO : ''} --depth comprehensive --dump-body "\${TMPDIR:-/tmp}/issue-${ISSUE}-body.md"\` を実行して issue の本文・comments を読め。`
   + `出力 JSON の body_dump_path が null でなければ、そのファイルを Read して body 全文を読んでから質問文を起こせ。`
   + `各理由について**人間（issue 作成者）が issue body を直せば解消する具体的な質問文**を missing_context:string[] として返せ（理由 1 件につき 1〜2 文、日本語）。`
   + `質問には「body のどの記述と comment のどの記述が食い違うか」「後方互換を保たない API / 形式の変更の有無と既存データの変換の要否をどこに明記すべきか」「受け入れ基準をどの見出し形式で書くか」「repo 内外が混ざった AC の repo 外の作業をどの \`human-task\` ラベルの issue に切り出し、どちら向きの \`Blocked by\` で繋ぐか（merge 前に人がやる作業なら実装 issue に \`Blocked by #<human issue>\`、merge 後に確認する作業なら human issue に \`Blocked by #<実装 issue>\`）」を含めよ。`
@@ -3211,7 +3221,7 @@ if (VISUAL_SNAPSHOTS) log(`analyze: visual_snapshots（${VISUAL_SNAPSHOTS.comman
 const isoToken = String(PRERUN.epoch)
 const isoProbe = await trackedAgent(isolationProbePrompt(WT, isoToken), { agentType: 'dev-runner-haiku-wo', schema: ISOLATION_PROBE, label: 'isolation-probe', phase: 'Setup' })
 if (isoProbe && isoProbe.written === false) {
-  throw new Error(isolationFailureMessage({ worktree: WT, branch, startRef: `origin/${BASE}`, workflowName: 'dev-flow-run', workflowArgs: `{ issue: ${ISSUE}, setup: <dev-flow-prerun --issue ${ISSUE} --worktree ${WT} の後、別の Bash 呼び出しで実行した ensure-worktree-deps --setup ${WT}/.devflow-tmp/prerun-setup.json の stdout JSON> }`, targetPath: WT, error: isoProbe.error }))
+  throw new Error(isolationFailureMessage({ worktree: WT, branch, startRef: `origin/${BASE}`, workflowName: 'dev-flow-run', workflowArgs: `{ issue: ${ISSUE}, plugin_root: '${PLUGIN_ROOT}', setup: <${PLUGIN_ROOT}/libexec/dev-flow-prerun --issue ${ISSUE} --worktree ${WT} の後、別の Bash 呼び出しで実行した ${PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup ${WT}/.devflow-tmp/prerun-setup.json の stdout JSON> }`, targetPath: WT, error: isoProbe.error }))
 }
 if (!isoProbe) log('⚠️ isolation probe 自体が失敗 — 書き込み可否を診断できず（fail-open で続行）')
 
@@ -3222,7 +3232,7 @@ if (!isoProbe) log('⚠️ isolation probe 自体が失敗 — 書き込み可�
 ABORT_CTX.label = 'dev-flow-test-commands'
 let TEST_COMMANDS
 try {
-  TEST_COMMANDS = await workflow('dev-flow:dev-flow-test-commands-run', { worktree: WT, base: BASE })
+  TEST_COMMANDS = await workflow('dev-flow:dev-flow-test-commands-run', { plugin_root: PLUGIN_ROOT, worktree: WT, base: BASE })
   const shapeErrors = stageShapeErrors(TEST_COMMANDS, TEST_COMMANDS_RESULT_SPEC)
   if (shapeErrors.length) TEST_COMMANDS = unresolvedTestCommands(null, null, `dev-flow-test-commands の返り値の形が不正（${shapeErrors.join(' / ')}）`)
 } catch (e) {
@@ -3235,7 +3245,7 @@ TEST_DISCOVERY_NOTE = testDiscoveryNote(TEST_COMMANDS)
 // 実装 spawn と test ⇄ green-fix ループ（Implement・Validate・empty-diff retry・local-verify / AC コマンドの差し戻し）は
 // _lib/implement-loop.mjs が持つ。注記は spawn ごとに読む — 削除手段の注記は Implement の途中で決まる。
 const { runImplement, trimPrSectionsIfOver, rewriteNonJapanesePrBodyItems, runValidateLoop } = makeImplementLoop({
-  wt: WT, issue: ISSUE, repo: REPO, base: BASE, commandsFile: TEST_COMMANDS.commands_file, spawn: trackedAgent, spawnFailOpen: failOpenAgent, log,
+  pluginRoot: PLUGIN_ROOT, wt: WT, issue: ISSUE, repo: REPO, base: BASE, commandsFile: TEST_COMMANDS.commands_file, spawn: trackedAgent, spawnFailOpen: failOpenAgent, log,
   notes: () => ({ deletion: DELETION_HINT_NOTE, deps: DEPS_NOTE, turbopack: TURBOPACK_NOTE, visual: visualSnapshotsScenarioNote(VISUAL_SNAPSHOTS) }),
 })
 
@@ -3407,10 +3417,10 @@ async function execValidatePhase(state) {
   pushGreenFixAudit(greenFixIterations)
 
   // diff-gate/diff-hash 共通 prompt（worktree-diff-hash.sh の契約に依存）。Diff triage・Final reconcile でも使うので state.dhPrompt に保持する。
-  const dhPrompt = `次のコマンドを **先頭トークンが worktree-diff-hash の bare 単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止`
+  const dhPrompt = `次のコマンドを **先頭トークンが ${PLUGIN_ROOT}/libexec/worktree-diff-hash の単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止`
     + `（exec-proxy は決定論スクリプトへの verbatim 転写契約であり、argv の書き換えは転写の破壊にあたる。第 1 引数で worktree 絶対パスを渡しているため cd は不要）:\n`
-    + `worktree-diff-hash ${WT} origin/${BASE}`
+    + `${PLUGIN_ROOT}/libexec/worktree-diff-hash ${WT} origin/${BASE}`
   state.dhPrompt = dhPrompt
 
   // empty-diff gate: Diff triage の直前に置き、retry 後の tree に danger-grep / realized-diff / shape 判定が当たるようにする。
@@ -3441,7 +3451,7 @@ async function execValidatePhase(state) {
         if (candidatePaths.length > 0) {
           const artifactsRes = await trackedAgent(
             `次を実行し **stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）:\n`
-            + `cross-repo-artifacts ${WT} ${candidatePaths.map((p) => `'${p}'`).join(' ')}`,
+            + `${PLUGIN_ROOT}/libexec/cross-repo-artifacts ${WT} ${candidatePaths.map((p) => `'${p}'`).join(' ')}`,
             { agentType: 'dev-runner-haiku-ro', schema: CROSSREPO_ARTIFACTS, label: 'cross-repo-artifacts', phase: 'Validate' },
           )
           const summary = summarizeCrossRepoArtifacts(artifactsRes)
@@ -3523,13 +3533,13 @@ async function runLocalVerifyOnce(attempt, phaseName = 'Validate', { cfg = LOCAL
   let res = null
   try {
     const start = await failOpenAgent(
-      proxy(`local-verify start --worktree '${WT}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(cfg)}`),
+      proxy(`${PLUGIN_ROOT}/libexec/local-verify start --worktree '${WT}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(cfg)}`),
       { agentType: 'dev-runner-haiku', schema: LOCALVERIFY, label: labels.start(attempt), phase: phaseName },
     )
     res = await waitBgJob({
       start,
       wait: (k) => failOpenAgent(
-        proxy(`local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
+        proxy(`${PLUGIN_ROOT}/libexec/local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
         { agentType: 'dev-runner-haiku', schema: LOCALVERIFY, label: labels.wait(attempt, k), phase: phaseName },
       ),
       maxPolls: localVerifyWaitPolls(cfg.timeout_seconds),
@@ -3537,7 +3547,7 @@ async function runLocalVerifyOnce(attempt, phaseName = 'Validate', { cfg = LOCAL
     })
   } finally {
     const stop = await failOpenAgent(
-      proxy(`local-verify stop --state-dir '${stateDir}'`),
+      proxy(`${PLUGIN_ROOT}/libexec/local-verify stop --state-dir '${stateDir}'`),
       { agentType: 'dev-runner-haiku', schema: LOCALVERIFY_STOP, label: labels.stop(attempt), phase: phaseName },
     )
     if (!stop || stop.ok !== true) log(`⚠️ ${labels.stop(attempt)}: 停止を確認できない（${stop?.error ?? 'proxy の応答が無い'}）— 後片付けは local-verify の supervisor の trap に委ねる`)
@@ -3695,7 +3705,7 @@ let evaluated = null
 let evaluateError = null
 try {
   evaluated = await workflow('dev-flow:dev-flow-evaluate-run', {
-    base: BASE, worktree: WT, gate_policy: GATE_POLICY, state, visual_snapshots: VISUAL_SNAPSHOTS,
+    plugin_root: PLUGIN_ROOT, base: BASE, worktree: WT, gate_policy: GATE_POLICY, state, visual_snapshots: VISUAL_SNAPSHOTS,
   })
   const shapeErrors = stageShapeErrors(evaluated, EVALUATE_RESULT_SPEC)
   if (shapeErrors.length) evaluateError = `返り値の形が不正（${shapeErrors.join(' / ')}）`
@@ -3711,7 +3721,7 @@ if (evaluateError) {
     outcome: 'failure',
     issue: Number(ISSUE),
     repo: REPO,
-    journal_sh: 'journal',
+    journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
     error_category: EVALUATE_FAILED_CATEGORY,
     error_msg: evaluateReason.slice(0, 500),
     error_phase: 'Diff triage',
@@ -3781,8 +3791,8 @@ if (PR_LABEL) log(`PR: ci の AC ${CI_AC_INDEXES.length} 件 — PR に label "$
 const prSpawnOpts = { agentType: 'dev-runner-haiku', phase: 'PR' }
 // label: やり直しの PR phase（pre-push hook の失敗を差し戻した後）だけが渡す。既定は `pr#<issue>`
 const runPrPhase = async (body, label) => need(await prPhaseJob({
-  wt: WT, issue: ISSUE, ...(label ? { label } : {}),
-  prompt: prPhasePrompt({ wt: WT, base: BASE, branch: state.setup.branch, repo: REPO, issue: ISSUE, commitMessage: prCommitMessage, prBody: body, label: PR_LABEL })
+  pluginRoot: PLUGIN_ROOT, wt: WT, issue: ISSUE, ...(label ? { label } : {}),
+  prompt: prPhasePrompt({ pluginRoot: PLUGIN_ROOT, wt: WT, base: BASE, branch: state.setup.branch, repo: REPO, issue: ISSUE, commitMessage: prCommitMessage, prBody: body, label: PR_LABEL })
     + '\n' + EPOCH_INSTRUCTION,
   createPrompt: prCreatePrompt({ wt: WT, base: BASE, branch: state.setup.branch, repo: REPO, issue: ISSUE, commitMessage: prCommitMessage, label: PR_LABEL })
     + '\n' + EPOCH_INSTRUCTION,
@@ -3802,7 +3812,7 @@ const runPrPhase = async (body, label) => need(await prPhaseJob({
 // 差し戻した run は Validate の後で tree が変わるので state.pushHookReimpl を立て、lite route に入れず、Final reconcile が
 // pr-iterate の fix 適用 run と同じ最終 tree の全件テストを行う。
 const pushHookRun = await runPushHookReimpl({
-  pr: await runPrPhase(prBody), wt: WT, maxWaitSec: PR_PUSH_MAX_WAIT_SEC, log,
+  pr: await runPrPhase(prBody), pluginRoot: PLUGIN_ROOT, wt: WT, maxWaitSec: PR_PUSH_MAX_WAIT_SEC, log,
   spawn: (prompt, o) => failOpenAgent(prompt, { ...prSpawnOpts, ...o }),
   reimplement: async (feedback) => {
     state.pushHookReimpl = true
@@ -3813,7 +3823,7 @@ const pushHookRun = await runPushHookReimpl({
   },
   // 取得できなければ変更なしの側に倒す（同じ tree の push を再発行しない）
   hasUncommittedChanges: async () => {
-    const dh = await failOpenAgent(uncommittedChangesPrompt(WT), { agentType: 'dev-runner-haiku-ro', schema: DIFFHASH, label: PUSH_HOOK_LABELS.uncommitted, phase: 'PR', retryOnContractViolation: true })
+    const dh = await failOpenAgent(uncommittedChangesPrompt(PLUGIN_ROOT, WT), { agentType: 'dev-runner-haiku-ro', schema: DIFFHASH, label: PUSH_HOOK_LABELS.uncommitted, phase: 'PR', retryOnContractViolation: true })
     return dh?.empty === false
   },
   // red のまま終わっても今の Validate の red と同じく PR phase に進む（merge tier の HOLD 理由になる）
@@ -3846,7 +3856,7 @@ if (prFailure) {
     outcome: 'failure',
     issue: Number(ISSUE),
     repo: REPO,
-    journal_sh: 'journal',
+    journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
     error_category: PR_PHASE_FAILED_CATEGORY,
     error_msg: prFailure,
     error_phase: 'PR',
@@ -3873,7 +3883,7 @@ if (prFailure) {
     phase: 'PR',
   })
   const recoveryCommands = prPhaseRecoveryCommands({
-    committed: prFacts.committed, failedStep: prFacts.failed_step,
+    pluginRoot: PLUGIN_ROOT, committed: prFacts.committed, failedStep: prFacts.failed_step,
     base: BASE, branch: state.setup.branch, repo: REPO, commitMessage: prCommitMessage, label: PR_LABEL, prNumber: prFacts.pr_number,
   })
   return {
@@ -3904,6 +3914,7 @@ feedClockMark('pr_end', epochResOf(pr))
 // ci_verify: ci の AC がある run だけ。local-verify で決着した run は wait:false（round の CI 判定から外すが待たない）。
 const LOCAL_VERIFY_DECIDED = localVerifyCiOutcome(state.localVerify) != null
 const prIterateArgs = () => ({
+  plugin_root: PLUGIN_ROOT,
   pr: pr.pr_number, acceptance_criteria: req.acceptance_criteria,
   plugin_commit: PLUGIN_COMMIT,
   // CI 待ちの上限（秒）。dev-flow-prerun が base の CI 所要時間から決めた値（単体起動の pr-iterate-prerun と同じ求め方）
@@ -3972,7 +3983,7 @@ if (LITE) {
   } else {
     // 中継の返り値（check-ci の stdout の文字列。hook が実 stdout に縛る）を parse する。null・空・形の違いは error → full pr-iterate へ委譲
     const ciLite = ciRelayResult(await failOpenAgent(
-      ciCheckPrompt({ pr: pr.pr_number, repo: REPO }),
+      ciCheckPrompt({ pluginRoot: PLUGIN_ROOT, pr: pr.pr_number, repo: REPO }),
       { agentType: 'stdout-relay', schema: CI_RELAY_STDOUT, label: 'ci-check-lite', phase: 'PR' },
     ))
     if (ciLite.status === 'passed' || ciLite.status === 'no_checks') {
@@ -4006,7 +4017,7 @@ let finalized = null
 let finalizeError = null
 try {
   finalized = await workflow('dev-flow:dev-flow-finalize-run', {
-    issue: ISSUE, repo: REPO, base: BASE, worktree: WT, gate_policy: GATE_POLICY,
+    plugin_root: PLUGIN_ROOT, issue: ISSUE, repo: REPO, base: BASE, worktree: WT, gate_policy: GATE_POLICY,
     state, pr, pr_body: prBody, iterate: iterate ?? null, route,
     ac_verify: AC_VERIFY, ac_verify_indexes: AC_VERIFY_INDEXES, ci_ac_indexes: CI_AC_INDEXES,
     test_discovery_note: TEST_DISCOVERY_NOTE, test_commands: TEST_COMMANDS,
@@ -4036,7 +4047,7 @@ const telemetryHandoff = buildJournalHandoffPayload({
   repo: repoFromGithubUrl(pr.pr_url) ?? REPO,
   pr_number: Number(pr.pr_number),
   // plugin bin/ の bare 名。Stop hook の [[ -x ]] は偽になり FALLBACK_JOURNAL で解決される（fail-open）
-  journal_sh: 'journal',
+  journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
   ...(finalizeReason
     ? { error_category: 'finalize_failed', error_msg: finalizeReason.slice(0, 500), error_phase: 'Final reconcile' }
     : state.guardBlockedResults.length ? { error_category: 'guard_blocked' } : {}),
@@ -4119,7 +4130,7 @@ return { ...finalizeResult, journal_log_status: journalLogStatus, note: finalize
     try {
       const abortPayload = buildAbortHandoffPayload({
         skill: 'dev-flow', issue: Number(ISSUE), repo: REPO,
-        journal_sh: 'journal',
+        journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
         phase: ABORT_CTX.phase, label: ABORT_CTX.label, error: e,
         telemetry: {
           ...(ABORT_CTX.shape ? { shape: ABORT_CTX.shape } : {}),

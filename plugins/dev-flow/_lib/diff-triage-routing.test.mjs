@@ -105,7 +105,7 @@ test('[diff-triage-routing][A6] 統合呼び出しの prompt が diff-triage を
   const { calls } = await defaultRun();
   const call = calls.find((c) => c.label === 'danger-grep');
   assert.ok(
-    call.prompt.includes('diff-triage /tmp/wt origin/main'),
+    call.prompt.includes('/plugin/libexec/diff-triage /tmp/wt origin/main'),
     'execDiffTriagePhase の統合呼び出し prompt が diff-triage の argv token を含んでいない',
   );
 });

@@ -7,7 +7,7 @@ bats_require_minimum_version 1.5.0
 # 用意する: prompt.md（prompt + diff）・schema.json（strict 形）・空の cwd/（codex の -C）。
 # 起動形そのもの（codexSecurityReviewCommand）と hook の一致は _lib/security-review.test.mjs が確かめる。
 
-BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/bin/security-review-codex-prep"
+BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/libexec/security-review-codex-prep"
 HEAD_SHA="$(printf 'a%.0s' {1..40})"
 
 setup() {

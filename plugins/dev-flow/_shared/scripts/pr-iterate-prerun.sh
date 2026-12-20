@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # pr-iterate-prerun.sh - /pr-iterate 単体起動の isolation preflight を 1 コマンドに集約する (issue #828)
 #
-# top-level Bash が bare 名 launcher (bin/pr-iterate-prerun) 経由でこのスクリプトを実行し、wrapper skill
+# top-level Bash が launcher (libexec/pr-iterate-prerun) 経由でこのスクリプトを実行し、wrapper skill
 # (pr-iterate/SKILL.md) が stdout の JSON 1 行を EnterWorktree の path と
 # `Workflow({ name: 'dev-flow:pr-iterate-run', args: { pr, nested, prior_devflow } })` の nested・prior_devflow へ渡す。
 # workflow 側は NESTED 分岐で pr-meta（haiku の PR metadata 転写）と isolation-cleanup を起動しない。

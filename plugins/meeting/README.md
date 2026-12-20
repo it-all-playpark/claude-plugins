@@ -24,8 +24,9 @@ meeting-rec (Swift)                        transcribe.py                      /m
 ## セットアップ
 
 1. plugin を入れる: `/plugin install meeting@playpark`
-2. `meeting setup` を実行する: Claude Code に「`meeting setup` を実行して」と頼む（plugin の `bin/` は Claude Code の
-   Bash の PATH に入る）か、ターミナルで `bash "<plugin の install 先>/bin/meeting" setup` を実行する
+2. setup を実行する: Claude Code に「meeting plugin の `libexec/meeting setup` を実行して」と頼むか、ターミナルで
+   `bash "<plugin の install 先>/libexec/meeting" setup` を実行する（setup が `~/.local/bin/meeting` に symlink を張るので、
+   以後の `meeting <サブコマンド>` はターミナルからそのまま使える）
 
 `meeting setup` は次を順に行う。何度実行してもよく、済んでいる手順は飛ばす:
 

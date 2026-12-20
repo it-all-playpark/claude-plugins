@@ -1,5 +1,5 @@
 // local-verify: ci の AC（repo の ci_verify で CI の check が判定する AC。issue #861）を、PR を出す前に
-// pg-broker の使い捨て Postgres に向けたローカル実行（plugin bin/ の local-verify）で判定する経路の純関数（issue #863）。
+// pg-broker の使い捨て Postgres に向けたローカル実行（plugin の libexec/ の local-verify）で判定する経路の純関数（issue #863）。
 //
 // Validate が green になった後・Diff triage の前に、ci の AC があり repo が "dev-flow".local_verify を宣言した run だけ
 // local-verify start → wait（終わるまで繰り返す。_lib/bg-job-wait.mjs の waitBgJob）→ stop を exec-proxy で呼ぶ。

@@ -22,7 +22,7 @@ Marketplaces で auto-update を有効化。`DISABLE_AUTOUPDATER=1` 環境では
 
 ```
 /plugin marketplace add it-all-playpark/claude-plugins
-/plugin install playpark-core@playpark    # 共有基盤（_lib/common.sh, bin/journal）
+/plugin install playpark-core@playpark    # 共有基盤（_lib/common.sh, libexec/journal）
 /plugin install dev-flow@playpark         # issue-to-LGTM ワークフロー（playpark-core は dependencies で自動解決）
 /plugin install playpark-skills@playpark  # 個人用スキル一式（任意）
 /plugin install host-exec@playpark        # sandbox 外での承認付き実行ツール（任意）
@@ -121,11 +121,6 @@ Use skills in Claude Code:
 
 4. **再起動して解決確認**: Claude Code を再起動したうえで、以下を確認します。
 
-   ```bash
-   command -v journal              # playpark-core の bin/journal が解決すること
-   command -v diff-triage          # dev-flow の bin/ が解決すること
-   ```
-
    `/dev-flow <issue>` を実行し、`dev-flow:dev-flow-run` が起動することを確認してください。
 
 5. **即時反映の確認**: link mode では repo のファイル編集が再 install なしに反映されます。
@@ -146,21 +141,16 @@ dev-flow を開発する場合のみ使う）だけで済みます。`tests/plug
 
 `dev-flow` plugin（dynamic workflow・subagent・hook）は Claude Code 専用です。ほかの agent から
 使えるのは `playpark-skills` の skill だけで、clone した本 repo を symlink で参照させます。
-skill とその script は Claude Code plugin の実行環境を前提に書かれているため、次の 2 つを
-自分で用意してください。
+skill とその script は Claude Code plugin の実行環境を前提に書かれているため、次を自分で用意してください。
 
-- **PATH**: `plugins/playpark-core/bin` と `plugins/playpark-skills/bin` を PATH に通す。
-  `_lib/common.sh` を使う script は PATH 上の `journal`（playpark-core の `bin/journal`）から
-  `common.sh` を探すため、`plugins/playpark-core/bin` が無いと exit 127 で止まります。SKILL.md が
-  呼ぶ `<skill>-<action>` 形式の bare 名コマンドは `plugins/playpark-skills/bin` にあります。
 - **`${CLAUDE_PLUGIN_ROOT}`**: Claude Code が SKILL.md 読み込み時に plugin root へ展開する変数で、
   ほかの agent では展開されません。`<repo>/plugins/playpark-skills` を同名の環境変数として export
-  してください。
+  してください。SKILL.md が呼ぶ実行物は `${CLAUDE_PLUGIN_ROOT}/libexec/<skill>-<action>` の絶対パスで、
+  PATH の設定は要りません（`_lib/common.sh` は plugin の中の生成コピー `_lib/core/` から読みます）。
 
 ```bash
 # <repo> は本 repo の clone 先
 ln -sf <repo>/plugins/playpark-skills ~/.<tool>/skills
-export PATH="<repo>/plugins/playpark-core/bin:<repo>/plugins/playpark-skills/bin:$PATH"
 export CLAUDE_PLUGIN_ROOT="<repo>/plugins/playpark-skills"
 ```
 
@@ -293,11 +283,12 @@ skill-config.json                              # プロジェクト設定（リ�
 ### スクリプトからの利用
 
 ```bash
-# Bash: playpark-core の _lib/common.sh を PATH 上の bin/journal 経由で解決する
-# （plugin root は version+hash 付き cache パスなので相対 `../` では跨げない）
+# Bash: playpark-core の _lib/common.sh は、自 plugin の生成コピー（_lib/core/）を script の場所から読む
+# （plugin root は version+hash 付き cache パスなので相対 `../` では他 plugin に届かず、PATH にも載らない。
+#   コピーは tools/sync-core-copies.mjs --write が正本から作る）
 # → global + project の merged config が返る
-_CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
-source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"
 config=$(load_skill_config "ga-analyzer")
 ```
 
@@ -418,7 +409,7 @@ skills/
 │   │   │   └── common.sh                 # Bash共通関数（設定読み込み等）
 │   │   ├── _shared/
 │   │   │   └── references/subagent-dispatch.md  # Subagent dispatch 必須5要素
-│   │   ├── bin/journal                   # core bare 名 wrapper
+│   │   ├── libexec/journal               # journal の wrapper（呼び出しは plugin の場所からの絶対パス）
 │   │   └── journal/                      # journal.sh（dev-flow telemetry・失敗記録）
 │   ├── dev-flow/                         # issue-to-LGTM ワークフロー plugin（skills + agents + workflows）
 │   │   ├── .claude/
@@ -427,11 +418,13 @@ skills/
 │   │   ├── agents/                       # dev-flow agent 定義の実体
 │   │   ├── _lib/                         # workflow のロジック本体・test
 │   │   ├── _shared/scripts/              # dev-flow 共通スクリプト
-│   │   ├── bin/                          # dev-flow bare 名 wrapper
+│   │   ├── _lib/core/                    # playpark-core の正本の生成コピー（直接編集しない）
+│   │   ├── libexec/                      # dev-flow の実行物の wrapper（<plugin_root>/libexec/<name> で呼ぶ）
 │   │   └── dev-flow/, dev-flow-health/,
 │   │       git-issue/, issue-triage/, pr-iterate/（各 SKILL.md）
 │   ├── playpark-skills/                  # 個人用スキル plugin（dependencies: playpark-core）
-│   │   ├── bin/                          # playpark-skills bare 名 wrapper（<skill>-<action> 命名）
+│   │   ├── libexec/                      # playpark-skills の実行物の wrapper（<skill>-<action> 命名）
+│   │   ├── _lib/core/                    # playpark-core の正本の生成コピー（直接編集しない）
 │   │   ├── _lib/config.py                # Python共通設定ローダー
 │   │   ├── _shared/                      # スキル共通ユーティリティ・schemas・templates
 │   │   └── <skill-name>/                 # 各スキル
@@ -444,7 +437,7 @@ skills/
 │   │   ├── types/index.d.ts              # $.state の型（承認を記憶したコマンド）
 │   │   └── tests/host-exec.test.ts       # claude plugin test で実行
 │   ├── meeting/                          # 会議の自動録音・文字起こし・議事録 plugin（macOS）
-│   │   ├── bin/meeting                   # CLI（setup で固定パスにインストール）
+│   │   ├── libexec/meeting               # CLI（setup で固定パスにインストール）
 │   │   ├── recorder/                     # Swift: ScreenCaptureKit 録音 + CoreAudio で会議検知
 │   │   ├── transcribe/                   # Python: mlx-whisper + pyannote
 │   │   └── meeting-notes/SKILL.md
@@ -478,14 +471,9 @@ Issues and Pull Requests are welcome. Each skill follows this structure:
 
 ### テスト実行
 
-`bash tests/run-all-bats.sh` / `bash tests/run-node-tests.sh` は `plugins/playpark-core/bin` と
-`plugins/dev-flow/bin` を PATH 先頭へ自動で前置してから実行します（cross-plugin の
-`_lib/common.sh` locator が PATH 上の `bin/journal` をアンカーに解決するため）。個別の `.bats`
-ファイルを単体実行する場合は同じ前置を自分で行ってください。
-
-```bash
-PATH="<repo>/plugins/playpark-core/bin:<repo>/plugins/dev-flow/bin:$PATH" bats <file>
-```
+`bash tests/run-all-bats.sh` / `bash tests/run-node-tests.sh` で実行します。plugin の実行物は PATH に載せず、
+テストは script の場所（`plugins/<plugin>/libexec/<name>` か script 本体）から呼ぶので、個別の `.bats` も
+そのまま `bats <file>` で実行できます。
 
 ## About playpark LLC
 

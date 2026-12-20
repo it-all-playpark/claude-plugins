@@ -201,18 +201,18 @@ export function implementDrops(plan, results) {
  *   notes: 実装 spawn prompt に足す注記（呼び出しごとに読む — 削除手段の注記は Implement の途中で決まる）。visual は
  *   visualSnapshotsScenarioNote（_lib/visual-snapshots.mjs）の文で、宣言の無い run は空文字
  */
-export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, spawnFailOpen, log, notes }) {
+export function makeImplementLoop({ pluginRoot, wt, issue, repo, base, commandsFile, spawn, spawnFailOpen, log, notes }) {
   // 中身は `run-tests start` の stdout 転写だけ（run-tests-prompt）。Turbopack fallback 規約は渡さない — 転写 agent は
   // テストを実行し直さないので判断の余地を持ち込むだけになる。--base は他の diff 系 proxy と同じ origin/<base>。
-  const testRunPrompt = runTestsPrompt(wt, `origin/${base}`, commandsFile)
+  const testRunPrompt = runTestsPrompt(pluginRoot, wt, `origin/${base}`, commandsFile)
   // commit-hook#<iter>: PR phase の commit と同じ stage 内容に対象 repo の pre-commit hook を回す prompt。
-  const hookPrompt = preCommitHookPrompt(wt)
+  const hookPrompt = preCommitHookPrompt(pluginRoot, wt)
 
   // start 1 回のあと wait を繰り返す（null・schema 不一致・待機上限は tests:'error'）。start / wait の throw は呼び出し側へ投げ直す。
   function runTestsAgent(label, phase) {
     const opts = { agentType: 'dev-runner-haiku', phase }
     return runTestsJob({
-      wt, startPrompt: testRunPrompt, label, schema: GREEN, waitJob: waitBgJob,
+      pluginRoot, wt, startPrompt: testRunPrompt, label, schema: GREEN, waitJob: waitBgJob,
       spawn: (prompt, o) => spawn(prompt, { ...opts, ...o }),
       spawnStop: (prompt, o) => spawnFailOpen(prompt, { ...opts, ...o }),
     })
@@ -291,14 +291,14 @@ export function makeImplementLoop({ wt, issue, repo, base, commandsFile, spawn, 
   // diff のファイル一覧（base → 検証用の commit。未コミット・untracked の変更を含む）を verbatim 転写させる read-only exec-proxy の prompt。
   // 作業ツリーは agent に読ませず、verify-snapshot が worktree の今の状態から作る commit との差分を取らせる（テストが走った tree と同じ）。
   function validateDiffFilesPrompt() {
-    return `次の 2 コマンドを順に、それぞれ **先頭トークンが verify-snapshot / git の bare 単文** で 1 回ずつ実行せよ`
+    return `次の 2 コマンドを順に、それぞれ一字一句そのままの単文で 1 回ずつ実行せよ`
       + `（cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止。worktree は引数で渡しているため cd は不要）。`
       + `1 つ目は worktree の今の状態から検証用の commit を作り、stdout に JSON 1 行 {"commit":"<sha>","tree":"<tree id>"} を出す。`
       + `2 つ目の <commit> は、1 つ目の stdout の commit の値（hex の sha）に一字一句置き換えてから実行する。`
       + `2 つ目の stdout の各行（ファイルパス）を配列 lines に一字一句そのまま（要約・整形・並べ替え・件数制限をせず）入れて {"ok": true, "lines": [...]} で返せ`
       + `（stdout が空なら {"ok": true, "lines": []}。どちらかが exit 非0・実行不能、または 1 つ目の stdout から commit を読めないなら ok:false/error で返せ。`
       + `失敗時に ok:true を生成してはならない。作業ツリーを読む git のコマンドで代えてはならない）:\n`
-      + `verify-snapshot commit ${wt}\n`
+      + `${pluginRoot}/libexec/verify-snapshot commit ${wt}\n`
       + `git -C ${wt} diff --name-only origin/${base} <commit>`
   }
 

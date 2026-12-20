@@ -110,8 +110,8 @@ function redgreenProxyPrompt(cmd, fallback) {
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、${fallback} を一字一句そのまま返せ:\n${cmd}`;
 }
 
-export function redgreenStateDirPrompt(wt) {
-  return redgreenProxyPrompt('redgreen-verify state-dir', '{"state_dir":""}');
+export function redgreenStateDirPrompt(pluginRoot) {
+  return redgreenProxyPrompt(`${pluginRoot}/libexec/redgreen-verify state-dir`, '{"state_dir":""}');
 }
 
 /**
@@ -131,6 +131,7 @@ export function redgreenStateDirFrom(res) {
  * commandsFile は Setup で解決したテストコマンドのファイル（dev-flow-test-commands の commands_file。run-tests の --commands と
  * 同じもの）で、redgreen-verify はその形でだけテストを実行する。null なら --commands を付けない（全ペアが入力エラーになる）。
  *
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @param {string} stateDir redgreen-verify state-dir が作ったパス
  * @param {Array<{test_files: string[], impl_files: string[]}>} pairs buildRedgreenPairs の pairs
@@ -138,17 +139,17 @@ export function redgreenStateDirFrom(res) {
  * @param {string|null} [commandsFile] 解決したテストコマンドのファイル
  * @returns {string}
  */
-export function redgreenStartPrompt(wt, stateDir, pairs, base = null, commandsFile = null) {
+export function redgreenStartPrompt(pluginRoot, wt, stateDir, pairs, base = null, commandsFile = null) {
   return redgreenProxyPrompt(
-    `redgreen-verify start --state-dir ${stateDir} ${base ? `--base ${base} ` : ''}${commandsFile ? `--commands ${commandsFile} ` : ''}${wt} `
+    `${pluginRoot}/libexec/redgreen-verify start --state-dir ${stateDir} ${base ? `--base ${base} ` : ''}${commandsFile ? `--commands ${commandsFile} ` : ''}${wt} `
       + pairs.map((p) => `'${p.test_files.join(',')}' '${p.impl_files.join(',')}'`).join(' '),
     '{"results":[]}');
 }
 
-export function redgreenWaitPrompt(wt, stateDir) {
-  return redgreenProxyPrompt(`redgreen-verify wait --state-dir ${stateDir} --wait-sec ${REDGREEN_WAIT_SEC}`, '{"results":[]}');
+export function redgreenWaitPrompt(pluginRoot, stateDir) {
+  return redgreenProxyPrompt(`${pluginRoot}/libexec/redgreen-verify wait --state-dir ${stateDir} --wait-sec ${REDGREEN_WAIT_SEC}`, '{"results":[]}');
 }
 
-export function redgreenStopPrompt(wt, stateDir) {
-  return redgreenProxyPrompt(`redgreen-verify stop --state-dir ${stateDir}`, '{"ok":false}');
+export function redgreenStopPrompt(pluginRoot, stateDir) {
+  return redgreenProxyPrompt(`${pluginRoot}/libexec/redgreen-verify stop --state-dir ${stateDir}`, '{"ok":false}');
 }

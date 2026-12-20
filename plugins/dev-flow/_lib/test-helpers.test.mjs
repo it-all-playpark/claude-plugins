@@ -375,7 +375,7 @@ test('[test-helpers] (e) makeDevFlowSandbox: dev-flow.js 実 run が error===nul
 
 test('[test-helpers] (f) makePrIterateSandbox: pr-iterate.js 実 run（args "5"）が result.status==="lgtm" で完走すること', async () => {
   const src = readFileSync(prIteratePath, 'utf8');
-  const { ctx } = makePrIterateSandbox({ args: '5' });
+  const { ctx } = makePrIterateSandbox({ args: { pr: 5 } });
 
   const { result, error } = await runWorkflowCapture(src, ctx, '.claude/workflows/pr-iterate.js');
 

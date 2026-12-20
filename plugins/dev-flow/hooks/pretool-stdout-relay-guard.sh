@@ -9,13 +9,14 @@
 #   stdout-relay に写させる。中継は PR の worktree を cwd に起動し（PR が変えた CLAUDE.md 等を受け取り得る）、誘導されて
 #   check-ci を実行せずに件数ごと整った status:"passed" を返し得る。workflow 側の事後の照合ではそれを止められないので、
 #   workflow が書いた prompt と harness が記録した実行結果を正にする（_lib/scripts/stdout-relay-bind.mjs）。
-#   許す先頭トークンは check-ci だけ（Merge tier の merge-tier-facts の中継など、他の用途はこの hook の対象にしない）。
+#   許す先頭トークンは `${CLAUDE_PLUGIN_ROOT}/libexec/check-ci` だけ（Merge tier の merge-tier-facts の中継など、他の用途はこの hook の対象にしない）。
 #
 # 判定フロー:
 #   1. 入力に `stdout-relay` の文字列が無い → 無出力 exit 0（他の agent・メイン session の高速経路）
 #   2. JSON として読めない → deny。`agent_type` が `dev-flow:stdout-relay` でない・tool が Bash / StructuredOutput でない
 #      → 無出力 exit 0
-#   3. Bash は command が改行・`|` `;` `&` `<` `>` `` ` `` `$` を含む、または先頭トークンが check-ci でないなら deny
+#   3. Bash は command が改行・`|` `;` `&` `<` `>` `` ` `` `$` を含む、または先頭トークンがこの plugin の
+#      `${CLAUDE_PLUGIN_ROOT}/libexec/check-ci`（絶対パスの完全一致）でないなら deny
 #   4. Bash（3 を通ったもの）と StructuredOutput は node の stdout-relay-bind.mjs が通すときだけ通す（Bash は prompt の最終行との
 #      完全一致と dangerouslyDisableSandbox の拒否、返り値はキーが stdout だけで、値が実 stdout の 1 行目との一字一句の一致か空文字）。
 #      node が無い・判定が読めない → deny
@@ -87,5 +88,8 @@ CMD=$(jq -r '.tool_input.command | if type == "string" and (test("\n") | not) th
 
 ALLOWED="stdout-relay は prompt の最終行の check-ci の単文だけを一字一句そのまま実行できる"
 [[ $CMD == *[\|\;\&\<\>\`\$]* ]] && emit_deny "$ALLOWED"
-[[ $CMD == "check-ci "* ]] || emit_deny "$ALLOWED"
+# 先頭トークンはこの plugin の libexec/check-ci の絶対パスと完全に一致するものだけ（bare 名・相対パス・別の場所の同名ファイルは
+# 通さない）。plugin の場所が分からなければ判定できないので deny
+[[ ${CLAUDE_PLUGIN_ROOT:-} == /* ]] || emit_deny "plugin の場所（CLAUDE_PLUGIN_ROOT）が分からず command を判定できない"
+[[ $CMD == "${CLAUDE_PLUGIN_ROOT}/libexec/check-ci "* ]] || emit_deny "$ALLOWED"
 bind

@@ -96,7 +96,7 @@ test("dev-runner.md: 役割記述が agentType: 'dev-runner' の実呼び出し�
   assert.match(description, /analyze-issue/, `description が analyze-issue の直接実行を指していない:\n${description}`);
   const clarifyRow = md.split('\n').find((l) => l.startsWith('| analyze-clarify'));
   assert.ok(clarifyRow, 'dev-runner.md に analyze-clarify の行が無い');
-  assert.ok(clarifyRow.includes('`analyze-issue <n> [--repo R] --depth comprehensive --dump-body <path>`'), `analyze-clarify の行が analyze-issue の直接実行を指していない: ${clarifyRow}`);
+  assert.ok(clarifyRow.includes('`${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue <n> [--repo R] --depth comprehensive --dump-body <path>`'), `analyze-clarify の行が analyze-issue の直接実行を指していない: ${clarifyRow}`);
   const src = readFileSync(join(pluginRoot, '.claude/workflows/dev-flow.js'), 'utf8');
   assert.ok(
     /agentType: 'dev-runner', schema: \w+, label: `analyze-clarify#/.test(src),

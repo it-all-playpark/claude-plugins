@@ -2,7 +2,7 @@
 // run で、基準画像を撮り直す経路の部品。dev-flow-evaluate（PR を作る前）と pr-iterate（各 review の前）が使う。
 //
 // 撮影の単位は worktree の tree OID（worktree-diff-hash。staged + unstaged + untracked）。撮影の前に tree を取り、最後に撮影した
-// tree と違えば、宣言コマンドを plugin bin/ の local-verify（paths のある宣言。切り離した実行・使い捨て DB・上限時間）で
+// tree と違えば、宣言コマンドを plugin の libexec/ の local-verify（paths のある宣言。切り離した実行・使い捨て DB・上限時間）で
 // head の worktree に対して実行する。dev-flow-evaluate は PR を作る前に撮るので、変わった PNG は PR の最初の commit に入る。pr-iterate は
 // review の前に撮り、変わった PNG を commit・push してから review するので、review は撮り直した PNG を含む head を見る。
 //   passed: command が変えたのは paths の下の PNG だけ（local-verify が確かめた）→ PNG を worktree に残す
@@ -161,11 +161,11 @@ export const VISUAL_SNAPSHOTS_TREE = {
   type: 'object', required: ['hash', 'empty'],
   properties: { hash: { type: 'string' }, empty: { type: 'boolean' }, epoch: { type: 'number' } },
 }
-export function visualSnapshotsTreePrompt(wt) {
-  return `次のコマンドを **先頭トークンが worktree-diff-hash の bare 単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止`
+export function visualSnapshotsTreePrompt(pluginRoot, wt) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/worktree-diff-hash の単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止`
     + `（第 1 引数で worktree 絶対パスを渡しているため cd は不要）:\n`
-    + `worktree-diff-hash ${wt} HEAD`
+    + `${pluginRoot}/libexec/worktree-diff-hash ${wt} HEAD`
 }
 // visualSnapshotsListPrompt の応答。
 export const VISUAL_SNAPSHOTS_LINES = {
@@ -187,9 +187,9 @@ export function visualSnapshotsRunState(lastTree = null) {
 // 表示だけの処理の失敗で呼び出し元を止めない。
 // 返り値 { attempted, captured, before, after }: attempted は撮影コマンドを起動したか、captured はその撮影の PNG を
 // worktree に残したか、before / after は撮影の前後の tree（取れなければ null）。
-export async function captureVisualSnapshots({ decl, wt, run, readTree, at, carryOn, spawn, log }) {
+export async function captureVisualSnapshots({ pluginRoot, decl, wt, run, readTree, at, carryOn, spawn, log }) {
   try {
-    return await captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn, spawn, log })
+    return await captureVisualSnapshotsOnce({ pluginRoot, decl, wt, run, readTree, at, carryOn, spawn, log })
   } catch (e) {
     run.note = `撮影の途中で例外が起きたため、撮影の結果を確かめられていない（${String(e && e.message ? e.message : e).slice(0, 200)}）`
     run.lastTree = null
@@ -197,7 +197,7 @@ export async function captureVisualSnapshots({ decl, wt, run, readTree, at, carr
     return { attempted: true, captured: false, before: null, after: null }
   }
 }
-async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn, spawn, log }) {
+async function captureVisualSnapshotsOnce({ pluginRoot, decl, wt, run, readTree, at, carryOn, spawn, log }) {
   const before = await readTree('before')
   if (before == null) {
     run.note = '撮影前の worktree の tree を取得できなかったため撮影していない'
@@ -216,20 +216,20 @@ async function captureVisualSnapshotsOnce({ decl, wt, run, readTree, at, carryOn
   let res = null
   try {
     const start = await spawn(
-      proxy(`local-verify start --worktree '${wt}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(decl)}`),
+      proxy(`${pluginRoot}/libexec/local-verify start --worktree '${wt}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(decl)}`),
       runner(VISUAL_SNAPSHOTS_RESULT, `visual-snapshots-start#${n}`),
     )
     res = await waitBgJob({
       start,
       wait: (k) => spawn(
-        proxy(`local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
+        proxy(`${pluginRoot}/libexec/local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
         runner(VISUAL_SNAPSHOTS_RESULT, `visual-snapshots-wait#${n}.${k}`),
       ),
       maxPolls: localVerifyWaitPolls(decl.timeout_seconds),
       schema: VISUAL_SNAPSHOTS_RESULT,
     })
   } finally {
-    const stop = await spawn(proxy(`local-verify stop --state-dir '${stateDir}'`), runner(VISUAL_SNAPSHOTS_STOP, `visual-snapshots-stop#${n}`))
+    const stop = await spawn(proxy(`${pluginRoot}/libexec/local-verify stop --state-dir '${stateDir}'`), runner(VISUAL_SNAPSHOTS_STOP, `visual-snapshots-stop#${n}`))
     if (!stop || stop.ok !== true) log(`⚠️ visual-snapshots-stop#${n}: 停止を確認できない（${stop?.error ?? 'proxy の応答が無い'}）— 後片付けは local-verify の supervisor の trap に委ねる`)
   }
   const outcome = visualSnapshotsOutcome(res, localVerifyVerdict(res), decl.timeout_seconds)
@@ -294,7 +294,7 @@ export function visualSnapshotsChangedPaths(paths, list) {
 export function visualSnapshotsCommitPrompt({ wt, pr, headRef, paths, pushSteps }) {
   const specs = visualSnapshotsPngSpecs(paths)
   return `## Objective\n撮り直した基準画像の PNG を PR #${pr} のブランチに commit・push し、commit の前後の head sha を返す。\n\n`
-    + `## Steps\n以下を順に bare 単文（先頭トークンが git・pr-push のいずれか。cd 前置・bash 前置・env 代入前置・&& 連結禁止）で実行せよ:\n`
+    + `## Steps\n以下を順に単文（先頭トークンが git か、手順に書いた pr-push の絶対パス。cd 前置・bash 前置・env 代入前置・&& 連結禁止）で実行せよ:\n`
     + `1. \`git -C ${wt} rev-parse HEAD\` を実行し、stdout の 40 桁 hex をそのまま head_before とする（失敗時は空文字）。\n`
     + `2. \`git add -- ${specs}\` を実行する（一字一句そのまま 1 回。パスを書き換え・追加・削除しない。ほかの add は実行しない）。\n`
     + `3. \`git commit -m "test(pr-${pr}): ${VISUAL_SNAPSHOTS_COMMIT_SUBJECT}" -- ${specs}\` を実行する。exit 0 なら committed:true。`

@@ -1,12 +1,12 @@
 // security-review-scope.mjs - PR の diff を取り、敵対的 security review の対象かを _lib/security-review-scope.mjs で
-// 決める CLI（issue #1063）。bin/security-review-scope（_shared/scripts/security-review-scope.sh 経由）から呼ぶ。
+// 決める CLI（issue #1063）。libexec/security-review-scope（_shared/scripts/security-review-scope.sh 経由）から呼ぶ。
 // 規則は security-review-scope.mjs の 1 か所に置き、shell 側に写しを持たない。
 //
 // Usage:
 //   node security-review-scope.mjs <worktree> <base-ref> [<head-ref>] [--save-diff]
 //     → `<base-ref>...<head-ref>`（既定 HEAD）の diff を判定する（PR の commit 済みの diff）
 //   node security-review-scope.mjs <worktree> <base-ref> --working-tree
-//     → merge-base(<base-ref>, HEAD) と検証用の commit（PATH 上の `verify-snapshot commit` が worktree の今の状態から
+//     → merge-base(<base-ref>, HEAD) と検証用の commit（`libexec/verify-snapshot commit` が worktree の今の状態から
 //       作る。未コミット・untracked を含み、実 index は触らない）の diff を判定する（dev-flow の Diff triage。
 //       implementer は commit しない）。作業ツリーは自分で読まない — テスト・ほかの判定と同じ tree を見る
 //   --save-diff: diff 全文を worktree の外の新しい一時ディレクトリ（os.tmpdir() 配下の dev-flow-security-review-XXXXXX）の
@@ -25,6 +25,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   isReviewerContextPath, reviewerImportClosure, securityReviewScope, SECURITY_SCOPE_DIFF_ARGS, SECURITY_SCOPE_GIT_CONFIG,
   parseRawDiff, elidedImageCandidates, elidedImages,
@@ -99,7 +100,7 @@ try {
   let headSha = null
   let to
   if (workingTree) {
-    const snapshot = JSON.parse(execFileSync('verify-snapshot', ['commit', worktree], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8'))
+    const snapshot = JSON.parse(execFileSync(process.env.DEVFLOW_VERIFY_SNAPSHOT ?? fileURLToPath(new URL('../../libexec/verify-snapshot', import.meta.url)), ['commit', worktree], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8'))
     to = gitText(['rev-parse', '--verify', `${snapshot.commit}^{commit}`])
   } else {
     headSha = gitText(['rev-parse', '--verify', `${head}^{commit}`])

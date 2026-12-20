@@ -1,7 +1,7 @@
-# bin/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
-# sandbox.excludedCommands を決めるときの正典で、bin/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
+# libexec/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
+# sandbox.excludedCommands を決めるときの正典で、libexec/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
 #   inside  : sandbox の中で動かす。excludedCommands に入れない（repo の任意コードを実行するものは外に出すと脱出口になる）
-#   outside : sandbox の中では動かない。bare 名 `<name>` と `<name> *` を excludedCommands に入れる
+#   outside : sandbox の中では動かない。plugin の場所の絶対パス `<plugin の場所>/libexec/<name>` と `<plugin の場所>/libexec/<name> *` を excludedCommands に入れる（名前だけの指定は一致しない）
 # 列はタブ区切り: <name> TAB <inside|outside> TAB <理由>
 ac-lint	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
 analyze-issue	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
@@ -18,6 +18,7 @@ diff-risk-classify	inside	git / gh は sandbox 内で認証され、.git/config 
 diff-triage	inside	worktree の git status / git diff --numstat を読むだけで、push / fetch / gh を呼ばず .git/config を書かない
 ensure-worktree-deps	inside	detect-and-install を呼ぶ。sandbox 外に出すと脱出口になる（skills #868）
 issue-triage	inside	読み取りの gh api と jq だけで、repo のコードを実行せず .git/config を書かない
+journal	inside	playpark-core の journal の生成コピーを呼び、journal の記録先に追記するだけ。記録先は sandbox の書き込み許可に入れて使う（dev-flow の実行物は外に出さない）
 local-verify	inside	repo が宣言した検証コマンドを worktree で bash -c 実行する。sandbox 外に出すと脱出口になる（skills #863）
 merge-tier-facts	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
 porcelain-verdict	inside	node で porcelain 行を判定するだけで、git / gh を呼ばない（claude-plugins #1284）

@@ -20,14 +20,14 @@ Requires `ZERNIO_API_KEY` environment variable (global).
 
 ```bash
 # Load config (reads skill-config.json from the git root of the CWD)
-sns-announce-load-config
+<plugin_root>/libexec/sns-announce-load-config
 
 # Extract metadata (for file input)
-sns-announce-extract-metadata <file> --base-url URL
+<plugin_root>/libexec/sns-announce-extract-metadata <file> --base-url URL
 
 # Get optimal posting time
-sns-announce-get-posting-time <platform> [--date YYYY-MM-DD]
+<plugin_root>/libexec/sns-announce-get-posting-time <platform> [--date YYYY-MM-DD]
 
 # Check X (weighted 280) / Bluesky (300) length before writing output
-sns-announce-check-length <zernio-array.json> | --platform x|bluesky "<text>"
+<plugin_root>/libexec/sns-announce-check-length <zernio-array.json> | --platform x|bluesky "<text>"
 ```

@@ -52,7 +52,7 @@ test('[pr-push] AC-4: push が最初の wait で終わる run の PR phase の s
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.deepEqual(prLabels, ['pr#1']);
   const [prompt] = prompts(calls, 'pr#1');
-  for (const step of ['`git commit -F ', `\`pr-push start ${PUSH_LOG}\``, `\`pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}\``, '`gh api -X POST repos/']) {
+  for (const step of ['`git commit -F ', `\`/plugin/libexec/pr-push start ${PUSH_LOG}\``, `\`/plugin/libexec/pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}\``, '`gh api -X POST repos/']) {
     assert.ok(prompt.includes(step), `pr#1 の prompt に ${step} が無い`);
   }
   assert.equal(workflowCalls[0].opts?.pr, 7);
@@ -67,7 +67,7 @@ test('[pr-push] AC-4: running のときだけ wait の spawn と、その後の 
   for (const label of prLabels) {
     assert.equal(calls.find((c) => c.label === label).agentType, 'dev-flow:dev-runner-haiku', label);
   }
-  assert.ok(prompts(calls, 'pr#1.wait-1')[0].endsWith(`\npr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`));
+  assert.ok(prompts(calls, 'pr#1.wait-1')[0].endsWith(`\n/plugin/libexec/pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`));
   const [create] = prompts(calls, 'pr#1.create');
   assert.ok(/`gh api -X POST repos\/\S+\/pulls .*-F draft=true -F body=@\/tmp\/wt\/\.devflow-tmp\/pr-body\.md --jq '\{number, html_url\}'`/.test(create), create);
   assert.ok(!create.includes('pr-push') && !create.includes('git commit'), `create の prompt が push / commit を再実行させる: ${create}`);
@@ -84,7 +84,7 @@ test('[pr-push] AC-3: wait が running を返し続けると累計上限で pr-p
   assert.equal(PR_PUSH_MAX_WAIT_SEC, 3600);
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.deepEqual(prLabels, ['pr#1', ...WAIT_LABELS, 'pr#1.stop']);
-  assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\npr-push stop ${PUSH_LOG}`));
+  assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\n/plugin/libexec/pr-push stop ${PUSH_LOG}`));
   assert.equal(res.status, 'pr_phase_failed');
   assert.equal(res.error_category, 'pr_phase_failed');
   assert.equal(res.failed_step, 'push');
@@ -115,7 +115,7 @@ test('[pr-push] AC-7: push の記述がある文書は新しい起動形と上�
     assert.ok(/start( |`).*wait/.test(text) && text.includes('pr-push'), `${name} に pr-push の start / wait が無い`);
     for (const limit of ['1800', '3600']) assert.ok(text.includes(limit), `${name} に上限 ${limit} が無い`);
   }
-  assert.ok(docs['exec-proxy.md'].includes('`pr-push stop`') && docs['pipeline.md'].includes('`pr-push stop`') && docs['SKILL.md'].includes('`pr-push stop <log>`'));
+  assert.ok(docs['exec-proxy.md'].includes('`<plugin_root>/libexec/pr-push stop`') && docs['pipeline.md'].includes('`pr-push stop`') && docs['SKILL.md'].includes('`${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop <log>`'));
   assert.ok(/認証付きの network I\/O は[\s\S]{0,40}pr-push[\s\S]*?だけが例外/.test(docs['bg-job.sh']), docs['bg-job.sh'].slice(0, 800));
 });
 
@@ -185,7 +185,7 @@ test('[pr-push] AC-6: PR phase の spawn が throw した経路でも pr-push st
     const { calls, error, prLabels, workflowCalls } = await runFlow({ 'pr#1.stop': STOPPED, ...overrides });
     assert.ok(error?.message.includes('injected'), `${failedLabel}: throw が投げ直されない: ${error?.message}`);
     assert.deepEqual(prLabels, expected);
-    assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\npr-push stop ${PUSH_LOG}`));
+    assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\n/plugin/libexec/pr-push stop ${PUSH_LOG}`));
     assert.equal(workflowCalls.length, 0);
     const abortLog = calls.find((c) => c.label === 'journal-log-abort');
     assert.ok(abortLog?.prompt.includes(`abort@PR/${failedLabel}: injected`), `abort の記録先が ${failedLabel} でない:\n${abortLog?.prompt.slice(0, 600)}`);

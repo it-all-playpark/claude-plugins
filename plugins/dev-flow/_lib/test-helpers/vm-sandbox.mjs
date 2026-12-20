@@ -230,20 +230,25 @@ export function acObservationalNone(prompt) {
 }
 
 // ============================================================
-// devFlowArgs: dev-flow.js 用 args の既定形（{issue, setup}）
+// devFlowArgs: dev-flow.js 用 args の既定形（{issue, plugin_root, setup}）
 // ============================================================
+
+/** テストが args.plugin_root に渡す plugin の場所と、prompt に現れる実行物の接頭辞（`<plugin_root>/libexec`）。 */
+export const PLUGIN_ROOT = '/plugin';
+export const LIBEXEC = `${PLUGIN_ROOT}/libexec`;
 
 /**
  * dev-flow.js 用 args の既定形を返す。setup は dev-flow-prerun の stdout JSON と同形。
  *
  * @param {number|string} [issue=1]
  * @param {Record<string, unknown>} [setupOverrides={}]
- * @returns {{issue: string, setup: Record<string, unknown>}}
+ * @returns {{issue: string, plugin_root: string, setup: Record<string, unknown>}}
  */
 export function devFlowArgs(issue = 1, setupOverrides = {}) {
   const n = String(issue);
   return {
     issue: n,
+    plugin_root: PLUGIN_ROOT,
     setup: {
       ok: true, issue: Number(n), base: 'main', base_source: 'origin/HEAD',
       worktree: '/tmp/wt', branch: `feature/issue-${n}`, head: 'a'.repeat(40),
@@ -504,7 +509,7 @@ export function testCommandsPrepareResponse(overrides = {}) {
  */
 export function testCommandsWriteEcho(patch = {}) {
   return ({ prompt }) => {
-    const m = prompt.split('\n').at(-1).match(/^test-commands-prepare --write (\S+) '(.*)'$/);
+    const m = prompt.split('\n').at(-1).match(/^\S+\/libexec\/test-commands-prepare --write (\S+) '(.*)'$/);
     if (!m) throw new Error(`unexpected write command: ${prompt.split('\n').at(-1)}`);
     return { ok: true, error: null, commands_file: m[1], record: JSON.parse(m[2]), ...patch };
   };
@@ -803,10 +808,11 @@ export function prIterateRounds({ reviewer, fix, ci, commitEnsure } = {}) {
  * @param {{overrides?: Record<string, unknown>, rounds?: Function|null, args?: unknown, extra?: Record<string, unknown>, calls?: Array<object>}} [opts]
  * @returns {ReturnType<typeof makeRecordingSandbox>}
  */
-export function makePrIterateSandbox({ overrides = {}, rounds = null, args = '5', extra = {}, calls = [] } = {}) {
+export function makePrIterateSandbox({ overrides = {}, rounds = null, args = { pr: 5 }, extra = {}, calls = [] } = {}) {
   return makeRecordingSandbox(prIterateResponder(overrides, rounds, { initialHead: args?.nested?.head_sha }), {
     workflow: async () => ({ status: 'lgtm' }),
-    args,
+    // object の args には既定の plugin_root を足す（plugin_root を明示した args はその値のまま）
+    args: args !== null && typeof args === 'object' ? { plugin_root: PLUGIN_ROOT, ...args } : args,
     // pr-iterate.js は各 round で review#i と ci-check#i を parallel() で同時に起動する（issue #806）。
     // dev-flow.js 用の makeRecordingSandbox には置かない（fan-out を持たない側の偽陽性防止）。
     parallel: async (fns) => Promise.all((fns || []).map((f) => f())),

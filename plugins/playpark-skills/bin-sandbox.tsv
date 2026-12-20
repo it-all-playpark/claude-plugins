@@ -1,7 +1,7 @@
-# bin/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
-# sandbox.excludedCommands を決めるときの正典で、bin/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
+# libexec/ の各コマンドを sandbox のどちらで動かすか。Claude Code の sandbox を有効にした環境で
+# sandbox.excludedCommands を決めるときの正典で、libexec/ の全エントリを過不足なく 1 行ずつ書く（tests/bin-sandbox.bats）。
 #   inside  : sandbox の中で動かす。excludedCommands に入れない（repo の任意コードを実行するものは外に出すと脱出口になる）
-#   outside : sandbox の中では動かない。bare 名 `<name>` と `<name> *` を excludedCommands に入れる
+#   outside : sandbox の中では動かない。plugin の場所の絶対パス `<plugin の場所>/libexec/<name>` と `<plugin の場所>/libexec/<name> *` を excludedCommands に入れる（名前だけの指定は一致しない）
 # 列はタブ区切り: <name> TAB <inside|outside> TAB <理由>
 ga-analyzer-fetch	inside	GA4 API（*.googleapis.com）は sandbox 内から届く
 generate-thumbnail	inside	codex を shell なし read-only で sandbox 用の CODEX_HOME から起動し、画像の書き込みは script だけが行う（claude-plugins #1115）

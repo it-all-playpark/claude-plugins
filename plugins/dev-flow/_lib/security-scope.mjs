@@ -1,6 +1,6 @@
 // security-scope.mjs — 敵対的 security review の対象判定を exec-proxy で取る prompt と、その応答の読み方（issue #1063）。
 // dev-flow-evaluate.js（Diff triage の起動時の判定）と pr-iterate.js（LGTM を確定する前の判定）が使う。
-// 判定の規則そのものは _lib/security-review-scope.mjs（bin/ の bare 名 `security-review-scope` が実行する）にあり、
+// 判定の規則そのものは _lib/security-review-scope.mjs（plugin の `libexec/security-review-scope` が実行する）にあり、
 // workflow 側は応答の ok / target を読むだけ。
 //
 // INLINE COPY POLICY: workflow から参照される最上位宣言だけが tools/sync-inlines.mjs --write で inline 生成される。
@@ -28,13 +28,13 @@ export const SECURITY_SCOPE_RELAY_FAILED = { ok: false, target: true, reasons: [
 // head が null なら merge-base と検証用の commit（verify-snapshot が worktree の今の状態から作る。未コミット・untracked を含む）の diff（dev-flow の Diff triage —
 // implementer は commit しない）、head があれば `<base>...<head>` の diff。saveDiff は diff 全文を worktree の外の
 // 新しい一時ディレクトリの pr.diff に書かせる（pr-iterate の security-reviewer・Codex 経路の prep が読む）。
-export function securityScopePrompt({ worktree, base, head = null, saveDiff = false }) {
+export function securityScopePrompt({ pluginRoot, worktree, base, head = null, saveDiff = false }) {
   const tail = head == null ? '--working-tree' : `${head}${saveDiff ? ' --save-diff' : ''}`;
   return '次のコマンドを 1 回だけ実行し、**stdout の JSON object をそのまま** 返せ（判定・要約・脚色をしない。'
     + `exit 非0・stdout 空・JSON 不正なら ${JSON.stringify(SECURITY_SCOPE_RELAY_FAILED)} で返せ。`
-    + '失敗時に target:false を生成してはならない）。先頭トークンが bare 名の単文で実行し、cd 前置・`bash` 前置・'
+    + '失敗時に target:false を生成してはならない）。一字一句そのままの単文で実行し、cd 前置・`bash` 前置・'
     + '環境変数代入前置・&& 連結・パイプ・リダイレクトは付けない:\n'
-    + `security-review-scope ${worktree} ${base} ${tail}`;
+    + `${pluginRoot}/libexec/security-review-scope ${worktree} ${base} ${tail}`;
 }
 
 // Codex 経路の run が review する head と base は、GitHub の PR の値で決める。手元の HEAD・origin/<base> は PR の worktree で動く

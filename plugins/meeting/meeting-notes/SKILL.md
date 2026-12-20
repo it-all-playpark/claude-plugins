@@ -12,7 +12,7 @@ description: >
 
 # meeting-notes
 
-`meeting` CLI（同 plugin の `bin/meeting`）が録音・文字起こしした会議から議事録を作る。
+`meeting` CLI（同 plugin の `libexec/meeting`）が録音・文字起こしした会議から議事録を作る。
 
 ## Usage
 
@@ -26,7 +26,7 @@ description: >
 | `--names` | なし | 話者ラベル → 実名の対応。無ければ Step 2 で推定・確認 |
 | `--no-transcript` | off | 全文の文字起こしを保存しない |
 | `--non-interactive` | off | 質問しない（自動録音後に `claude -p` から呼ばれる場合）。不確かな話者はラベルのまま残し、frontmatter の `unresolved_speakers` に記録し、推定候補を「メモ」に書く |
-| `--name-unresolved NOTE` | なし | 既存の議事録 NOTE の未確定の話者にだけ名前を入れる（`meeting name` から呼ばれる）。「名前の後入れ」の手順だけを行う |
+| `--name-unresolved NOTE` | なし | 既存の議事録 NOTE の未確定の話者にだけ名前を入れる（`${CLAUDE_PLUGIN_ROOT}/libexec/meeting name` から呼ばれる）。「名前の後入れ」の手順だけを行う |
 
 ## 設定（skill-config.json の `meeting-notes`）
 
@@ -66,7 +66,7 @@ description: >
 それ以外の話者ラベルは 1 ラベルずつ「この発言は誰？」で聞く:
 
 1. その話者の代表的な発言を 2〜3 個選ぶ（相槌でなく、内容や話し方で人を思い出せるもの）
-2. 質問の直前に Bash で `meeting play <DIR> <話者ラベル>` を実行し、その話者の声を約 5 秒鳴らす
+2. 質問の直前に Bash で `${CLAUDE_PLUGIN_ROOT}/libexec/meeting play <DIR> <話者ラベル>` を実行し、その話者の声を約 5 秒鳴らす
    （失敗したら声なしで続ける）
 3. AskUserQuestion で 1 話者 1 問として聞く。質問文に発言を `[hh:mm:ss] 発言` の形で並べる。選択肢は
    カレンダーの参加者のうちまだ割り当てていない人（取れたとき）と会話からの推定候補を合わせて最大 3 人、
@@ -76,7 +76,7 @@ description: >
 
 `--non-interactive` のときは聞かず、確信度の高いものだけ置き換える。名前を確定できなかったラベルは
 frontmatter に `unresolved_speakers: [話者A, 話者B]` として書く（全員確定したら行ごと書かない）。
-後から `meeting name` でこの手順の質問だけを行い、名前を入れられる。
+後から `${CLAUDE_PLUGIN_ROOT}/libexec/meeting name` でこの手順の質問だけを行い、名前を入れられる。
 
 話者分離は完璧ではない。同一人物が 2 ラベルに割れている・短い相槌が別人に付いている可能性を念頭に置き、
 文脈上明らかな誤りは要約側で吸収する（文字起こし本文は書き換えない）。
@@ -125,8 +125,8 @@ transcript_path: <保存した全文の絶対パス>
 - `duration_min` は `ended_at` が無ければ（録音プロセスが異常終了した場合）最後の発話の `end` から分に切り上げ、メモに「終了時刻は推定」と書く。
 - `transcript:` と `transcript_path:` は Step 4 で全文を実際に保存したときだけ書く（保存しないなら両方とも行ごと消す）。
   `transcript_path:` には保存した全文の絶対パスを書く。`transcript:` は作成時の cwd 相対なので、
-  `meeting name` が別の cwd から全文を見つけるのに使う。
-- `recording:` と `unresolved_speakers:` は `meeting name` が議事録を探す手がかりなので、上の形のまま 1 行で書く。
+  `${CLAUDE_PLUGIN_ROOT}/libexec/meeting name` が別の cwd から全文を見つけるのに使う。
+- `recording:` と `unresolved_speakers:` は `${CLAUDE_PLUGIN_ROOT}/libexec/meeting name` が議事録を探す手がかりなので、上の形のまま 1 行で書く。
   `unresolved_speakers:` は名前を確定できなかった話者がいるときだけ書く。
 - 書かれていないことを補完しない。推測は「(推測)」と明記する。
 - TODO は自分の担当分を先頭に。
@@ -151,7 +151,7 @@ transcript_path: <保存した全文の絶対パス>
 
 1. NOTE の frontmatter の `unresolved_speakers` と `attendees`、DIR の `transcript.json` を Read する
 2. `unresolved_speakers` の話者だけを Step 2 の「この発言は誰？」の形で聞く（`attendees` の実名はもう割り当て済み）
-3. 名前が入った話者を Bash で `meeting set-names <DIR> "話者A=田中,話者B=佐藤"` に渡す（「不明のまま」は渡さない）。
+3. 名前が入った話者を Bash で `${CLAUDE_PLUGIN_ROOT}/libexec/meeting set-names <DIR> "話者A=田中,話者B=佐藤"` に渡す（「不明のまま」は渡さない）。
    議事録と全文のラベルの置き換えと `unresolved_speakers` からの削除はこのコマンドが行うので、ファイルを直接編集しない。
    失敗したら（保存先の外・シンボリックリンク・`notes_dir` 未設定など）出力をそのまま返し、ファイルを直接直さない
 4. コマンドの出力（更新したファイルと残った未確定の話者）を返す

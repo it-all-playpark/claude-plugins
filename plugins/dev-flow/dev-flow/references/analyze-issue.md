@@ -1,6 +1,6 @@
 # analyze-issue（issue の取得と決定論 parse）
 
-`analyze-issue`（`bin/analyze-issue` → `dev-flow/scripts/analyze-issue.sh`）は GitHub issue を取得し、
+`analyze-issue`（`libexec/analyze-issue` → `dev-flow/scripts/analyze-issue.sh`）は GitHub issue を取得し、
 分析 JSON を stdout に出す exec-proxy。issue の取得は script の中で行う — 呼び出し側は issue を先に
 取得せず、コマンドに redirect / pipe / `cd`・`bash`・env 前置 / `&&` 連結を付けない。
 

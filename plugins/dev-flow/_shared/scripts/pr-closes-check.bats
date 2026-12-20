@@ -10,7 +10,6 @@ bats_require_minimum_version 1.5.0
 setup() {
     SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)/pr-closes-check.sh"
     PLUGIN_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-    CORE_BIN_DIR="$PLUGIN_ROOT/../playpark-core/bin"
 
     STUB_BIN="$(mktemp -d)"
     export GH_STUB_LOG="$STUB_BIN/gh-argv.log"
@@ -26,7 +25,7 @@ cat "$GH_STUB_RESPONSE"
 EOF
     chmod +x "$STUB_BIN/gh"
     ORIG_PATH="$PATH"
-    PATH="$STUB_BIN:$CORE_BIN_DIR:$PATH"
+    PATH="$STUB_BIN:$PATH"
 }
 
 teardown() {
@@ -111,7 +110,7 @@ gh_call_count() {
 
 @test "bin/pr-closes-check launcher 経由でも同じ結果を返す" {
     write_body "Closes #824"
-    run --separate-stderr "$PLUGIN_ROOT/bin/pr-closes-check" --pr 5 --repo o/r --issue 824
+    run --separate-stderr "$PLUGIN_ROOT/libexec/pr-closes-check" --pr 5 --repo o/r --issue 824
     [ "$status" -eq 0 ]
     [ "$output" = "true" ]
 }

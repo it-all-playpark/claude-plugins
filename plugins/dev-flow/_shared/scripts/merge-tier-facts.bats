@@ -12,7 +12,6 @@
 setup() {
     SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)/merge-tier-facts.sh"
     PLUGIN_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-    CORE_BIN_DIR="$PLUGIN_ROOT/../playpark-core/bin"
 
     REPO="$(mktemp -d)"
     git -C "$REPO" init -q -b main
@@ -48,7 +47,7 @@ EOF
     chmod +x "$STUB_BIN/gh"
     write_response "$(printf 'Summary\n\nCloses #824\n')"
     ORIG_PATH="$PATH"
-    PATH="$STUB_BIN:$CORE_BIN_DIR:$PATH"
+    PATH="$STUB_BIN:$PATH"
 }
 
 teardown() {
@@ -246,7 +245,13 @@ api repos/acme/skills/actions/runs?head_sha=$HEAD_SHA&per_page=100&page=1" ]
 #     失敗する stub と差し替える
 # ---------------------------------------------------------------------------
 make_stub_scripts_dir() {
-    STUB_SCRIPTS="$(mktemp -d)"
+    # script は common.sh を自分の場所からの相対（../../_lib/core/）で読むので、plugin と同じ配置で複製する
+    STUB_ROOT="$(mktemp -d)"
+    STUB_SCRIPTS="$STUB_ROOT/_shared/scripts"
+    mkdir -p "$STUB_SCRIPTS" "$STUB_ROOT/_lib"
+    cp -R "$PLUGIN_ROOT/_lib/core" "$STUB_ROOT/_lib/core"
+    # 複製した worktree-diff-hash.sh は libexec/ を自分の場所から引けないので、本物の verify-snapshot を渡す
+    export DEVFLOW_VERIFY_SNAPSHOT="$PLUGIN_ROOT/libexec/verify-snapshot"
     cp "$SCRIPT" "$STUB_SCRIPTS/merge-tier-facts.sh"
     cp "$(dirname "$SCRIPT")/worktree-diff-hash.sh" "$STUB_SCRIPTS/worktree-diff-hash.sh"
     cp "$(dirname "$SCRIPT")/diff-risk-classify.sh" "$STUB_SCRIPTS/diff-risk-classify.sh"
@@ -260,7 +265,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\necho "fatal: Unable to create index.lock: Operation not permitted" >&2\nexit 128\n' > "$STUB_SCRIPTS/worktree-diff-hash.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .diffhash.ok == false and .diffhash.value == null and
@@ -273,7 +278,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\nprintf "%%0400d" 0 | tr 0 x >&2\nexit 1\n' > "$STUB_SCRIPTS/worktree-diff-hash.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     expected="worktree-diff-hash.sh failed (exit 1): $(printf '%0300d' 0 | tr 0 x)"
     printf '%s\n' "$output" | jq -e --arg e "$expected" '.diffhash.ok == false and .diffhash.error == $e'
@@ -283,7 +288,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\nexit 3\n' > "$STUB_SCRIPTS/worktree-diff-hash.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '.diffhash.ok == false and .diffhash.error == "worktree-diff-hash.sh failed (exit 3)"'
 }
@@ -292,7 +297,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\necho "fatal: bad revision" >&2\nexit 2\n' > "$STUB_SCRIPTS/diff-risk-classify.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .risk.ok == false and
@@ -379,7 +384,7 @@ make_stub_scripts_dir() {
         real="$(/usr/bin/which -a "$c" 2>/dev/null | head -1)"
         [[ -n "$real" ]] && ln -s "$real" "$NO_JQ_BIN/$c"
     done
-    PATH="$NO_JQ_BIN:$STUB_BIN:$CORE_BIN_DIR" run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue 824
+    PATH="$NO_JQ_BIN:$STUB_BIN" run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue 824
     rm -rf "$NO_JQ_BIN"
     [ "$status" -eq 0 ]
     [[ "$output" == *'"risk":{"ok":false,"value":null,"error":"jq_not_installed"}'* ]]
@@ -390,7 +395,7 @@ make_stub_scripts_dir() {
 # (l) bin/ launcher (bare 名) から同一結果が得られる
 # ---------------------------------------------------------------------------
 @test "bin/merge-tier-facts launcher 経由でも同一の JSON を返す" {
-    run "$PLUGIN_ROOT/bin/merge-tier-facts" --worktree "$REPO" --base origin/main --pr 42 --repo acme/skills --issue 824
+    run "$PLUGIN_ROOT/libexec/merge-tier-facts" --worktree "$REPO" --base origin/main --pr 42 --repo acme/skills --issue 824
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e --arg tree "$HEAD_TREE" '.diffhash.value.hash == $tree and .pr.ok == true and .closes.value.present == true'
 }

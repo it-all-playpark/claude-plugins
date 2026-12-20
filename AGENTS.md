@@ -17,8 +17,8 @@ bash tests/run-all-bats.sh --strict  # CI 用 (bats 未インストールを err
 plugin の install 手順（marketplace / link mode）は README.md を参照。
 
 新規スキル作成は `/skill-creator` を使用。新規 skill は `plugins/playpark-skills/<name>/` に作る。
-共有処理は plugin 内の `_shared/` か `_lib/` に配置し、plugin を跨ぐ共有は playpark-core
-(`_lib/common.sh` は locator経由、実行物は `bin/` の bare 名) を使う。
+共有処理は plugin 内の `_shared/` か `_lib/` に配置し、plugin を跨ぐ共有は playpark-core の正本を
+各 plugin の `_lib/core/` へ生成コピーして使う（実行物は plugin の `libexec/` に置き、plugin の場所からの絶対パスで呼ぶ）。
 
 ## Code style
 
@@ -28,8 +28,10 @@ plugin の install 手順（marketplace / link mode）は README.md を参照。
 - **Namespace 命名** — `dev-*`, `blog-*`, `git-*`, `sns-*` 等でグループ化
 - **既存パターンに従う** — 新規スキルは同カテゴリの既存スキルを参考にする
 - **共有処理は plugin 内の `_shared/` か `_lib/`** — スキル間で重複するロジックは共有化。
-  plugin を跨ぐ共有は playpark-core（`_lib/common.sh` は PATH 上の `bin/journal` 経由の
-  locator で解決。実行物は `bin/` の bare 名で呼ぶ）
+  plugin を跨ぐ共有は playpark-core の正本を各 plugin の `_lib/core/` へ生成コピーし（`tools/sync-core-copies.mjs --write`。
+  コピーは直接編集しない）、script は自分の場所（`SCRIPT_DIR`）起点で読む。実行物は plugin の `libexec/` に置き、
+  SKILL.md・agent は `${CLAUDE_PLUGIN_ROOT}/libexec/<name>`、workflow は `<args.plugin_root>/libexec/<name>` の絶対パスで呼ぶ
+  （top-level `bin/` を持つ plugin は claude.ai の plugin 配布に載らない。PATH・bare 名に頼らない）
 - **後方互換 scaffolding を作らない** — schema 変更で legacy fallback / version enum / dual-path を入れない。新形式のみ受理
 - **「なぜ」は残し「経緯」は書かない** — 判別基準は「次にこのファイルを触る agent の判断を変えるか」。
   不変条件・sunset トリガ・fail-closed の理由は残す (理由なきルールは圧力下で合理化して破られる)。
@@ -71,9 +73,8 @@ skill-name/scripts/foo.bats    # テスト (隣接配置)
 bats が見つからない環境でも `tests/run-all-bats.sh` は exit 0 を返すため、
 ローカル開発を阻害しない。CI からは `--strict` を渡して bats のインストール漏れを検出する。
 
-`skill-name/scripts/foo.bats` のように単体 `bats` を直接呼ぶ場合は、cross-plugin の
-`_lib/common.sh` locator が解決できるよう `PATH="<repo>/plugins/playpark-core/bin:<repo>/plugins/dev-flow/bin:$PATH"`
-を前置すること（`tests/run-all-bats.sh` はこの前置を自動で行う）。
+テストは plugin の実行物を PATH で探さず、script の場所（`plugins/<plugin>/libexec/<name>` か script 本体）から呼ぶ
+（`tests/run-all-bats.sh` は PATH に plugin を足さない。単体の `bats <file>` もそのまま動く）。
 
 ## Architectural guardrails
 
@@ -113,6 +114,8 @@ Diff triage は工程の workflow `dev-flow-evaluate-run`（`dev-flow-evaluate.j
 - **`dev-flow.js` が持つ phase・起動する工程の workflow と、新しい処理の置き場所は `.claude/rules/dev-flow.md` に従う**。
   Workflow の script 上限（524288 bytes）はファイルごとにかかる。受け渡しの形は `_lib/stage-contract.mjs`
   で検証し（子は引数、親は返り値）、子の throw・不正な返り値は HOLD にする。journal handoff は親が run ごとに 1 回だけ行う。
+  plugin の場所は SKILL.md wrapper が `args.plugin_root`（`${CLAUDE_PLUGIN_ROOT}`）で渡し、親が工程の workflow へ同じ値を渡す
+  （無い・相対パスは `requirePluginRoot` が throw）。
 - `plugins/dev-flow/.claude/workflows/*.js` の `// ==== BEGIN inline: <path> ====` 〜
   `// ==== END inline: <path> ====` 区間は**生成物であり直接編集禁止**。編集は `_lib` の
   canonical 側で行い `tools/sync-inlines.mjs --write`（repo root、既定 root は

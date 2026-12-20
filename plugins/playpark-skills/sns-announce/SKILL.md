@@ -88,6 +88,8 @@ https://www.playpark.co.jp/blog/my-article?utm_source=google_business&utm_medium
 
 Details: [Dedupe Flow & Scripts](references/dedupe-flow.md)
 
+references の `<plugin_root>` はこの plugin の場所（`${CLAUDE_PLUGIN_ROOT}`）。
+
 ## Platform Guidelines
 
 See [Platform Guide](references/platform-guide.md) for detailed limits, audience, style, and templates per platform.
@@ -106,9 +108,9 @@ URL とハッシュタグは削らない:
 
 ```bash
 # Zernio array / standard JSON をまとめて
-sns-announce-check-length post/blog/<date>-<slug>.json
+${CLAUDE_PLUGIN_ROOT}/libexec/sns-announce-check-length post/blog/<date>-<slug>.json
 # 単文
-sns-announce-check-length --platform x "<text>"
+${CLAUDE_PLUGIN_ROOT}/libexec/sns-announce-check-length --platform x "<text>"
 ```
 
 出力は `<platform>\t<len>\t<limit>\t<ok|over>`、超過があれば exit 1。280 ちょうどは ok だが、目安は **270 以下**に収める
