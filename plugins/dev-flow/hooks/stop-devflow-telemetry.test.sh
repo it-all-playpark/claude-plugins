@@ -9,7 +9,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="${SCRIPT_DIR}/stop-devflow-telemetry.sh"
-REAL_JOURNAL="${SCRIPT_DIR}/../../playpark-core/journal/scripts/journal.sh"
+REAL_JOURNAL="${SCRIPT_DIR}/../libexec/journal"
 
 PASS=0
 FAIL=0
@@ -59,20 +59,18 @@ make_handoff() {
     skill: "dev-flow",
     outcome: "success",
     issue: 203,
-    journal_sh: "STUB_PLACEHOLDER",
     telemetry: $tel
   }' | jq "$extra" >"${dir}/${fname}"
 }
 
-# Build a handoff whose journal_sh points at <stub_path>, then apply a jq filter.
-# Usage: make_base_handoff <outfile> <stub_path> <jq_filter>
+# Build a handoff, then apply a jq filter.
+# Usage: make_base_handoff <outfile> <jq_filter>
 make_base_handoff() {
-  local outfile="$1" stub="$2" extra_filter="$3"
-  jq -n --arg js "$stub" --argjson tel "$KEPT_TELEMETRY" '{
+  local outfile="$1" extra_filter="$2"
+  jq -n --argjson tel "$KEPT_TELEMETRY" '{
     skill: "dev-flow",
     outcome: "success",
     issue: 390,
-    journal_sh: $js,
     telemetry: $tel
   }' | jq "$extra_filter" >"$outfile"
 }
@@ -104,23 +102,30 @@ fi
 
 # --------------------------------------------------------------------------
 # Helper: run the hook with given env vars and stdin
+# hook は自分の plugin の libexec/journal だけを実行するので、make_stub_journal が作った ${tmpd}/plugin が
+# あればその中の hook のコピーを、無ければ実物を動かす
 # Returns hook exit code via $RUN_EXIT; hook stdout captured (should be empty)
 # --------------------------------------------------------------------------
 RUN_EXIT=0
 RUN_OUT=""
 run_hook() {
-  local envargs=("$@")
+  local envargs=("$@") hook="$HOOK"
+  [[ -f "${tmpd}/plugin/hooks/stop-devflow-telemetry.sh" ]] && hook="${tmpd}/plugin/hooks/stop-devflow-telemetry.sh"
   RUN_EXIT=0
   RUN_OUT=""
-  RUN_OUT=$(env "${envargs[@]}" bash "$HOOK" </dev/null 2>&1) || RUN_EXIT=$?
+  RUN_OUT=$(env "${envargs[@]}" bash "$hook" </dev/null 2>&1) || RUN_EXIT=$?
 }
 
 # --------------------------------------------------------------------------
 # Stub journal.sh builder
-# Creates a stub script that records its arguments to a capture file
+# Creates <plugin>/libexec/journal (a stub that records its arguments to a capture file)
+# and copies the hook into <plugin>/hooks
 # --------------------------------------------------------------------------
 make_stub_journal() {
-  local stub_path="$1" capture_file="$2" exit_code="${3:-0}"
+  local plugin="$1" capture_file="$2" exit_code="${3:-0}"
+  local stub_path="${plugin}/libexec/journal"
+  mkdir -p "${plugin}/libexec" "${plugin}/hooks"
+  cp "$HOOK" "${plugin}/hooks/stop-devflow-telemetry.sh"
   cat >"$stub_path" <<STUB_EOF
 #!/usr/bin/env bash
 # Stub journal.sh for testing
@@ -178,10 +183,9 @@ telemetry_arg_of() {
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 0
+  make_stub_journal "${tmpd}/plugin" "$capture" 0
 
-  make_base_handoff "${tmpd}/journal/pending/handoff.json" "$stub" \
+  make_base_handoff "${tmpd}/journal/pending/handoff.json" \
     '.issue = 203 | .repo = "acme/skills" | .pr_number = 123'
 
   run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
@@ -222,10 +226,9 @@ telemetry_arg_of() {
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 1
+  make_stub_journal "${tmpd}/plugin" "$capture" 1
 
-  make_base_handoff "${tmpd}/journal/pending/handoff.json" "$stub" '.'
+  make_base_handoff "${tmpd}/journal/pending/handoff.json" '.'
 
   run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
 
@@ -281,10 +284,9 @@ telemetry_arg_of() {
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 0
+  make_stub_journal "${tmpd}/plugin" "$capture" 0
 
-  make_base_handoff "${tmpd}/journal/pending/pi.json" "$stub" '.telemetry = "oops"'
+  make_base_handoff "${tmpd}/journal/pending/pi.json" '.telemetry = "oops"'
 
   run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
 
@@ -310,7 +312,7 @@ for missing in skill outcome; do
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
 
-  jq -n '{skill: "dev-flow", outcome: "success", issue: 1, journal_sh: "/bin/true", telemetry: {merge_tier: "REVIEW"}}' |
+  jq -n '{skill: "dev-flow", outcome: "success", issue: 1, telemetry: {merge_tier: "REVIEW"}}' |
     jq --arg k "$missing" 'del(.[$k])' >"${tmpd}/journal/pending/no${missing}.json"
 
   run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
@@ -331,14 +333,13 @@ for variant in empty absent; do
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 0
+  make_stub_journal "${tmpd}/plugin" "$capture" 0
 
   if [[ $variant == empty ]]; then
-    jq -n --arg js "$stub" '{skill: "dev-flow", outcome: "success", issue: 1, journal_sh: $js, telemetry: {}}' \
+    jq -n '{skill: "dev-flow", outcome: "success", issue: 1, telemetry: {}}' \
       >"${tmpd}/journal/pending/notel.json"
   else
-    jq -n --arg js "$stub" '{skill: "pr-iterate", outcome: "success", journal_sh: $js}' \
+    jq -n '{skill: "pr-iterate", outcome: "success"}' \
       >"${tmpd}/journal/pending/notel.json"
   fi
 
@@ -367,10 +368,9 @@ done
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 0
+  make_stub_journal "${tmpd}/plugin" "$capture" 0
 
-  make_base_handoff "${tmpd}/journal/pending/abortrun.json" "$stub" \
+  make_base_handoff "${tmpd}/journal/pending/abortrun.json" \
     '.outcome = "failure" | .error_category = "abort" | .error_msg = "abort@Evaluate/eval#1: evaluator boom" | .error_phase = "Evaluate"'
 
   run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
@@ -400,12 +400,11 @@ done
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 0
+  make_stub_journal "${tmpd}/plugin" "$capture" 0
 
-  make_base_handoff "${tmpd}/journal/pending/handoff.json" "$stub" '.'
+  make_base_handoff "${tmpd}/journal/pending/handoff.json" '.'
 
-  stdout_out=$(env "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" bash "$HOOK" </dev/null 2>/dev/null || true)
+  stdout_out=$(env "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" bash "${tmpd}/plugin/hooks/stop-devflow-telemetry.sh" </dev/null 2>/dev/null || true)
 
   if [[ -z $stdout_out ]]; then
     pass "no_stdout_output"
@@ -423,10 +422,9 @@ for pc in '"1ef2e0ab6254"' 'null'; do
   tmpd=$(make_tmpdir)
   mkdir -p "${tmpd}/journal/pending"
   capture="${tmpd}/capture.txt"
-  stub="${tmpd}/journal.sh"
-  make_stub_journal "$stub" "$capture" 0
+  make_stub_journal "${tmpd}/plugin" "$capture" 0
 
-  make_base_handoff "${tmpd}/journal/pending/nulls.json" "$stub" \
+  make_base_handoff "${tmpd}/journal/pending/nulls.json" \
     ".telemetry.plugin_commit = ${pc} | .telemetry.eval_verdict = null | .telemetry.duration_seconds = 0"
 
   run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
@@ -485,7 +483,7 @@ done
     for pc in '"1ef2e0ab6254"' 'null'; do
       tmpd=$(make_tmpdir)
       mkdir -p "${tmpd}/journal/pending"
-      make_base_handoff "${tmpd}/journal/pending/int.json" "$REAL_JOURNAL" \
+      make_base_handoff "${tmpd}/journal/pending/int.json" \
         ".repo = \"acme/skills\" | .pr_number = 12 | .telemetry.plugin_commit = ${pc}"
 
       run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}"
@@ -512,28 +510,23 @@ done
 }
 
 # --------------------------------------------------------------------------
-# payload の journal_sh が実行できる絶対パスでないとき（PATH に journal は無い）、hook は自分の plugin の
-# libexec/journal へ流す。別の場所（隣の plugin・PATH）の journal は探さない
+# hook が実行する journal は自分の plugin の libexec/journal だけ。payload の journal_sh が実行できる絶対パスを
+# 指していても、隣の plugin・PATH に journal があっても実行しない
 # --------------------------------------------------------------------------
 {
   tmpd=$(make_tmpdir)
-  plugin="${tmpd}/plugins/dev-flow"
-  mkdir -p "${plugin}/hooks" "${plugin}/libexec" "${tmpd}/plugins/playpark-core/libexec" "${tmpd}/pathbin" "${tmpd}/journal/pending"
-  cp "$HOOK" "${plugin}/hooks/stop-devflow-telemetry.sh"
-  make_stub_journal "${plugin}/libexec/journal" "${tmpd}/capture-own.txt" 0
-  make_stub_journal "${tmpd}/plugins/playpark-core/libexec/journal" "${tmpd}/capture-sibling.txt" 0
-  make_stub_journal "${tmpd}/pathbin/journal" "${tmpd}/capture-path.txt" 0
-  make_handoff "${tmpd}/journal/pending" "own.json" '.journal_sh = "journal"'
+  mkdir -p "${tmpd}/journal/pending"
+  make_stub_journal "${tmpd}/plugin" "${tmpd}/capture-own.txt" 0
+  make_stub_journal "${tmpd}/playpark-core" "${tmpd}/capture-other.txt" 0
+  make_stub_journal "${tmpd}/payload" "${tmpd}/capture-other.txt" 0
+  make_handoff "${tmpd}/journal/pending" "own.json" ".journal_sh = \"${tmpd}/payload/libexec/journal\""
 
-  jq_dir="$(dirname "$(command -v jq)")"
-  RUN_EXIT=0
-  RUN_OUT=$(env "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" "PATH=${tmpd}/pathbin:${jq_dir}:/usr/bin:/bin" \
-    bash "${plugin}/hooks/stop-devflow-telemetry.sh" </dev/null 2>&1) || RUN_EXIT=$?
+  run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" "PATH=${tmpd}/playpark-core/libexec:${PATH}"
 
-  if [[ $RUN_EXIT -eq 0 && -s "${tmpd}/capture-own.txt" && ! -s "${tmpd}/capture-sibling.txt" && ! -s "${tmpd}/capture-path.txt" ]]; then
-    pass "own_libexec_journal_used_when_payload_path_not_executable"
+  if [[ $RUN_EXIT -eq 0 && -s "${tmpd}/capture-own.txt" && ! -e "${tmpd}/capture-other.txt" ]]; then
+    pass "only_own_libexec_journal_is_executed"
   else
-    fail "own_libexec_journal_used_when_payload_path_not_executable" "exit=${RUN_EXIT} own=$(cat "${tmpd}/capture-own.txt" 2>/dev/null) sibling=$(cat "${tmpd}/capture-sibling.txt" 2>/dev/null) path=$(cat "${tmpd}/capture-path.txt" 2>/dev/null) log=$(cat "${tmpd}/.claude/logs/stop-devflow-telemetry.log" 2>/dev/null)"
+    fail "only_own_libexec_journal_is_executed" "exit=${RUN_EXIT} own=$(cat "${tmpd}/capture-own.txt" 2>/dev/null) other=$(cat "${tmpd}/capture-other.txt" 2>/dev/null) log=$(cat "${tmpd}/.claude/logs/stop-devflow-telemetry.log" 2>/dev/null)"
   fi
   if [[ ! -e "${tmpd}/journal/pending/own.json" ]]; then
     pass "own_libexec_journal_handoff_flushed"

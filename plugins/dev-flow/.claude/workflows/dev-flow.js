@@ -338,7 +338,6 @@ function buildJournalHandoffPayload({
   issue,
   repo,
   pr_number,
-  journal_sh,
   telemetry,
   error_category,
   error_msg,
@@ -352,7 +351,6 @@ function buildJournalHandoffPayload({
   if (issue != null && issue !== '') payload.issue = Number(issue);
   if (repo != null && repo !== '') payload.repo = String(repo);
   if (pr_number != null && pr_number !== '') payload.pr_number = Number(pr_number);
-  if (journal_sh) payload.journal_sh = journal_sh;
   if (telemetry != null) payload.telemetry = telemetry;
   if (error_category) payload.error_category = error_category;
   if (error_msg) payload.error_msg = error_msg;
@@ -457,7 +455,7 @@ function buildAbortErrorMsg({ phase, label, error }) {
   return `abort@${phase || '?'}/${label || '?'}: ${msg}`.slice(0, ABORT_ERROR_MSG_MAX);
 }
 
-function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, journal_sh, phase, label, error, telemetry }) {
+function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, phase, label, error, telemetry }) {
   return buildJournalHandoffPayload({
     skill,
     outcome: 'failure',
@@ -465,7 +463,6 @@ function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, journal
     issue,
     repo,
     pr_number,
-    journal_sh,
     error_category: ABORT_ERROR_CATEGORY,
     error_msg: buildAbortErrorMsg({ phase, label, error }),
     error_phase: phase || undefined,
@@ -1361,7 +1358,6 @@ async function writeFailureTelemetry({ error_category, error_msg, phase, outcome
     outcome,
     issue: Number(ISSUE),
     repo: REPO,
-    journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
     error_category,
     error_msg,
     telemetry: {
@@ -3721,7 +3717,6 @@ if (evaluateError) {
     outcome: 'failure',
     issue: Number(ISSUE),
     repo: REPO,
-    journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
     error_category: EVALUATE_FAILED_CATEGORY,
     error_msg: evaluateReason.slice(0, 500),
     error_phase: 'Diff triage',
@@ -3856,7 +3851,6 @@ if (prFailure) {
     outcome: 'failure',
     issue: Number(ISSUE),
     repo: REPO,
-    journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
     error_category: PR_PHASE_FAILED_CATEGORY,
     error_msg: prFailure,
     error_phase: 'PR',
@@ -4046,8 +4040,6 @@ const telemetryHandoff = buildJournalHandoffPayload({
   issue: Number(ISSUE),
   repo: repoFromGithubUrl(pr.pr_url) ?? REPO,
   pr_number: Number(pr.pr_number),
-  // plugin bin/ の bare 名。Stop hook の [[ -x ]] は偽になり FALLBACK_JOURNAL で解決される（fail-open）
-  journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
   ...(finalizeReason
     ? { error_category: 'finalize_failed', error_msg: finalizeReason.slice(0, 500), error_phase: 'Final reconcile' }
     : state.guardBlockedResults.length ? { error_category: 'guard_blocked' } : {}),
@@ -4130,7 +4122,6 @@ return { ...finalizeResult, journal_log_status: journalLogStatus, note: finalize
     try {
       const abortPayload = buildAbortHandoffPayload({
         skill: 'dev-flow', issue: Number(ISSUE), repo: REPO,
-        journal_sh: `${PLUGIN_ROOT}/libexec/journal`,
         phase: ABORT_CTX.phase, label: ABORT_CTX.label, error: e,
         telemetry: {
           ...(ABORT_CTX.shape ? { shape: ABORT_CTX.shape } : {}),

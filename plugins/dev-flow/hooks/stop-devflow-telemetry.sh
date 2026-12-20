@@ -22,7 +22,8 @@
 #   - 環境変数 CLAUDE_DEVFLOW_TELEMETRY_HOOK=0（escape hatch）
 #   - pending dir が存在しない
 #
-# journal の解決順: payload の journal_sh（実行できる絶対パス）→ この plugin の libexec/journal
+# 実行する journal はこの plugin の libexec/journal だけ。pending は sandbox 内から書けて hook は sandbox の外で動くので、
+# handoff に実行するものを決めさせない（payload のパスは読まない）
 #
 # telemetry は `.telemetry` を丸ごと --telemetry-json で渡す。キーごとの flag・検証は持たない
 # （handoff に載せたキーはそのまま journal に届く）。
@@ -78,7 +79,6 @@ for f in "${PENDING_DIR}"/*.json; do
     skill: .skill,
     outcome: .outcome,
     issue: .issue,
-    journal_sh: .journal_sh,
     repo: .repo,
     pr_number: .pr_number,
     error_category: .error_category,
@@ -107,7 +107,6 @@ for f in "${PENDING_DIR}"/*.json; do
   fi
 
   issue=$(echo "$parsed" | jq -r '.issue // empty')
-  journal_sh_field=$(echo "$parsed" | jq -r '.journal_sh // empty')
   repo=$(echo "$parsed" | jq -r '.repo // empty')
   pr_number=$(echo "$parsed" | jq -r '.pr_number // empty')
   error_category=$(echo "$parsed" | jq -r '.error_category // empty')
@@ -115,13 +114,7 @@ for f in "${PENDING_DIR}"/*.json; do
   error_phase=$(echo "$parsed" | jq -r '.error_phase // empty')
   telemetry_json=$(echo "$parsed" | jq -c '.telemetry')
 
-  # --- Resolve journal.sh ---
-  journal_sh=""
-  if [[ -n $journal_sh_field && -x $journal_sh_field ]]; then
-    journal_sh="$journal_sh_field"
-  elif [[ -x $OWN_JOURNAL ]]; then
-    journal_sh="$OWN_JOURNAL"
-  else
+  if [[ ! -x $OWN_JOURNAL ]]; then
     mkdir -p "$(dirname "$LOG_FILE")"
     printf '%s no-journal-sh %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(basename "$f")" >>"$LOG_FILE"
     mv "$claimed" "$f"
@@ -159,7 +152,7 @@ for f in "${PENDING_DIR}"/*.json; do
 
   # --- Execute journal.sh ---
   journal_stderr=""
-  if journal_stderr=$(bash "$journal_sh" "${cmd_args[@]}" 2>&1 >/dev/null); then
+  if journal_stderr=$(bash "$OWN_JOURNAL" "${cmd_args[@]}" 2>&1 >/dev/null); then
     # Success: remove claimed file
     rm -f "$claimed"
   else

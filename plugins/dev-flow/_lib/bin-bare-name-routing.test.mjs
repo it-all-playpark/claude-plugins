@@ -149,22 +149,6 @@ for (const [labelPrefix, needle, overrides, workflow] of DEV_FLOW_CALL_SITES) {
   });
 }
 
-test("[bin-bare-name-routing][AC2] dev-flow.js の journal handoff payload は journal_sh:'<plugin_root>/libexec/journal'（3 call site: success / writeFailureTelemetry / abort）", async () => {
-  const runs = {
-    success: {},
-    failure: { 'diff-gate': { hash: 'H', empty: true }, 'diff-gate-retry': { hash: 'H', empty: true }, 'issue-labels': null },
-    abort: { 'pr#1': null },
-  };
-  for (const [name, overrides] of Object.entries(runs)) {
-    const { ctx, calls } = makeDevFlowSandbox({ overrides });
-    const { error } = await runWorkflowCapture(devFlowSrc, ctx);
-    assertNoCrash(error, name);
-    const save = calls.find((c) => c.label.startsWith('journal-log'));
-    assert.ok(save, `${name} run に journal handoff が無い`);
-    assert.ok(save.prompt.includes('"journal_sh":"/plugin/libexec/journal"'), `${name} run の payload に "journal_sh":"/plugin/libexec/journal" が無い`);
-  }
-});
-
 test("[bin-bare-name-routing][AC2] pr-iterate.js の ci-check prompt の最終行が '/plugin/libexec/check-ci --pr' の単文", async () => {
   const { ctx, calls } = makePrIterateSandbox();
   const { error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');

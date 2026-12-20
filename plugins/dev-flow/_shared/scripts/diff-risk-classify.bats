@@ -367,7 +367,7 @@ assert_hit() {
 }
 
 # ---------------------------------------------------------------------------
-# [WT-1b] working-tree は作業ツリーではなく、PATH 上の verify-snapshot が返した commit を読む (issue #1458)
+# [WT-1b] working-tree は作業ツリーではなく、libexec/verify-snapshot が返した commit を読む (issue #1458)
 # ---------------------------------------------------------------------------
 @test "WT-1b working-tree: verify-snapshot を作業ツリーと違う tree の commit を返す stub に差し替える -> 対象ファイルと追加行はその commit と base の差分" {
     STUB_BIN="$(mktemp -d)"
@@ -415,8 +415,8 @@ assert_hit() {
     run bash -c "cd '$REPO' && '$SCRIPT' --working-tree '$HOOK_BASE'"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '.ok == true and .hits == []'
-    # 判定が読む commit (PATH 上の verify-snapshot) と base の差分は .husky/x の削除
-    snapshot="$(verify-snapshot commit "$REPO" | jq -r '.commit')"
+    # 判定が読む commit (libexec/verify-snapshot) と base の差分は .husky/x の削除
+    snapshot="$("$PLUGIN_ROOT/libexec/verify-snapshot" commit "$REPO" | jq -r '.commit')"
     [ "$(git -C "$REPO" diff --no-renames --name-status "$HOOK_BASE" "$snapshot")" = "D	.husky/x" ]
 }
 

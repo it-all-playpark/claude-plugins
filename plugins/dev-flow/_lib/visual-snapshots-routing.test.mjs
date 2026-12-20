@@ -98,7 +98,7 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   const tree = (key) => (call) => { const out = execJson(call); (trees[key] ??= []).push(out.hash); return out; };
   // PR に入る tree（phase PR の git add -A が stage するもの）: PR 作成の proxy が呼ばれた時点の worktree の tree を実際に取る
   const prCreate = () => {
-    const r = spawnSync('worktree-diff-hash', [wt, 'origin/main'], { encoding: 'utf8', env: procEnv, timeout: TIMEOUT });
+    const r = spawnSync(join(pluginRoot, 'libexec', 'worktree-diff-hash'), [wt, 'origin/main'], { encoding: 'utf8', env: procEnv, timeout: TIMEOUT });
     (trees.pr ??= []).push(JSON.parse(r.stdout.trim().split('\n').at(-1)).hash);
     return { pr_url: 'http://x', pr_number: 1, committed: true };
   };

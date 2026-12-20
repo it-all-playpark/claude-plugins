@@ -98,7 +98,6 @@ function buildJournalHandoffPayload({
   issue,
   repo,
   pr_number,
-  journal_sh,
   telemetry,
   error_category,
   error_msg,
@@ -112,7 +111,6 @@ function buildJournalHandoffPayload({
   if (issue != null && issue !== '') payload.issue = Number(issue);
   if (repo != null && repo !== '') payload.repo = String(repo);
   if (pr_number != null && pr_number !== '') payload.pr_number = Number(pr_number);
-  if (journal_sh) payload.journal_sh = journal_sh;
   if (telemetry != null) payload.telemetry = telemetry;
   if (error_category) payload.error_category = error_category;
   if (error_msg) payload.error_msg = error_msg;
@@ -217,7 +215,7 @@ function buildAbortErrorMsg({ phase, label, error }) {
   return `abort@${phase || '?'}/${label || '?'}: ${msg}`.slice(0, ABORT_ERROR_MSG_MAX);
 }
 
-function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, journal_sh, phase, label, error, telemetry }) {
+function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, phase, label, error, telemetry }) {
   return buildJournalHandoffPayload({
     skill,
     outcome: 'failure',
@@ -225,7 +223,6 @@ function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, journal
     issue,
     repo,
     pr_number,
-    journal_sh,
     error_category: ABORT_ERROR_CATEGORY,
     error_msg: buildAbortErrorMsg({ phase, label, error }),
     error_phase: phase || undefined,

@@ -1321,8 +1321,8 @@ add_transcript_path() {
 
 @test "/meeting-notes の名前の後入れは meeting set-names で反映し、README は set-names だけを sandbox の外で動かす例を載せる" {
     skill="$BATS_TEST_DIRNAME/../meeting-notes/SKILL.md"
-    sed -n '/^## 名前の後入れ/,$p' "$skill" | grep -qF 'meeting set-names <DIR> "話者A=田中,話者B=佐藤"'
-    grep -qF '"excludedCommands": ["meeting set-names *"]' "$BATS_TEST_DIRNAME/../README.md"
+    sed -n '/^## 名前の後入れ/,$p' "$skill" | grep -qF '${CLAUDE_PLUGIN_ROOT}/libexec/meeting set-names <DIR> "話者A=田中,話者B=佐藤"'
+    grep -qF '"excludedCommands": ["<plugin の場所>/libexec/meeting set-names *"]' "$BATS_TEST_DIRNAME/../README.md"
 }
 
 # doctor の全項目が ✅ になる環境を作る。PATH は stub (swift / ffmpeg / uv / launchctl / security) と、

@@ -138,7 +138,6 @@ test('[journal-log] AC#1 (issue #807): Merge tier phase 後に journal-log が 1
     '"plugin_version"',
     '"skill":"dev-flow"',
     '"outcome":"success"',
-    '"journal_sh"',
     '"repo":"acme/skills"',
     '"pr_number":1',
   ];
