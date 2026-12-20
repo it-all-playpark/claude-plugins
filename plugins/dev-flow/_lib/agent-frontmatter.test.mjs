@@ -125,6 +125,12 @@ const AGENTS = [
     name: 'test-command-resolver', model: 'sonnet', effort: 'medium', maxTurns: 'finite',
     tools: { exact: ['Read'], exclude: ['Bash', 'Write', 'Edit', 'Skill', 'TodoWrite', 'Glob', 'Grep'] },
   },
+  // issue-intent-judge は analyze ゲートの判定役。issue の本文・comment（外部の人が書ける文）を読むので Read だけを持たせる
+  // （コマンド実行・書き込み・検索の tool を持たせない。読める対象は read-scope hook が prerun の state file 1 つに限る）
+  {
+    name: 'issue-intent-judge', model: 'sonnet', effort: 'medium', maxTurns: 'finite',
+    tools: { exact: ['Read'], exclude: ['Bash', 'Write', 'Edit', 'Skill', 'TodoWrite', 'Glob', 'Grep'] },
+  },
   // issue-plan-reviewer は git-issue の Blocking Categories の判定者。読み取りだけ（gh・書き込みを持たせない —
   // 同じ仕組みの修正が続いているかの判定は書き手側に残す）
   {

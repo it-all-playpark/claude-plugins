@@ -129,6 +129,11 @@ const EXPECTED_DEV_FLOW = {
     policy: 'needs_clarification',
     reason: 'failOpenAgent経由。ゲート後のmissing_context生成が失敗しても決定論のゲート理由でneeds_clarificationに終端する',
   },
+  'issue-intent-judge#1': {
+    config: DEV_FLOW_SCENARIOS['analyze-clarify'],
+    policy: 'needs_clarification',
+    reason: 'failOpenAgent経由。判定役の失敗はnullとして依頼した判定をすべてuncertainに積み、needs_clarificationに終端する（fail-closed）',
+  },
   'ac-observational#1': {
     config: DF_B1,
     policy: 'continue',

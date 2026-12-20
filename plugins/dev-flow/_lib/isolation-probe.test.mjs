@@ -102,12 +102,13 @@ test('isolationErrorKind: 両方にマッチしうる場合は overwrite_refused
 test('isolationFailureMessage: worktree/branch/startRef/workflow 名/args を含む復旧手順を返す', () => {
   const msg = isolationFailureMessage({
     worktree: '/repo/.claude/worktrees/df-123', branch: 'feature/issue-123', startRef: 'origin/main',
-    workflowName: 'dev-flow', workflowArgs: '123', error: 'some other error',
+    workflowName: 'dev-flow', workflowArgs: "{ issue: 123, plugin_root: '/plugin' }", error: 'some other error',
   });
   assert.match(msg, /\/repo\/\.claude\/worktrees\/df-123/);
   assert.match(msg, /feature\/issue-123/);
   assert.match(msg, /origin\/main/);
-  assert.match(msg, /Workflow\(\{ name: "dev-flow", args: "123" \}\)/);
+  // args は引用符で包まない object 表記（文字列のまま写すと Workflow が args を object として受け取れない）
+  assert.ok(msg.includes(`Workflow({ name: "dev-flow", args: { issue: 123, plugin_root: '/plugin' } })`), msg);
 });
 
 test('isolationFailureMessage: kind=isolation の見出しは bg-isolation guard に言及する', () => {
@@ -119,7 +120,7 @@ test('isolationFailureMessage: kind=isolation の見出しは bg-isolation guard
   assert.match(msg, /implementer が \/repo に書き込めません/);
   assert.match(msg, /bg-isolation guard の可能性/);
   assert.match(msg, /pr-iterate を再起動してください/);
-  assert.match(msg, /Workflow\(\{ name: "pr-iterate", args: "455" \}\)/);
+  assert.match(msg, /Workflow\(\{ name: "pr-iterate", args: 455 \}\)/);
 });
 
 test('isolationFailureMessage: kind=overwrite_refused の見出しは上書き拒否・別原因を明示する', () => {

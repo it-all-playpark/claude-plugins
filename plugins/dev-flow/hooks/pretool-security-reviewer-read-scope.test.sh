@@ -19,7 +19,7 @@ if [[ ! -x ${HOOK} ]]; then
   exit 1
 fi
 
-HOOK_CMD=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Read|Grep|Glob") | .hooks[].command' "$HOOKS_JSON")
+HOOK_CMD=$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Read|Grep|Glob") | .hooks[].command | select(contains("pretool-security-reviewer-read-scope.sh"))' "$HOOKS_JSON")
 if [[ $HOOK_CMD != *'${CLAUDE_PLUGIN_ROOT}/hooks/pretool-security-reviewer-read-scope.sh'* ]]; then
   echo "FAIL: hooks.json に matcher Read|Grep|Glob の PreToolUse hook が無い: ${HOOK_CMD}" >&2
   exit 1

@@ -40,10 +40,10 @@ function validRaw(overrides = {}) {
 // prerun の analyze 段（prerun-analyze.sh）の ok:true 出力と同形
 function validAnalyze(overrides = {}) {
   return {
-    ok: true, analyze_path: 'contract', jev_reasons: [],
+    ok: true, analyze_path: 'contract', judge_reasons: [], judge_requests: [],
     issue_title: 'feat: add thing', issue_type: 'feat', acceptance_criteria: ['a', 'b'],
     breaking_keyword_scan: false, breaking_change: false, breaking_evidence: '',
-    comment_count: 0, comment_overrides: [], comment_conflicts: [], uncertain: [],
+    comment_count: 0, uncertain: [],
     contract: 't1', ac_heading_near_miss: [], duration_seconds: 3,
     ...overrides,
   };

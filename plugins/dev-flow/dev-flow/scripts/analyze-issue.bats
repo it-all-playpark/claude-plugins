@@ -637,12 +637,12 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 }
 
 # ---------------------------------------------------------------------------
-# (aa1b) contract mode always carries the raw signals prerun-analyze.sh routes to Jev
+# (aa1b) contract mode always carries the raw signals prerun-analyze.sh hands to the judge (issue-intent-judge)
 #        (issue #690): comments[] (author / author_association / created_at / body),
 #        issue_author, title_breaking_marker — independent of `eligible`.
 # ---------------------------------------------------------------------------
 @test "contract mode: comments[] / issue_author / title_breaking_marker are emitted (issue #690)" {
-    FIXTURE="$FIXTURE_DIR/contract-jev-signals.json"
+    FIXTURE="$FIXTURE_DIR/contract-judge-signals.json"
     make_fixture "$FIXTURE" "feat!: add button" "## Acceptance Criteria
 
 - [ ] item one" '[]' '[{"author":{"login":"alice"},"authorAssociation":"OWNER","createdAt":"2026-01-01T00:00:00Z","body":"訂正: 30 箇所"}]' "reporter"
@@ -651,7 +651,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
     echo "$output" | jq -e '.title_breaking_marker == true and .issue_author == "reporter"'
     echo "$output" | jq -e '.comments == [{"author":"alice","author_association":"OWNER","created_at":"2026-01-01T00:00:00Z","body":"訂正: 30 箇所"}]'
     # no bang / no comments / no author -> false / [] / ""
-    FIXTURE2="$FIXTURE_DIR/contract-jev-signals-empty.json"
+    FIXTURE2="$FIXTURE_DIR/contract-judge-signals-empty.json"
     make_fixture "$FIXTURE2" "feat: add button" "## Acceptance Criteria
 
 - [ ] item one"
@@ -662,7 +662,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 
 # ---------------------------------------------------------------------------
 # (aa1c) contract mode carries the issue updatedAt as issue_updated_at (issue #728):
-#        prerun-analyze.sh compares it with the latest comment createdAt so Jev can
+#        prerun-analyze.sh compares it with the latest comment createdAt so the judge can
 #        tell "issue was updated after the comment". Missing key -> "".
 # ---------------------------------------------------------------------------
 @test "contract mode: issue_updated_at mirrors gh updatedAt (missing -> \"\") (issue #728)" {

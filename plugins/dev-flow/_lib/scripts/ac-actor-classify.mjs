@@ -1,7 +1,7 @@
 // ac-actor-classify.mjs - AC の actor（_lib/ac-actor.mjs の classifyAcActor）と repo 内外の混在
 // （mixedScopeAcReasons）を git-issue の create_issue.py から呼ぶ CLI（issue #1026）。起票時に dev-flow と
 // 同じ判定で人手の AC を拒否する。規則は ac-actor.mjs の 1 か所に置き、Python 側に写しを持たない。
-// observational / ciVerify は渡さない（観測型は dev-flow で Jev と分類 agent が最終判定し、正規表現の絞り込みだけで
+// observational / ciVerify は渡さない（観測型は dev-flow で分類 agent が最終判定し、正規表現の絞り込みだけで
 // 拒否すると拾いすぎる。ci_verify は repo の宣言で、起票時には読まない）。
 //
 // Usage: node ac-actor-classify.mjs [--repo <owner/name>] < <AC 文字列の JSON 配列>

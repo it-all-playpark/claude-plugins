@@ -46,14 +46,14 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 ## Setup
 
 - **判定**: wrapper（`dev-flow/SKILL.md`）が `dev-flow-prerun --issue <N> --worktree <path>` で base 解決・worktree の作成/再利用・
-  起点検証・書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の決定論 parse + Jev 有界判定）・
+  起点検証・書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の決定論 parse）・
   framework 検出を済ませ、別の Bash 呼び出しの `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` で deps を入れる
   （install は repo の任意コードを走らせるので prerun の子にしない）。`EnterWorktree` → `Workflow({ args: {issue, plugin_root, setup} })` の順で起動し、
   Setup は `args.setup` を検証して REQ を組み、次を順に行う:
   - blocked_by ゲート — `args.setup.analyze.blockers` に open な issue が 1 つでもあれば止める
-  - analyze ゲート — AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC。引いたときだけ missing_context を書く
-    agent を 1 spawn する。repo 内外の混在は `classifyAcScope` が決定論で判定し、
-    `mixed` で、repo 外の作業を `human-task` ラベルの別 issue に切り出し、実装 issue の AC を repo 内で検証できるものだけにするよう求める
+  - 判定役 — `judge_requests` があれば Read だけの agent が comment・互換性を判定。失敗・`unsure`・本文の訂正は止める
+  - analyze ゲート — AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC。引いたら missing_context を書く agent を 1 spawn。
+    repo 内外の混在（`classifyAcScope` が決定論で `mixed`）は、repo 外の作業を `human-task` ラベルの別 issue に切り出し、実装 issue の AC を repo 内で検証できるものだけにするよう求める
     （1 issue = 1 PR・単一 worktree では repo 外を満たせず、判定で agent AC の取りこぼしと誤分類されるため）。`Blocked by` の
     向きは `mixedScopeAcReasons` の文言が示す。
     `（人手）` と明記した AC は混在していても human
@@ -65,9 +65,8 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - テストコマンドの解決 — `dev-flow-test-commands.js` を 1 回起動
 - **失敗の扱い**:
   - `args.setup` の欠落・`ok:false`・型不正、analyze の whitelist 不合格は throw（fail-closed。workflow 内に fallback を置かない）
-  - analyze 段の失敗・open な blocker・analyze ゲートは needs_clarification で終端（fail-closed。REQ を推測で組まない。決定論は意味的矛盾の
-    要否を判定できず、LLM に黙って片方を採らせると訂正が実装に反映されない）。missing_context を書く agent の失敗は fail-open
-    （ゲート理由をそのまま返す）
+  - analyze 段の失敗・open な blocker・analyze ゲートは needs_clarification で終端（fail-closed。REQ を推測で組まない。理由は `analyze-issue.md`）。
+    missing_context を書く agent の失敗は fail-open（ゲート理由をそのまま返す）
   - 分類 agent の null・応答に無い AC・agent の失敗は観測型にする（fail-safe。コード読みで達成扱いにしない側）
   - isolation probe の `written:false` は throw（fail-closed）。回避手順（別の worktree を作る → `EnterWorktree` → prerun からやり直す）は
     `isolationFailureMessage` が throw メッセージに載せる。probe 自体の失敗（null）は fail-open

@@ -59,7 +59,6 @@ FLOW_SH
 
     # analyze 段（Segment 6）が内蔵する gh を stub する。GH_STUB_FIXTURE 未設定なら失敗
     # （analyze.ok:false 経路）。dependencies API（blocked_by）は依存なし（[]）を返す。
-    # Jev は呼ばれない（マシンに入っている jev-classify を拾わないよう、存在しないコマンド名を指す）。
     STUB_DIR="$BATS_TEST_TMPDIR/stub-bin"
     mkdir -p "$STUB_DIR"
     cat >"$STUB_DIR/gh" <<'STUB'
@@ -91,7 +90,6 @@ GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE
 STUB
     chmod +x "$STUB_DIR/gh"
     export PATH="$STUB_DIR:$PATH"
-    export DEVFLOW_JEV_CLASSIFY=jev-classify-not-installed
     export GH_RUN_STUB_LOG="$BATS_TEST_TMPDIR/gh-run.log"
     export GH_PR_STUB_LOG="$BATS_TEST_TMPDIR/gh-pr.log"
     export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
@@ -111,7 +109,7 @@ commit_reviewer_config() {
     git -C "$SEED" push -q origin "$1"
 }
 
-# issue fixture（AC あり・comment 無し・breaking 無し → Jev 不要の contract 経路）
+# issue fixture（AC あり・comment 無し・breaking 無し → 判定役への依頼が無い contract 経路）
 make_issue_fixture() {
     jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one\n- [ ] AC two", labels: [], assignees: [], milestone: null, comments: [], author: {login: "reporter"}}' \
         >"$BATS_TEST_TMPDIR/issue.json"
@@ -1082,9 +1080,24 @@ assert_not_switched() {
     echo "$output" | jq -e '.ok == true'
     echo "$output" | jq -e '.analyze.ok == true and .analyze.analyze_path == "contract"'
     echo "$output" | jq -e '.analyze.acceptance_criteria == ["AC one", "AC two"] and .analyze.issue_type == "feat" and .analyze.issue_title == "feat: add thing"'
-    echo "$output" | jq -e '.analyze.breaking_change == false and .analyze.comment_overrides == [] and .analyze.comment_conflicts == [] and .analyze.uncertain == []'
+    echo "$output" | jq -e '.analyze.breaking_change == false and .analyze.judge_requests == [] and .analyze.uncertain == []'
     echo "$output" | jq -e '.analyze.blockers == []'
     echo "$output" | jq -e '(.analyze.duration_seconds | type) == "number" and .analyze.duration_seconds >= 0'
+}
+
+@test "(16a2) analyze 段: comment のある issue -> 判定役の state file を worktree の .devflow-tmp に書き、judge_requests がそのパスを指す" {
+    jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one", labels: [], assignees: [], milestone: null,
+            comments: [{author: {login: "reporter"}, authorAssociation: "NONE", createdAt: "2026-01-01T00:00:00Z", body: "STATE-COMMENT-MARKER"}], author: {login: "reporter"}}' \
+        >"$BATS_TEST_TMPDIR/issue.json"
+    export GH_STUB_FIXTURE="$BATS_TEST_TMPDIR/issue.json"
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    # state file の場所は hooks/pretool-issue-intent-judge-read-scope.sh が判定役に読ませる唯一のパス
+    echo "$output" | jq -e --arg f "$WT/.devflow-tmp/issue-intent-state.md" \
+        '.analyze.ok == true and .analyze.analyze_path == "judge" and .analyze.judge_requests == [{id: "comment-1", state_file: $f}]'
+    grep -q 'STATE-COMMENT-MARKER' "$WT/.devflow-tmp/issue-intent-state.md"
+    [[ "$output" != *STATE-COMMENT-MARKER* ]]
 }
 
 @test "(16b) analyze 段: issue 取得失敗 -> analyze.ok:false + reason、他段は影響を受けない" {

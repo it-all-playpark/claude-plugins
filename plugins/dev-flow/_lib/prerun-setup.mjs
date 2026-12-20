@@ -2,7 +2,7 @@
 // fail-closed に検証・要約するための純関数群。
 //
 // dev-flow-prerun（wrapper preflight の bare 名 launcher）が base 解決・worktree 作成/再利用・
-// .devflow-tmp の clean・framework 検出・issue analyze（analyze-issue --contract + Jev 有界判定）を行い、
+// .devflow-tmp の clean・framework 検出・issue analyze（analyze-issue --contract の決定論 parse と判定役への依頼）を行い、
 // wrapper が別の Bash 呼び出しで回す ensure-worktree-deps --setup がその出力に deps と epoch_end を足して
 // stdout JSON 1 行として返す（issue #868）。wrapper がそれを Workflow({ args: { issue, setup } }) の args.setup として渡すため、
 // dev-flow.js 側はこれを唯一の入力源として検証する（workflow 内 fallback は持たない）。
@@ -91,7 +91,7 @@ export function validatePrerunSetup(raw, issue) {
   if (!isPlainObject(raw.stack)) fail('stack', raw.stack);
   if (!Array.isArray(raw.stack.frameworks)) fail('stack.frameworks', raw.stack.frameworks);
   const isStringList = (v) => Array.isArray(v) && v.every(isNonEmptyString);
-  // analyze（issue #690）: prerun の analyze 段（analyze-issue --contract + Jev）の結果。ok:false は
+  // analyze（issue #690）: prerun の analyze 段（analyze-issue --contract）の結果。ok:false は
   // Setup 末尾の analyze ゲートが needs_clarification（source=analyze_prerun）に倒すため throw しない（reason 必須）。
   if (!isPlainObject(raw.analyze)) fail('analyze', raw.analyze);
   if (typeof raw.analyze.ok !== 'boolean') fail('analyze.ok', raw.analyze.ok);

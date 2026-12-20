@@ -16,7 +16,7 @@
 # 起点(base)一致検証 + 既存 branch の判定（独自コミット無しなら base へ fast-forward、squash / rebase で merge 済みなら
 # ok:false）→（cwd が worktree の中なら）作業ブランチへの付け替え + 書き込み probe →.devflow-tmp を info/exclude に足す
 # （対象 repo が ignore していなければ）→ .devflow-tmp の git clean -fdx → analyze
-# （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + Jev 有界判定。prerun-analyze.sh。detect-stack と並列）‖
+# （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + 判定役への依頼（state file）。prerun-analyze.sh。detect-stack と並列）‖
 # detect-stack。各段は独立に ok/error を報告し、後続段を巻き込まない。
 # 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、付け替え前の commit にだけあって消せない
 # ファイルは一覧に書いて付け替えを終え、未ステージの削除が残る再利用 worktree は ok:false で止める
@@ -530,18 +530,20 @@ fi
 # Segment 6: analyze (Segment 5 と並列に走らせる。段2 の成否に依存しない)
 # ============================================================================
 
-# analyze-issue --contract + Jev 有界判定（prerun-analyze.sh）を detect-stack 等と同時に始める。
-# issue 取得と Jev 判定を prerun の中で終えるため、Workflow 側（Setup 末尾の
-# analyze ゲート）は args.setup.analyze の whitelist 検証とゲート判定だけになる（通常経路の analyze spawn 0）。
+# analyze-issue --contract の決定論 parse（prerun-analyze.sh）を detect-stack 等と同時に始める。
+# issue 取得を prerun の中で終えるため、Workflow 側（Setup 末尾の analyze ゲート）は args.setup.analyze の
+# whitelist 検証とゲート判定になる。決定論で決まらない判定（comment・互換性）は prerun-analyze.sh が state file に材料を
+# 書いて judge_requests で依頼し、ゲートが判定役を 1 回起動する（依頼が無い issue は analyze の spawn 0）。
 # 失敗（GitHub 到達不能 / JSON 不正）は analyze.ok:false + reason で報告し、Workflow が
 # needs_clarification（source=analyze_prerun）に倒す。所要は duration_seconds に載せ、Workflow の
 # telemetry では prerun_durations.analyze として記録する（Workflow 側のゲートは phase_durations に区間を持たない）。
-# enter_required のときは走らせない（wrapper が worktree に入って再実行する。その 2 回目だけが issue 取得と Jev 判定を行う）
+# enter_required のときは走らせない（wrapper が worktree に入って再実行する。その 2 回目だけが issue 取得を行う）
 ANALYZE_OUT="$(mktemp "${TMPDIR:-/tmp}/dev-flow-prerun-analyze-out.XXXXXX")"
 ANALYZE_ARGS=(--issue "$ISSUE")
 [[ -n "$repo" ]] && ANALYZE_ARGS+=(--repo "$repo")
 # Segment 3 の clean の後に書くので、再利用 worktree の再実行でも最新の本文になる。worktree が無ければ書き先も無い（ok:false）
-[[ "$SEG2_OK" == true ]] && ANALYZE_ARGS+=(--body-file "$WT/.devflow-tmp/issue-body.md")
+# state file の場所は hooks/pretool-issue-intent-judge-read-scope.sh の STATE_FILE_REL と揃える（判定役が Read できる唯一のパス）
+[[ "$SEG2_OK" == true ]] && ANALYZE_ARGS+=(--body-file "$WT/.devflow-tmp/issue-body.md" --state-file "$WT/.devflow-tmp/issue-intent-state.md")
 (
     if [[ "$ENTER_REQUIRED" == true ]]; then
         printf '%s' '{"ok":false,"reason":"skipped: enter_required","analyze_path":"contract","duration_seconds":0}'

@@ -2900,7 +2900,7 @@ function isolationFailureMessage({ worktree, branch, startRef, workflowName, wor
     + `さらに他 worktree で checkout 済みなら \`git worktree add --force ${wt} ${branch}\`、`
     + `worktree ${wt} 自体が既存なら本手順ごと不要）\n`
     + `  2. EnterWorktree({ path: "${relWt}" })\n`
-    + `  3. Workflow({ name: "${workflowName}", args: "${workflowArgs}" }) を再実行\n`
+    + `  3. Workflow({ name: "${workflowName}", args: ${workflowArgs} }) を再実行\n`
     + (error ? `probe error: ${error}` : '');
 }
 // ==== END inline: _lib/isolation-probe.mjs ====

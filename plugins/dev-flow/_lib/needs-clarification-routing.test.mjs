@@ -140,29 +140,18 @@ test('[needs-clarification] T6: needs_clarification の返り値形状（analyze
 // T7: uncertain 非空
 // ============================================================
 test('[needs-clarification] T7: uncertain 非空 → needs_clarification + missing_context に uncertain 文言 + dev-implementer 0 回', async () => {
-  const uncertain = ['breaking_keyword_scan: 非互換変更 / migration の要否を Jev が低確信（p=0.55）で判定できない — issue に明記せよ'];
-  const { calls, result } = await run({ analyze: { analyze_path: 'jev', jev_reasons: ['breaking_keyword_scan true'], uncertain } });
+  const uncertain = ['comment #1 by mallory（NONE, t）: 権限の無い人の comment'];
+  const { calls, result } = await run({ analyze: { uncertain } });
   assert.equal(result?.status, 'needs_clarification');
   assert.equal(implementerCalls(calls).length, 0);
   assert.ok(result.missing_context.some((m) => m.includes(uncertain[0])), `missing_context に uncertain が無い: ${JSON.stringify(result.missing_context)}`);
 });
 
 // ============================================================
-// T8: comment_overrides のみはゲート非該当
-// ============================================================
-test('[needs-clarification] T8: comment_overrides のみ（conflicts / uncertain 空）→ ゲート通過し PR まで完走', async () => {
-  const { calls, result, workflowCalled } = await run({ impl: IMPL('DONE'), analyze: { analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_overrides: ['override: comment #1 by reporter（NONE, t）: 訂正'] } });
-  assert.notEqual(result?.status, 'needs_clarification');
-  assert.equal(implementerCalls(calls).length, 1);
-  assert.equal(prCalls(calls).length, 1);
-  assert.equal(workflowCalled, true);
-});
-
-// ============================================================
 // T9: worktree は保持
 // ============================================================
 test("[needs-clarification] T9: 全 needs_clarification 経路で prompt に 'worktree remove' を含まない", async () => {
-  for (const opts of [{ analyze: { acceptance_criteria: [] } }, { impl: NEEDS_CONTEXT }, { analyze: { comment_conflicts: ['c'] } }]) {
+  for (const opts of [{ analyze: { acceptance_criteria: [] } }, { impl: NEEDS_CONTEXT }, { analyze: { uncertain: ['u'] } }]) {
     const { calls, result } = await run(opts);
     assert.equal(result?.status, 'needs_clarification');
     assert.equal(calls.filter((c) => c.prompt.includes('worktree remove')).length, 0);

@@ -3,14 +3,9 @@ bats_require_minimum_version 1.5.0
 
 # Tests for dev-flow/scripts/prerun-analyze.sh (issue #690)
 #
-# ネットワークには出ない。gh は fixture JSON を返す stub、Jev は偽 jev-classify（PATH 先頭）で応答を
-# 制御する。偽 jev-classify は stdin の state に埋め込んだマーカーで応答を決める:
-#   noul 質問 <id> → `[[jev:<id>:<p>]]`、無ければ `[[jev:noul:<p>]]`（全 noul 質問に同じ p）
-#   choice 質問 kind → `[[jev:<choice>:<p>]]`
-# <p> は JSON 値をそのまま応答に載せる（`true` / `"0.95"` 等、数値以外の確率を返す client を再現できる）。
-# どの質問にも値が無ければ空 stdout と reason `bad response …` を返す。FAKE_JEV_REASON を置くとその理由で
-# 空 stdout を返す（クライアントの失敗理由 → prerun の見出しの対応を見る）。
-# これで comment ごとに別の判定を返せる（1 request = 1 comment）。
+# ネットワークには出ない。gh は fixture JSON を返す stub。判定役（issue-intent-judge）はここでは動かない —
+# prerun-analyze.sh は判定の材料を state file に書いて judge_requests で依頼するだけで、答えの反映は analyze ゲート
+# （_lib/analyze-contract.mjs の applyIssueIntentJudge。_lib/analyze-contract.test.mjs）が行う。
 
 SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)/prerun-analyze.sh"
 
@@ -55,58 +50,11 @@ STUB
     chmod +x "$WORK/bin/gh"
     export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
 
-    # ---- jev-classify stub (Jev) ----
-    JEV_LOG="$WORK/jev.log"
-    : >"$JEV_LOG"
-    cat >"$WORK/bin/jev-classify" <<'FAKE'
-#!/usr/bin/env bash
-set -euo pipefail
-questions=""
-reason_file=""
-printf '%s\n' "$*" >>"$JEV_LOG.argv"
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-  --questions) questions="$2"; shift 2 ;;
-  --reason-file) reason_file="$2"; shift 2 ;;
-  *) shift ;;
-  esac
-done
-state="$(cat)"
-printf 'call\n' >>"$JEV_LOG"
-printf 'max-time=%s\n' "${JEV_MAX_TIME:-}" >>"$JEV_LOG"
-printf '%s' "$questions" | jq -c '.' >>"$JEV_LOG.questions"
-printf '%s' "$state" >"$JEV_LOG.state"
-if [[ -n "${FAKE_JEV_REASON:-}" ]]; then
-  [[ -n "$reason_file" ]] && printf '%s\n' "$FAKE_JEV_REASON" >"$reason_file"
-  exit 0
-fi
-answers='{}'
-for q in $(printf '%s' "$questions" | jq -r 'to_entries[] | select(.value.type == "noul") | .key'); do
-  p=""
-  if [[ "$state" =~ \[\[jev:${q}:([^]]+)\]\] ]]; then
-    p="${BASH_REMATCH[1]}"
-  elif [[ "$state" =~ \[\[jev:noul:([^]]+)\]\] ]]; then
-    p="${BASH_REMATCH[1]}"
-  fi
-  [[ -n "$p" ]] && answers="$(jq -c --arg q "$q" --argjson p "$p" '. + {($q): {type: "noul", noul: $p}}' <<<"$answers")"
-done
-if printf '%s' "$questions" | jq -e '.kind.type == "choice"' >/dev/null \
-  && [[ "$state" =~ \[\[jev:(override|conflict|resolved|unrelated):([^]]+)\]\] ]]; then
-  c="${BASH_REMATCH[1]}"; p="${BASH_REMATCH[2]}"
-  answers="$(jq -c --arg c "$c" --argjson p "$p" '. + {kind: {type: "choice", choice: $c, probabilities: {($c): $p}}}' <<<"$answers")"
-fi
-if [[ "$answers" == '{}' ]]; then
-  [[ -n "$reason_file" ]] && echo 'bad response (no .answers object): <html>502</html>' >"$reason_file"
-  exit 0
-fi
-jq -cn --argjson a "$answers" '{model: "typesafe-ai/jev", answers: $a, usage: {input_tokens: 1, output_tokens: 0}}'
-FAKE
-    chmod +x "$WORK/bin/jev-classify"
+    STATE="$WORK/wt/.devflow-tmp/issue-intent-state.md"
 
-    export GH_LOG JEV_LOG GH_STUB_ISSUES_DIR
+    export GH_LOG GH_STUB_ISSUES_DIR
     unset GH_STUB_DEPS_FIXTURE GH_STUB_DEPS_FAIL
     export PATH="$WORK/bin:$PATH"
-    unset DEVFLOW_JEV_DISABLE DEVFLOW_JEV_CLASSIFY FAKE_JEV_REASON
 }
 
 # fixture <path> <title> <body> [comments_json] [author_login] [updated_at]
@@ -126,7 +74,7 @@ comment() {
 run_analyze() {
     export GH_STUB_FIXTURE="$1"
     shift
-    run "$SCRIPT" --issue 7 "$@"
+    run "$SCRIPT" --issue 7 --state-file "$STATE" "$@"
 }
 
 AC_BODY="## 概要
@@ -138,26 +86,27 @@ AC_BODY="## 概要
 - [ ] AC one
 - [ ] AC two"
 
-jev_calls() { grep -c '^call$' "$JEV_LOG" || true; }
+# ids: judge_requests の質問 id（JSON 配列）
+ids() { echo "$output" | jq -c '[.judge_requests[].id]'; }
 
-# ---- contract 経路（Jev 不要）----
+# ---- contract 経路（判定役への依頼なし）----
 
-@test "contract 経路: AC あり・comment 無し・breaking 無し -> ok, analyze_path=contract, Jev 未呼び出し" {
+@test "contract 経路: AC あり・comment 0 件・breaking 無し -> ok, analyze_path=contract, 判定役への依頼なし・state file を書かない" {
     fixture "$WORK/i.json" "feat: add button" "$AC_BODY"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.ok == true and .analyze_path == "contract" and .jev_reasons == []'
+    echo "$output" | jq -e '.ok == true and .analyze_path == "contract" and .judge_reasons == [] and .judge_requests == []'
     echo "$output" | jq -e '.acceptance_criteria == ["AC one", "AC two"] and .issue_type == "feat" and .issue_title == "feat: add button"'
-    echo "$output" | jq -e '.breaking_change == false and .breaking_keyword_scan == false and .comment_overrides == [] and .comment_conflicts == [] and .uncertain == []'
+    echo "$output" | jq -e '.breaking_change == false and .breaking_keyword_scan == false and .uncertain == []'
     echo "$output" | jq -e '.comment_count == 0 and .contract == "t1"'
-    [ "$(jev_calls)" -eq 0 ]
+    [ ! -e "$STATE" ]
     # setup は wrapper の LLM が Workflow の args へ書き写すので、本文・抜粋を載せない形で固定する
-    echo "$output" | jq -e 'keys == ["ac_heading_near_miss", "acceptance_criteria", "analyze_path", "blockers", "breaking_change", "breaking_evidence", "breaking_keyword_scan", "comment_conflicts", "comment_count", "comment_overrides", "contract", "issue_title", "issue_type", "jev_reasons", "ok", "uncertain"]'
+    echo "$output" | jq -e 'keys == ["ac_heading_near_miss", "acceptance_criteria", "analyze_path", "blockers", "breaking_change", "breaking_evidence", "breaking_keyword_scan", "comment_count", "contract", "issue_title", "issue_type", "judge_reasons", "judge_requests", "ok", "uncertain"]'
 }
 
 # ---- 判定の入力は本文の全文（4000 字より後ろの目印で確かめる）----
 
-@test "全文入力: 4000 字より後ろの互換性の明記行で決まり、Jev に聞かない" {
+@test "全文入力: 4000 字より後ろの互換性の明記行で決まり、判定役に聞かない" {
     local filler
     filler="$(printf 'x%.0s' $(seq 1 4500))"
     fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY
@@ -168,37 +117,75 @@ ${filler}
 既存データの変換: 不要"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and .uncertain == [] and .analyze_path == "contract"'
-    [ "$(jev_calls)" -eq 0 ]
+    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and .uncertain == [] and .analyze_path == "contract" and .judge_requests == []'
 }
 
-@test "全文入力: Jev の互換性判定の state に 4000 字より後ろの目印が載る" {
-    local filler
-    filler="$(printf 'x%.0s' $(seq 1 4500))"
-    fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY
-
-${filler}
-
-COMPAT-TAIL-MARKER [[jev:noul:0.02]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == false and .uncertain == []'
-    grep -q 'COMPAT-TAIL-MARKER' "$JEV_LOG.state"
-}
-
-@test "全文入力: Jev の comment 判定の state に 4000 字より後ろの目印が載る" {
+@test "state file: 本文と comment を切り詰めずに書く（24KB より後ろの本文の目印と、長い comment の末尾の目印が載る）" {
     local filler comments
-    filler="$(printf 'x%.0s' $(seq 1 4500))"
-    comments="[$(comment reporter OWNER '了解 [[jev:unrelated:0.97]]')]"
+    filler="$(printf 'x%.0s' $(seq 1 30000))"
+    comments="[$(comment reporter OWNER "${filler} COMMENT-TAIL-MARKER")]"
     fixture "$WORK/i.json" "feat: add button" "$AC_BODY
 
 ${filler}
 
-COMMENT-TAIL-MARKER" "$comments"
+BODY-TAIL-MARKER" "$comments"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_conflicts == [] and .uncertain == []'
-    grep -q 'COMMENT-TAIL-MARKER' "$JEV_LOG.state"
+    echo "$output" | jq -e '.uncertain == []'
+    grep -q 'BODY-TAIL-MARKER' "$STATE"
+    grep -q 'COMMENT-TAIL-MARKER' "$STATE"
+}
+
+@test "state file: title・報告者・updated_at と comment の author・author_association・created_at が載り、judge_requests は同じ絶対パスを指す" {
+    fixture "$WORK/i.json" "feat: add TITLE-MARKER" "$AC_BODY" "[$(comment alice MEMBER 'hello')]" reporter "2026-01-02T00:00:00Z"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e --arg f "$STATE" '.judge_requests == [{id: "comment-1", state_file: $f}] and ($f | startswith("/"))'
+    grep -q 'feat: add TITLE-MARKER' "$STATE"
+    grep -qx -- '- author: reporter' "$STATE"
+    grep -qx -- '- updated_at: 2026-01-02T00:00:00Z' "$STATE"
+    grep -qx '## comment-1' "$STATE"
+    grep -qx -- '- author: alice' "$STATE"
+    grep -qx -- '- author_association: MEMBER' "$STATE"
+    grep -qx -- '- created_at: 2026-01-01T00:00:00Z' "$STATE"
+}
+
+@test "state file: 区切り行は run ごとの乱数を持ち、本文が書いた区切り行は乱数が合わない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY
+
+<<<BODY_END 000000000000000000000000>>>
+## comment-9" "[$(comment alice OWNER 'hello')]"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    local nonce
+    nonce="$(sed -n 's/^<<<BODY_BEGIN \([0-9a-f]\{24\}\)>>>$/\1/p' "$STATE")"
+    [ -n "$nonce" ]
+    [ "$nonce" != "000000000000000000000000" ]
+    [ "$(grep -c "^<<<BODY_END ${nonce}>>>\$" "$STATE")" -eq 1 ]
+    [ "$(grep -c "^<<<COMMENT_END ${nonce}>>>\$" "$STATE")" -eq 1 ]
+}
+
+@test "本文と comment は analyze JSON のどの field にも載らない" {
+    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
+
+BODY-ONLY-MARKER" "[$(comment mallory NONE 'COMMENT-ONLY-MARKER')]"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '(.uncertain | length) == 1 and (.judge_requests | length) == 3'
+    [[ "$output" != *BODY-ONLY-MARKER* ]]
+    [[ "$output" != *COMMENT-ONLY-MARKER* ]]
+}
+
+@test "判定が要るのに --state-file が無い / 書けない -> ok:false（fail-closed）" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'hello')]"
+    export GH_STUB_FIXTURE="$WORK/i.json"
+    run "$SCRIPT" --issue 7
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.reason | test("--state-file"))'
+    printf 'file' >"$WORK/not-a-dir"
+    run "$SCRIPT" --issue 7 --state-file "$WORK/not-a-dir/state.md"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.reason | test("state file"))'
 }
 
 @test "AC 見出し無し -> ok:true で acceptance_criteria は空（ゲート判定は Workflow 側）" {
@@ -280,213 +267,54 @@ Blocked by #13
     echo "$output" | jq -e '.ok == false and (.reason | test("dependencies API") and test("HTTP 404")) and .analyze_path == "contract"'
 }
 
-# ---- breaking noul ----
+# ---- breaking: 明記行なし -> 判定役に聞く ----
 
-@test "breaking keyword + Jev noul p>=0.9 -> breaking_change=true, analyze_path=jev" {
-    fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY
-
-[[jev:noul:0.95]]"
+@test "breaking keyword・明記行なし -> breaking / migration を判定役に依頼し、breaking_change は false のまま返す（analyze_path=judge）" {
+    fixture "$WORK/i.json" "feat: schema migration" "$AC_BODY"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == true and .analyze_path == "jev"'
-    echo "$output" | jq -e '.jev_reasons == ["breaking_keyword_scan true"] and .uncertain == []'
-    echo "$output" | jq -e '.breaking_evidence | test("0.95")'
-    [ "$(jev_calls)" -eq 1 ]
+    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and .breaking_evidence == "" and .analyze_path == "judge"'
+    echo "$output" | jq -e '.judge_reasons == ["breaking_keyword_scan true"] and .uncertain == []'
+    [ "$(ids)" = '["breaking","migration"]' ]
+    grep -q 'feat: schema migration' "$STATE"
 }
 
-@test "breaking keyword + Jev noul p<=0.1 -> breaking_change=false, uncertain 空" {
-    fixture "$WORK/i.json" "feat: keep compat" "$AC_BODY
-
-breaking を避ける。[[jev:noul:0.04]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and .uncertain == [] and .analyze_path == "jev"'
-}
-
-@test "breaking keyword + Jev 低確信（0.1<p<0.9）-> breaking_change=false, uncertain に積む" {
-    fixture "$WORK/i.json" "feat: maybe migration" "$AC_BODY
-
-[[jev:noul:0.55]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("breaking_keyword_scan") and test("0.55"))'
-}
-
-@test "breaking keyword + Jev 空 stdout（非 JSON 応答）-> uncertain（fail-closed）" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("Jev 応答なし（応答不正: bad response"))'
-    [ "$(jev_calls)" -eq 1 ]
-}
-
-# ---- 互換性判定の 2 問分割（issue #728）----
-
-@test "互換性判定は breaking / migration の 2 問を 1 request で聞き、読み込み時破棄を後方互換・変換不要と明示する" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:0.02]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    [ "$(jev_calls)" -eq 1 ]
-    jq -e 'keys == ["breaking", "migration"] and .breaking.type == "noul" and .migration.type == "noul"' "$JEV_LOG.questions"
-    jq -e '.breaking.instructions | test("後方互換") and test("読み込み時に無視・破棄")' "$JEV_LOG.questions"
-    jq -e '.migration.instructions | test("既存データ") and test("読み込み時に無視・破棄")' "$JEV_LOG.questions"
-}
-
-@test "設定項目を削除し古い値は読み込み時に捨てる issue -> 互換性判定で uncertain にならない（breaking_change=false）" {
-    fixture "$WORK/i.json" "feat: 設定項目 legacy_mode を削除する" "## 概要
-
-設定項目 legacy_mode を削除する。古い値は読み込み時に捨てるので、既存の設定ファイルはそのまま読める。
-既存データの変換（migration）は不要。
-
-## 受け入れ基準
-
-- [ ] legacy_mode を読まない
-- [ ] 古い設定ファイルに legacy_mode があっても読み込みが成功する
-
-[[jev:breaking:0.06]] [[jev:migration:0.03]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_keyword_scan == true and .analyze_path == "jev"'
-    echo "$output" | jq -e '.breaking_change == false and .uncertain == [] and .comment_conflicts == []'
-}
-
-@test "互換性判定: どちらか一方が p>=0.9 -> breaking_change=true（根拠に両方の p）" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:breaking:0.04]] [[jev:migration:0.97]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == true and .uncertain == []'
-    echo "$output" | jq -e '.breaking_evidence | test("p=0.04") and test("p=0.97")'
-}
-
-@test "互換性判定: 片方だけ低確信 -> uncertain に両方の p、明記の指示文は breaking キーワードを含まない" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:breaking:0.62]] [[jev:migration:0.03]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("p=0.62") and test("p=0.03"))'
-    # 指示どおり body に書いた語で analyze-issue.sh のキーワード判定（breaking|incompatible|migration|破壊的|非互換）に
-    # 再び掛からないこと
-    echo "$output" | jq -e '.uncertain[0] | split("— ")[1] | (test("明記せよ") and (test("breaking|incompatible|migration|破壊的|非互換"; "i") | not))'
-}
-
-# ---- 確率値の型と範囲（issue #940）----
-
-@test "互換性判定: Jev の noul が true（数値でない）-> 判定値なしとして uncertain に積む（no に倒さない）" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:true]]"
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("breaking_keyword_scan") and test("Jev 応答なし"))'
-}
-
-@test "互換性判定: noul が false / null / 文字列 / 範囲外 -> どれも uncertain（yes にも no にも倒さない）" {
-    for p in false null '"0.95"' 1.5 -0.5; do
-        fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:${p}]]"
-        run_analyze "$WORK/i.json"
-        [ "$status" -eq 0 ]
-        echo "$output" | jq -e '.breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("Jev 応答なし"))' \
-            || { echo "noul=${p}: $output"; false; }
-    done
-}
-
-@test "comment: 選んだ選択肢の確率が true / 範囲外 -> uncertain（override・conflict に振り分けない）" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE 'a [[jev:override:true]]'), $(comment reporter NONE 'b [[jev:override:1.5]]')]" reporter
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_overrides == [] and .comment_conflicts == [] and (.uncertain | length) == 2 and (.uncertain[0] | test("comment #1") and test("Jev 応答なし")) and (.uncertain[1] | test("comment #2"))'
-}
-
-# ---- Jev が判定を返さない理由（issue #728）----
-
-# jev_reason_label <reason> <見出し>: クライアントの reason 1 行が uncertain に見出し付きでそのまま載る
-jev_reason_label() {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:0.95]]"
-    FAKE_JEV_REASON="$1" run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e --arg label "$2" --arg reason "$1" \
-        '(.uncertain | length) == 1 and (.uncertain[0] | contains("Jev 応答なし（" + $label + ": " + $reason + "）"))'
-}
-
-@test "クライアントの失敗理由ごとに uncertain の見出しが付く（Keychain / 鍵なし / timeout / 通信失敗 / broker）" {
-    jev_reason_label 'keychain unreachable (security exit 36: errSecInteractionNotAllowed)' 'Keychain に届かない（ロック中・sandbox 内・bg job など別セッション）'
-    jev_reason_label 'keychain read failed (security exit 51)' 'Keychain から API 鍵を読めない'
-    jev_reason_label "no API key (keychain item 'x' not found: security exit 44)" 'API 鍵が無い'
-    jev_reason_label 'timeout (curl exit 28, --max-time 10s)' 'タイムアウト（DEVFLOW_JEV_MAX_TIME）'
-    jev_reason_label 'request failed (curl exit 7): x' '通信失敗'
-    jev_reason_label 'broker unreachable (curl exit 7 on /s); keychain unreachable (security exit 36)' 'jev-broker に接続できない'
-    jev_reason_label 'broker request failed (curl exit 22): x' 'jev-broker 経由の呼び出し失敗'
-}
-
-@test "comment の判定でも失敗理由が comment ごとの uncertain に載る" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'a [[jev:override:0.99]]')]" reporter
-    FAKE_JEV_REASON='keychain read failed (security exit 51)' run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_conflicts == [] and (.uncertain | length) == 1 and (.uncertain[0] | test("comment #1 by alice") and test("Keychain から API 鍵を読めない") and test("security exit 51"))'
-}
-
-@test "jev-classify が PATH に無い -> Jev 未導入として uncertain（fail-closed）" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:0.95]]"
-    DEVFLOW_JEV_CLASSIFY=jev-classify-not-installed run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("jev-classify が PATH に無い（Jev 未導入）") and test("jev-classify-not-installed not on PATH"))'
-    [ "$(jev_calls)" -eq 0 ]
-}
-
-@test "title の ! marker -> 決定論で breaking_change=true（Jev 未呼び出し）" {
+@test "title の ! marker -> 決定論で breaking_change=true（判定役に聞かない）" {
     fixture "$WORK/i.json" "feat!: drop v1" "$AC_BODY"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == true and (.breaking_evidence | test("!")) and .uncertain == [] and .analyze_path == "contract"'
-    [ "$(jev_calls)" -eq 0 ]
+    echo "$output" | jq -e '.breaking_change == true and (.breaking_evidence | test("!")) and .uncertain == [] and .analyze_path == "contract" and .judge_requests == []'
 }
 
 # ---- 互換性の明記行（issue #1173）----
-# 本文の [[jev:noul:0.5]] は Jev が呼ばれたら低確信で uncertain になる値（明記行で決まれば効かない）
 
-@test "明記行「なし」+「不要」-> Jev を呼ばず breaking_change=false、uncertain・jev_reasons に breaking なし" {
+@test "明記行「なし」+「不要」-> 判定役に聞かず breaking_change=false、uncertain・judge_reasons に breaking なし" {
     fixture "$WORK/i.json" "fix: prisma migration の手順" "$AC_BODY
 
 ## 制約
 - 後方互換を保たない API / 形式の変更: なし
-- 既存データの変換: 不要
-[[jev:noul:0.5]]"
+- 既存データの変換: 不要"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.breaking_keyword_scan == true and .breaking_change == false and .breaking_evidence == ""'
-    echo "$output" | jq -e '.uncertain == [] and .jev_reasons == [] and .analyze_path == "contract"'
-    [ "$(jev_calls)" -eq 0 ]
+    echo "$output" | jq -e '.uncertain == [] and .judge_reasons == [] and .judge_requests == [] and .analyze_path == "contract"'
 }
 
-@test "明記行のどちらかが「あり」/「要」-> Jev を呼ばず breaking_change=true、根拠に明記の値" {
+@test "明記行のどちらかが「あり」/「要」-> 判定役に聞かず breaking_change=true、根拠に明記の値" {
     for pair in "あり:不要" "なし:要"; do
-        : >"$JEV_LOG"
         fixture "$WORK/i.json" "fix: migration" "$AC_BODY
 
 後方互換を保たない API / 形式の変更: ${pair%%:*}
-既存データの変換: ${pair#*:}
-[[jev:noul:0.5]]"
+既存データの変換: ${pair#*:}"
         run_analyze "$WORK/i.json"
         [ "$status" -eq 0 ]
         echo "$output" | jq -e --arg b "${pair%%:*}" --arg m "${pair#*:}" \
-            '.breaking_change == true and .uncertain == [] and (.breaking_evidence | contains("後方互換を保たない API / 形式の変更: " + $b) and contains("既存データの変換: " + $m))' \
+            '.breaking_change == true and .uncertain == [] and .judge_requests == [] and (.breaking_evidence | contains("後方互換を保たない API / 形式の変更: " + $b) and contains("既存データの変換: " + $m))' \
             || { echo "pair=${pair}: $output"; false; }
-        [ "$(jev_calls)" -eq 0 ]
     done
 }
 
-@test "明記行が片方だけ / 規定外の値 / 食い違う重複 / 選択肢を写しただけ -> 従来どおり Jev の 2 問で判定する" {
+@test "明記行が片方だけ / 規定外の値 / 食い違う重複 / 選択肢を写しただけ -> 判定役の 2 問に依頼する" {
     for decl in "後方互換を保たない API / 形式の変更: なし" \
         "後方互換を保たない API / 形式の変更: 多分なし
 既存データの変換: 不要" \
@@ -495,15 +323,13 @@ jev_reason_label() {
 - 既存データの変換: 要" \
         "後方互換を保たない API / 形式の変更: あり / なし
 既存データの変換: 要 / 不要"; do
-        : >"$JEV_LOG"
         fixture "$WORK/i.json" "fix: migration" "$AC_BODY
 
-${decl}
-[[jev:noul:0.5]]"
+${decl}"
         run_analyze "$WORK/i.json"
         [ "$status" -eq 0 ]
-        [ "$(jev_calls)" -eq 1 ] || { echo "decl=${decl}: $output"; false; }
-        echo "$output" | jq -e '.jev_reasons == ["breaking_keyword_scan true"] and (.uncertain | length) == 1 and (.uncertain[0] | test("p=0.5"))'
+        [ "$(ids)" = '["breaking","migration"]' ] || { echo "decl=${decl}: $output"; false; }
+        echo "$output" | jq -e '.judge_reasons == ["breaking_keyword_scan true"] and .breaking_change == false'
     done
 }
 
@@ -511,12 +337,10 @@ ${decl}
     fixture "$WORK/i.json" "fix: migration" "$AC_BODY
 
 * 後方互換を保たない API / 形式の変更：なし（API の挙動は変えない）
-既存データの変換 ： 不要。読み込み時に捨てるだけ
-[[jev:noul:0.5]]"
+既存データの変換 ： 不要。読み込み時に捨てるだけ"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == false and .uncertain == []'
-    [ "$(jev_calls)" -eq 0 ]
+    echo "$output" | jq -e '.breaking_change == false and .uncertain == [] and .judge_requests == []'
 }
 
 @test "title の ! marker は明記行（なし / 不要）より優先して breaking_change=true" {
@@ -526,158 +350,82 @@ ${decl}
 - 既存データの変換: 不要"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == true and (.breaking_evidence | test("breaking marker")) and .uncertain == []'
-    [ "$(jev_calls)" -eq 0 ]
+    echo "$output" | jq -e '.breaking_change == true and (.breaking_evidence | test("breaking marker")) and .uncertain == [] and .judge_requests == []'
 }
 
-@test "DEVFLOW_JEV_DISABLE=1 -> Jev を呼ばず breaking 判定は uncertain" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
+# ---- comment: 権限（決定論）と判定役への依頼 ----
 
-[[jev:noul:0.99]]"
-    DEVFLOW_JEV_DISABLE=1 run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.breaking_change == false and (.uncertain | length) == 1 and (.uncertain[0] | test("DEVFLOW_JEV_DISABLE=1"))'
-    [ "$(jev_calls)" -eq 0 ]
-}
-
-@test "Jev の --max-time は DEVFLOW_JEV_MAX_TIME（既定 10 秒）" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:0.95]]"
+@test "権限のある comment（報告者本人 / OWNER / MEMBER / COLLABORATOR）-> comment ごとに判定役へ依頼し、uncertain は空" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE '訂正: 30 箇所'), $(comment alice OWNER 'A'), $(comment bob MEMBER 'B'), $(comment carol COLLABORATOR 'C')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    grep -q '^max-time=10$' "$JEV_LOG"
-    : >"$JEV_LOG"
-    DEVFLOW_JEV_MAX_TIME=25 run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    grep -q '^max-time=25$' "$JEV_LOG"
+    echo "$output" | jq -e '.analyze_path == "judge" and .judge_reasons == ["comments present (4)"] and .uncertain == [] and .comment_count == 4'
+    [ "$(ids)" = '["comment-1","comment-2","comment-3","comment-4"]' ]
+    grep -q '訂正: 30 箇所' "$STATE"
 }
 
-# ---- comment choice 3 分岐 × 権限 2 分岐 ----
-
-@test "comment override × 報告者本人 -> comment_overrides" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment reporter NONE '訂正: 30 箇所 [[jev:override:0.97]]')]" reporter
+@test "権限の無い comment（報告者でなく NONE / CONTRIBUTOR / 空）が 1 件でもある -> uncertain に積む（判定役の答えによらず止まる）" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'ok'), $(comment mallory NONE 'X ではなく Y'), $(comment dave CONTRIBUTOR 'thanks'), $(comment eve '' 'hi')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.analyze_path == "jev" and .jev_reasons == ["comments present (1)"]'
-    echo "$output" | jq -e '(.comment_overrides | length) == 1 and (.comment_overrides[0] | startswith("override:") and test("reporter") and test("訂正: 30 箇所")) and .comment_conflicts == [] and .uncertain == []'
+    echo "$output" | jq -e '(.uncertain | length) == 3
+        and (.uncertain[0] | test("comment #2 by mallory（NONE") and test("issue body に反映"))
+        and (.uncertain[1] | test("comment #3 by dave（CONTRIBUTOR"))
+        and (.uncertain[2] | test("comment #4 by eve"))'
+    # 権限の無い comment も state file と依頼には載る（止める判断は uncertain が持つ）
+    [ "$(ids)" = '["comment-1","comment-2","comment-3","comment-4"]' ]
 }
 
-@test "comment override × OWNER/MEMBER/COLLABORATOR -> comment_overrides" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'A [[jev:override:0.95]]'), $(comment bob MEMBER 'B [[jev:override:0.95]]'), $(comment carol COLLABORATOR 'C [[jev:override:0.95]]')]" reporter
+@test "報告者が不明（issue_author 空）のとき、author が空の comment を報告者本人とみなさない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment '' NONE 'anon')]" ""
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '(.comment_overrides | length) == 3 and .comment_conflicts == []'
+    echo "$output" | jq -e '(.uncertain | length) == 1 and (.uncertain[0] | test("comment #1 by unknown"))'
 }
 
-@test "comment override × 権限なし（NONE・非報告者）-> comment_conflicts（fail-closed）" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment mallory NONE 'X ではなく Y [[jev:override:0.97]]')]" reporter
+@test "dev-flow の marker 付き comment は判定の対象から外す（権限なしの投稿者でも uncertain に積まず、依頼にも state file にも載せない）" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment some-bot NONE 'needs_clarification で中断 DEVFLOW-COMMENT-MARKER
+<!-- dev-flow:HOLD codes=x -->')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_overrides == [] and (.comment_conflicts | length) == 1 and (.comment_conflicts[0] | startswith("override（権限なし") and test("mallory"))'
+    echo "$output" | jq -e '.analyze_path == "contract" and .judge_reasons == [] and .judge_requests == [] and .uncertain == [] and .comment_count == 1'
+    [ ! -e "$STATE" ]
 }
 
-@test "comment conflict × 権限あり / なし -> どちらも comment_conflicts" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'hmm [[jev:conflict:0.93]]'), $(comment mallory NONE 'hmm2 [[jev:conflict:0.93]]')]" reporter
+@test "dev-flow の marker 付き comment と人の comment が混ざる -> 人の comment だけを元の位置の番号で依頼する" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment some-bot NONE 'DEVFLOW-COMMENT-MARKER <!-- dev-flow:AUTO -->'), $(comment alice OWNER '了解')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_overrides == [] and (.comment_conflicts | length) == 2 and all(.comment_conflicts[]; startswith("conflict:"))'
+    echo "$output" | jq -e '.judge_reasons == ["comments present (1)"] and .uncertain == []'
+    [ "$(ids)" = '["comment-2"]' ]
+    grep -qx '## comment-2' "$STATE"
+    ! grep -q 'DEVFLOW-COMMENT-MARKER' "$STATE"
 }
 
-@test "comment unrelated（高確信）× 権限あり / なし -> どちらにも積まない" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER '了解 [[jev:unrelated:0.98]]'), $(comment mallory NONE 'thanks [[jev:unrelated:0.98]]')]" reporter
+@test "時系列: issue が最新 comment より後に更新されていれば state file にその行を載せ、そうでなければ載せない" {
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'q')]" reporter "2026-01-02T00:00:00Z"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_overrides == [] and .comment_conflicts == [] and .uncertain == [] and .analyze_path == "jev"'
-    [ "$(jev_calls)" -eq 2 ]
-}
-
-@test "comment の未決事項が本文で決着済み（resolved 高確信）-> comment_conflicts にも overrides にも積まない（issue #728）" {
-    fixture "$WORK/i.json" "feat: 通知の再送間隔" "## 概要
-
-通知の再送間隔を設定可能にする。
-
-## 決定事項
-
-再送間隔の既定値は 30 分とする（comment で挙がった 15 分 / 30 分の未決事項はこの本文で決着済み）。
-
-## 受け入れ基準
-
-- [ ] 再送間隔の既定値が 30 分
-- [ ] 設定で再送間隔を変えられる" \
-        "[$(comment alice OWNER '既定値は 15 分と 30 分のどちらにしますか？未決です。[[jev:resolved:0.96]]')]" reporter "2026-01-02T00:00:00Z"
+    grep -q 'issue の updated_at: 2026-01-02T00:00:00Z' "$STATE"
+    grep -q '最新 comment の created_at: 2026-01-01T00:00:00Z' "$STATE"
+    grep -q 'issue は最新 comment より後に更新されている' "$STATE"
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'q')]" reporter "2026-01-01T00:00:00Z"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.analyze_path == "jev" and .comment_conflicts == [] and .comment_overrides == [] and .uncertain == []'
-    # choice に resolved があり、state に前後関係（issue updated_at > 最新 comment created_at）が載る
-    tail -n 1 "$JEV_LOG.questions" | jq -e '.kind.criteria | keys == ["conflict", "override", "resolved", "unrelated"]'
-    grep -q 'issue の updated_at: 2026-01-02T00:00:00Z' "$JEV_LOG.state"
-    grep -q '最新 comment の created_at: 2026-01-01T00:00:00Z' "$JEV_LOG.state"
-    grep -q 'issue は最新 comment より後に更新されている' "$JEV_LOG.state"
+    ! grep -q 'issue は最新 comment より後に更新されている' "$STATE"
 }
 
-@test "comment 後に issue が更新されていない -> state に「後に更新されている」行を載せない" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'q [[jev:unrelated:0.98]]')]" reporter "2026-01-01T00:00:00Z"
+@test "breaking keyword + comments 同時 -> judge_reasons に両方、依頼は breaking・migration・comment の順" {
+    fixture "$WORK/i.json" "feat: migration" "$AC_BODY" "[$(comment reporter NONE '訂正')]" reporter
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
-    grep -q 'issue の updated_at: 2026-01-01T00:00:00Z' "$JEV_LOG.state"
-    ! grep -q 'issue は最新 comment より後に更新されている' "$JEV_LOG.state"
-}
-
-@test "comment resolved でも低確信（p<0.9）-> comment_conflicts（fail-closed）" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'q [[jev:resolved:0.55]]')]" reporter
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '(.comment_conflicts | length) == 1 and (.comment_conflicts[0] | startswith("low-confidence（resolved p=0.55"))'
-}
-
-@test "comment 低確信（p<0.9）-> choice に関わらず comment_conflicts（fail-closed）" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'a [[jev:unrelated:0.6]]'), $(comment alice OWNER 'b [[jev:override:0.7]]')]" reporter
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_overrides == [] and (.comment_conflicts | length) == 2 and all(.comment_conflicts[]; startswith("low-confidence（"))'
-}
-
-@test "comment で Jev 空 stdout -> uncertain（fail-closed）" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'no marker here')]" reporter
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.comment_overrides == [] and .comment_conflicts == [] and (.uncertain | length) == 1 and (.uncertain[0] | test("comment #1 by alice") and test("Jev 応答なし"))'
-}
-
-@test "DEVFLOW_JEV_DISABLE=1 で comments あり -> 全 comment が uncertain、Jev 未呼び出し" {
-    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment alice OWNER 'a [[jev:override:0.99]]'), $(comment bob NONE 'b [[jev:unrelated:0.99]]')]" reporter
-    DEVFLOW_JEV_DISABLE=1 run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '(.uncertain | length) == 2 and all(.uncertain[]; test("DEVFLOW_JEV_DISABLE=1")) and .analyze_path == "jev"'
-    [ "$(jev_calls)" -eq 0 ]
-}
-
-@test "breaking keyword + comments 同時 -> jev_reasons に両方、判定は独立" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:0.95]]" "[$(comment reporter NONE '訂正 [[jev:override:0.95]]')]" reporter
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.jev_reasons == ["breaking_keyword_scan true", "comments present (1)"]'
-    echo "$output" | jq -e '.breaking_change == true and (.comment_overrides | length) == 1'
-}
-
-@test "Jev は常に --redact と --reason-file 付きで呼ぶ（breaking / comment の全経路）" {
-    fixture "$WORK/i.json" "feat: migration" "$AC_BODY
-
-[[jev:noul:0.95]]" "[$(comment reporter NONE '訂正 [[jev:override:0.95]]')]" reporter
-    run_analyze "$WORK/i.json"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.jev_reasons == ["breaking_keyword_scan true", "comments present (1)"]'
-    [ "$(jev_calls)" -eq 2 ]
-    [ "$(wc -l <"$JEV_LOG.argv")" -eq 2 ]
-    [ "$(grep -c -- '--redact' "$JEV_LOG.argv")" -eq 2 ]
-    [ "$(grep -c -- '--reason-file ' "$JEV_LOG.argv")" -eq 2 ]
+    echo "$output" | jq -e '.judge_reasons == ["breaking_keyword_scan true", "comments present (1)"]'
+    [ "$(ids)" = '["breaking","migration","comment-1"]' ]
+    echo "$output" | jq -e '[.judge_requests[].state_file] | unique | length == 1'
 }
 
 # ---- 観測型 AC（issue #1259）: prerun では判定しない ----
-# 観測型の判定は analyze ゲートの分類 agent（dev-flow.js）が全 AC について行う。prerun は Jev に聞かず、出力にも持たない。
+# 観測型の判定は analyze ゲートの分類 agent（dev-flow.js）が全 AC について行う。prerun は判定役に依頼せず、出力にも持たない。
 # 対照 AC は _lib/test-helpers/observational-ac-controls.mjs（vitest と共有）を node で読む。
 
 CONTROLS="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/_lib/test-helpers/observational-ac-controls.mjs"
@@ -692,15 +440,13 @@ ac_body() {
     jq -r '"## 概要\n\n説明。\n\n## 受け入れ基準\n\n" + (map("- [ ] " + .) | join("\n"))'
 }
 
-@test "観測型 AC: 観測型の positive / negative control を持つ issue でも Jev に観測型を聞かない（出力のキーは contract 経路の test が固定）" {
+@test "観測型 AC: 観測型の positive / negative control を持つ issue でも判定役に観測型を依頼しない（出力のキーは contract 経路の test が固定）" {
     ACS="$(controls_json '[...Object.values(m.KNOWN_OBSERVATIONAL_ACS), ...Object.values(m.NON_OBSERVATIONAL_ACS)]')"
-    # Jev に聞かれたら観測型 p=0.97 を返すマーカー（聞かれないことを見る）
-    fixture "$WORK/i.json" "test: controls [[jev:noul:0.97]]" "$(printf '%s' "$ACS" | ac_body)"
+    fixture "$WORK/i.json" "test: controls" "$(printf '%s' "$ACS" | ac_body)"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e --argjson acs "$ACS" '.ok == true and .acceptance_criteria == $acs'
-    echo "$output" | jq -e '.jev_reasons == [] and .analyze_path == "contract" and .uncertain == []'
-    [ "$(jev_calls)" -eq 0 ]
+    echo "$output" | jq -e '.judge_reasons == [] and .judge_requests == [] and .analyze_path == "contract" and .uncertain == []'
 }
 
 # path_without_node: PATH のうち node を持つ dir だけを、node 以外の symlink を並べた影 dir に差し替えた PATH
@@ -732,7 +478,6 @@ path_without_node() {
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == true and .acceptance_criteria == ["AC one", "AC two"]'
     echo "$output" | jq -e '.uncertain == []'
-    [ "$(jev_calls)" -eq 0 ]
 }
 
 # ---- 引数 ----

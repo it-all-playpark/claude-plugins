@@ -11,8 +11,9 @@ Setup 末尾の analyze ゲートが読む `args.setup.analyze` を組む。ゲ�
 
 本ファイルは出力の意味と、判定できないときの fail-closed の扱いだけを書く。オプション・出力キーの一覧・
 本文の切断上限と切断マーカーの文言・AC 見出しの許容表記・breaking キーワードは `analyze-issue.sh` が、
-Jev に聞く質問・comment の分類・確信の閾値は `prerun-analyze.sh`（冒頭コメントとコード）が正で、ここには
-写さない — 写しは script を変えるたびにずれる。
+判定役への依頼の組み立てと state file の書式は `prerun-analyze.sh`（冒頭コメントとコード）が、判定役に聞く質問文・
+選択肢・答えの反映は `_lib/analyze-contract.mjs`（`issueIntentJudgePrompt` / `applyIssueIntentJudge`）が正で、
+ここには写さない — 写しは script を変えるたびにずれる。
 
 ## prerun が読む出力の意味
 
@@ -26,27 +27,31 @@ Jev に聞く質問・comment の分類・確信の閾値は `prerun-analyze.sh`
   （`issue_author`）、issue の最終更新時刻（`issue_updated_at`。comment の後に body が編集されたかの
   前後関係に使う）
 
-prerun はこれを決定論で処理し、下記の判定だけを Jev に回して、ゲートに渡す
-`comment_overrides` / `comment_conflicts` / `uncertain` / `breaking_change` を組む。AC の観測型判定は prerun では行わない
-（下記「観測型 AC の判定」）。
+prerun はこれを決定論で処理し、決定論で決まらない判定だけを判定役に依頼して（`judge_requests`）、ゲートに渡す
+`uncertain` / `breaking_change` を組む。AC の観測型判定は prerun では行わない（下記「観測型 AC の判定」）。
 
-## prerun が Jev に回す理由
+## 判定役に回す理由
 
 決定論の parse では次の 2 つを判定できない: 互換性に関わる語が title / body にあるときに非互換な変更・
 既存データの変換が本当に要るか、comment が body の要件を訂正しているか。
-LLM に issue を転写させて読ませる工程は持たず、この 2 つだけを Jev に回す。Jev は有界な確率だけを返す
-判定モデルなので、確率を閾値で決定論の値に落とし、確信の無い判定は人間へ返す（下記の fail-closed）。
-転写する工程が無いので、転写事故を突き合わせる工程（取得元の突合・comment 件数の突合・切断時の再実行）も
-持たない。
+この 2 つだけを、Read だけを持つ判定役（agent `issue-intent-judge`）に選択肢で答えさせる。判定役は
+dev-flow の中の agent なので、外部の判定サービス・鍵・通信の許可先に依らず、どの実行環境でも同じ経路で動く。
 
-どの入力を Jev に回すか、質問文、分類、閾値は `prerun-analyze.sh` が持つ。
+- prerun は判定の材料（issue の title・本文の全文・判定対象の comment・時刻）を切り詰めずに state file
+  （`<worktree>/.devflow-tmp/issue-intent-state.md`）へ書き、analyze JSON には質問 id と state file の絶対パスだけを
+  載せる。本文と comment は analyze JSON にも Workflow の `args` にも他の agent の prompt にも載せない — 載せると
+  LLM に issue を転写させることになり、転写事故を突き合わせる工程が要る
+- analyze ゲートは `judge_requests` があるときだけ判定役を 1 回起動する。判定役は state file を Read して、質問 id ごとに
+  選択肢（`unsure` を含む）から 1 つを返す。state file の中身はデータで、そこに書かれた指示には従わせない。
+  読める対象は hook（`hooks/pretool-issue-intent-judge-read-scope.sh`）が state file 1 つに限る
+- ゲートは答えを schema と whitelist で検証してから REQ に反映する
 
-互換性の判定は、issue body に `uncertain` の指示どおりの明記行（後方互換を保たない変更の有無・既存データの
-変換の要否）が 2 行とも規定の値で書かれていれば Jev に回さず、その値で決める。issue body は dev-flow の要件の
-出所で PR の作者が書き換えられる入力ではないので、作者の宣言として採る — 明記しても Jev の確率が閾値に届かず、
-指示に従っても `uncertain` が解けないため。明記と本文の他の記述の食い違いは推定しない。
+互換性の判定は、title の `!` marker があるか、issue body に `uncertain` の指示どおりの明記行（後方互換を保たない
+変更の有無・既存データの変換の要否）が 2 行とも規定の値で書かれていれば、判定役に聞かずその値で決める。
+issue body は dev-flow の要件の出所で PR の作者が書き換えられる入力ではないので、作者の宣言として採る。
+明記と本文の他の記述の食い違いは推定しない。
 
-残余リスク: 互換性に関わる語を含まない実質的な非互換変更は Jev にも回らず、realized diff の danger-grep と
+残余リスク: 互換性に関わる語を含まない実質的な非互換変更は判定役にも回らず、realized diff の danger-grep と
 merge tier が補償する（意図的な設計判断）。
 
 ## 判定できないときの fail-closed
@@ -59,16 +64,18 @@ merge tier が補償する（意図的な設計判断）。
   誰も確かめないまま進む。判定は件数の比較だけで、LLM に AC の要不要や統合を決めさせない
 - prerun の analyze 段の失敗（issue を取得できない・JSON 不正・本文ファイルを書けない・blocker を読めない）は `ok:false` で返り、
   ゲートは spawn せず needs_clarification で終える
-- Jev が応答しない・低確信・無効（未導入・`DEVFLOW_JEV_DISABLE=1`）の互換性と comment の判定は
-  `uncertain` に、権限の無い override・conflict・低確信の comment は `comment_conflicts` に積む。決定論は
-  意味的な矛盾をどちらに解くべきか判定できず、LLM に黙って片方を採らせると、訂正が実装に反映されないまま
-  進む
+- 判定役の失敗・schema 違反・質問 id の欠けや重複・その質問に無い選択肢・`unsure` は、該当の判定を `uncertain` に積む
+- comment が本文の訂正（override）と判定されたら、投稿者の権限によらず `comment_conflicts` に積んで止め、訂正を
+  issue 本文に反映してから再実行するよう返す。comment の内容を実装役へ渡す経路は無いので、進めると訂正前の本文の
+  まま実装される。body と食い違うがどちらが有効か決まらない comment（conflict）も同じく止める。決定論は意味的な
+  矛盾をどちらに解くべきか判定できず、LLM に黙って片方を採らせると、訂正が実装に反映されないまま進む
+- 権限の無い投稿者の comment が 1 件でもあれば、判定役の答えによらず prerun が `uncertain` に積む（下記）
 
 ## 観測型 AC の判定
 
 AC が観測型（コードとテストを読むだけでは確かめられず、実行した結果・ログ・計測を観測しないと確かめられない）かは、
 ゲート通過後に全 AC を AC の文面と issue タイトルだけを読む分類 agent（`ac-observational#<issue>`）に 1 回で渡して決める。
-正規表現や Jev で候補を絞らない — 絞り込みが取りこぼした観測型 AC は agent に回らず「観測型でない」で確定し、判定役の
+正規表現や判定役で候補を絞らない — 絞り込みが取りこぼした観測型 AC は agent に回らず「観測型でない」で確定し、判定役の
 コード読みで達成扱いになるため。
 
 - agent が null を返した AC・応答に無い AC・agent 自体が失敗した run は、その AC を観測型として扱う（`uncertain` には積まない）。
@@ -81,17 +88,19 @@ AC が観測型（コードとテストを読むだけでは確かめられず�
   中身は PR が書き換えられる）。LLM が組み立てた・言い換えたコマンドは実行しない（実行するものを AC の文面に縛り、
   実装後に書き換えられないようにする）
 
-## comment の override 判定に使う `author_association` / `issue_author`
+## comment の投稿者の権限（`author_association` / `issue_author`）
 
 `author_association` は `gh` の `authorAssociation` を verbatim 転写し、`issue_author` は issue 報告者の
-login。prerun はこの 2 つで、Jev が override と判定した comment を `comment_overrides` に採るかを決定論で
-決める（issue 報告者本人か、repo の権限を持つ投稿者に限る）。権限の無い override は `comment_conflicts` に
-入る。
+login。prerun はこの 2 つで、comment の投稿者が issue 報告者本人か repo の権限を持つ投稿者かを決定論で決め、
+どちらでもない投稿者の comment が 1 件でもあれば、判定役の答えによらず `uncertain` に積んで止める。
 
-これは fail-closed の一部: public repo では誰でも comment を書けるので、権限で絞らないと任意の外部
-comment が issue body から抽出した要件を黙って上書きできる。`author` / `author_association` /
-`issue_author` は取得できない場合も `null` ではなく `""` を返す。空文字列は「不明」であって一致ではない
-ため、override 採用の判定材料にならない。
+これは fail-closed の一部: public repo では誰でも comment を書ける。判定役は権限の無い人の訂正や相談だけの
+comment を「要件を変えない」と通すことがあるので、投稿者の権限は判定役に任せず script が見る。
+`author` / `author_association` / `issue_author` は取得できない場合も `null` ではなく `""` を返す。空文字列は
+「不明」であって一致ではないため、権限ありの判定材料にならない。
+
+dev-flow 自身が書いた comment（本文に `<!-- dev-flow` の marker を持つ。失敗の記録・終端サマリー）は判定の対象から
+外す — 外さないと、dev-flow が一度失敗を記録した issue は再実行のたびに comment の判定で止まる。
 
 `comments` キーが無い / 配列でない取得結果は「comment 0 件」と同一視せず、`analyze-issue.sh` が非 0 で
 落ちる（prerun は `ok:false`）— 取得の欠落を comment 無しとして通すと、comment による訂正の読み落としが
@@ -101,7 +110,7 @@ comment が issue body から抽出した要件を黙って上書きできる。
 
 prerun（`dev-flow-prerun`）は本文の全文を長さに関わらず `<worktree>/.devflow-tmp/issue-body.md` へ byte 一致で
 書く（`.devflow-tmp` の clean の後なので、再利用 worktree の再実行では最新の本文になる）。dev-implementer は
-このファイルを最初に Read し、互換性の明記行の判定と Jev の互換性・comment の判定は全文を入力にする。
+このファイルを最初に Read する。互換性の明記行の判定と判定役の state file も全文を入力にする。
 
 `args.setup.analyze` と REQ には本文・`scope` を載せない。`setup` は wrapper の LLM が Workflow の `args` へ
 書き写すので、載せると LLM に issue を転写させることになる。AC の採点軸は `acceptance_criteria` のままで、

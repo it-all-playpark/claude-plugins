@@ -52,7 +52,7 @@ SKILL.md description は third-person 命令形で書く (`Extracts ...`, `Conve
   placeholder（`/Users/x/`・`<user>`・`me@example.com` 等）を使う
 - **分析レポート・計測結果・セッションのメモは repo に入れない** — repo root の `claudedocs` は gitignore 済み。
   経緯は issue に残す
-- **実行時に本 repo・作者のパス・作者の環境（dotfiles、jev-broker など）を前提にしない** — 必要なものは
+- **実行時に本 repo・作者のパス・作者の環境（dotfiles など）を前提にしない** — 必要なものは
   前提条件として書き、可能なら設定や引数で受け取る
 - **plugin の hook は既定で状態を変えない** — プロセスの kill・ファイル削除・外部送信は opt-in にする
   （lint では判定できないので規約で持つ）
@@ -88,7 +88,7 @@ Diff triage は工程の workflow `dev-flow-evaluate-run`（`dev-flow-evaluate.j
 `dev-flow-finalize-run`（`dev-flow-finalize.js`）が持つ。
 
 ```
-/dev-flow <issue>   → [wrapper preflight] → Setup(末尾で決定論 analyze ゲート)
+/dev-flow <issue>   → [wrapper preflight] → Setup(末尾で analyze ゲート。comment・互換性の判定が要る issue だけ判定役 issue-intent-judge が state file を読む)
                       → Implement(dev-implementer 1 spawn) → Validate(test green)
                       → workflow('dev-flow:dev-flow-evaluate-run'): Diff triage(realized diff から shape 判定)
                       → PR → workflow('dev-flow:pr-iterate-run')(review が受入条件の判定も返す)

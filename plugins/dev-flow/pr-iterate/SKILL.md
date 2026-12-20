@@ -162,7 +162,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
      終端サマリーには指摘の件数だけが載る。`security_reviewer` は `claude` / `codex`（それ以外は workflow が明示 error で止まる）で、
      `"codex"` なら Codex CLI が review する（Codex を起動できなければ
      security-reviewer の判定に戻る）。指示ファイルを変える PR は、Claude 経路では自動の review で clear にせず止める
-     （`security-review-isolated` で人が確かめる）。Codex 経路では止めずに Codex で review し、Codex を起動できない round だけ
+     （`${CLAUDE_PLUGIN_ROOT}/libexec/security-review-isolated` で人が確かめる）。Codex 経路では止めずに Codex で review し、Codex を起動できない round だけ
      security-reviewer に戻さずに止める
 
    - Codex 経路の前提: codex は Claude Code の sandbox の中で動かす（PR に制御される入力を sandbox の外で実行しない —
@@ -201,7 +201,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 5. **完了後**: 返り値の `status`（`lgtm` / `stuck` / `fix_failed` / `max_reached` / `ci_error` / `ci_pending` /
    `review_contract_error` / `security_unresolved`）と終端サマリーの URL を人間に報告する。security review の指摘の
    本文は報告に書き写さない（返り値 `security_review` の件数だけを伝える）。merge は人間が行う。worktree は削除しない
-   （回収後も人間が中身を確認できるように残す。後片付けは人間が `worktree-teardown` で行う）。
+   （回収後も人間が中身を確認できるように残す。後片付けは人間が `${CLAUDE_PLUGIN_ROOT}/libexec/worktree-teardown` で行う）。
 
 ## 再実行
 

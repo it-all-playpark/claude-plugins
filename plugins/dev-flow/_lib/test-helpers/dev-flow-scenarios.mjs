@@ -16,7 +16,7 @@
  *   expectError — run が throw で終端することを期待する scenario（abort / empty-diff）
  */
 
-import { mergeTierFacts, STANDARD_FILES, analyzeArgs, devFlowArgs, prerunAnalyze, prIterateStub } from './vm-sandbox.mjs';
+import { mergeTierFacts, STANDARD_FILES, analyzeArgs, devFlowArgs, prerunAnalyze, prIterateStub, judgeAnalyze, judgeAnswers } from './vm-sandbox.mjs';
 
 // review の判定が test 実証 AC を返す（Final reconcile の redgreen-final の経路に入る）
 const REDGREEN_JUDGEMENT = {
@@ -140,10 +140,11 @@ export const DEV_FLOW_SCENARIOS = {
       'ci-check-lite': { status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [], waited_seconds: 0, poll_attempts: 0 },
     },
   },
-  // Analyze のゲート（comment_conflicts 非空）→ analyze-clarify#1（dev-runner）1 spawn → needs_clarification
-  // （isolation-probe / dev-implementer / PR は 0 件。writeFailureTelemetry 経由の failure handoff。issue #690）
+  // Analyze のゲート（判定役が comment を conflict と判定）→ issue-intent-judge#1 → analyze-clarify#1（dev-runner）1 spawn →
+  // needs_clarification（isolation-probe / dev-implementer / PR は 0 件。writeFailureTelemetry 経由の failure handoff。issue #690）
   'analyze-clarify': {
-    extra: { args: analyzeArgs(1, { analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_conflicts: ['conflict: comment #1 by alice（OWNER, 2026-01-01T00:00:00Z）: hmm'] }) },
+    overrides: { 'issue-intent-judge#1': judgeAnswers({ 'comment-1': 'conflict' }) },
+    extra: { args: analyzeArgs(1, judgeAnalyze(['comment-1'])) },
   },
   // ci の AC + repo の local_verify 宣言 → Validate green 後に local-verify start / wait / stop（dev-runner-haiku。issue #863）
   'local-verify': {
