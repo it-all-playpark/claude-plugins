@@ -228,9 +228,12 @@ if [[ ${#JUDGE_IDS[@]} -gt 0 ]]; then
     [[ ${#NONCE} -eq 24 ]] || fail_json "state file の区切りに使う乱数を作れない"
     # 前後関係: gh の issue JSON に本文だけの編集時刻は無いので、issue の updated_at（本文編集・comment 追加・
     # label 変更のいずれかの最終時刻）と最新 comment の created_at を並べる。ISO 8601（UTC）同士なので文字列比較で
-    # 順序が決まる。$(...) を挟むと末尾の改行が落ちるので jq から直接書く
-    if ! STATE_WRITE_ERR="$( { mkdir -p "$(dirname "$STATE_FILE")" && printf '%s' "$CONTRACT" | jq -r \
-        --arg nonce "$NONCE" --arg ia "$ISSUE_AUTHOR" --arg iu "$ISSUE_UPDATED_AT" --argjson judged "$JUDGED_COMMENTS" '
+    # 順序が決まる。$(...) を挟むと末尾の改行が落ちるので jq から直接書く。comment は件数も長さも上限が無いので、
+    # argv（--argjson）ではなく stdin の 2 つ目の JSON で渡す（argv の上限を超えると落ちる）。
+    # 書き先に symlink が無いことは、パスを決める prerun.sh が .devflow-tmp の clean の後に確かめている
+    if ! STATE_WRITE_ERR="$( { mkdir -p "$(dirname "$STATE_FILE")" && printf '%s\n' "$CONTRACT" "$JUDGED_COMMENTS" | jq -nr \
+        --arg nonce "$NONCE" --arg ia "$ISSUE_AUTHOR" --arg iu "$ISSUE_UPDATED_AT" '
+        input as $c | input as $judged | $c |
         def orq: if . == "" then "?" else . end;
         def block($name; $text): "<<<\($name)_BEGIN \($nonce)>>>\n\($text)\n<<<\($name)_END \($nonce)>>>";
         ([$judged[].created_at | select(. != "")] | max // "") as $latest
@@ -278,15 +281,14 @@ to_json_array() {
 JUDGE_REASONS_JSON="$(to_json_array "${JUDGE_REASONS[@]+"${JUDGE_REASONS[@]}"}")"
 UNCERTAIN_JSON="$(to_json_array "${UNCERTAIN[@]+"${UNCERTAIN[@]}"}")"
 
-printf '%s' "$CONTRACT" | jq -c \
+# 判定役への依頼と uncertain は comment の件数に比例するので、これも stdin で渡す
+printf '%s\n' "$CONTRACT" "$JUDGE_REQUESTS_JSON" "$UNCERTAIN_JSON" | jq -nc \
     --arg analyze_path "$ANALYZE_PATH" \
     --argjson judge_reasons "$JUDGE_REASONS_JSON" \
     --argjson breaking_change "$BREAKING_CHANGE" \
     --arg breaking_evidence "$BREAKING_EVIDENCE" \
-    --argjson judge_requests "$JUDGE_REQUESTS_JSON" \
-    --argjson uncertain "$UNCERTAIN_JSON" \
     --argjson blockers "$BLOCKERS_JSON" \
-    '{
+    'input as $c | input as $judge_requests | input as $uncertain | $c | {
       ok: true,
       analyze_path: $analyze_path,
       judge_reasons: $judge_reasons,

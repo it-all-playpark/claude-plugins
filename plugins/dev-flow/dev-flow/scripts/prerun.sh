@@ -233,6 +233,7 @@ worktree_registered=false
 ENTER_REQUIRED=false
 head=""
 SEG2_OK=false
+SCRATCH_UNSAFE=false # .devflow-tmp が symlink を含む（書き込みが worktree の外に届く）
 
 validate_start_point() {
     # branch の起点を reflog の最古の記録（`branch: Created from <ref>`）で判定する。sets global worktree_error on mismatch.
@@ -493,9 +494,14 @@ elif [[ "$BASE_OK" == true ]]; then
         fast_forward_existing && SEG2_CORE_OK=true
     fi
 
-    if [[ "$SEG2_CORE_OK" == true ]]; then
-        # (d) 書き込み probe。書けなければ ok:false で止める（EnterWorktree は repo の外に作れないので退避先は無い）
-        if PROBE_ERR="$( { mkdir -p "$WT/.devflow-tmp" && touch "$WT/.devflow-tmp/.prerun-write-probe" && rm -f "$WT/.devflow-tmp/.prerun-write-probe"; } 2>&1 )"; then
+    if [[ "$SEG2_CORE_OK" == true && -L "$WT/.devflow-tmp" ]]; then
+        # ブランチの内容で .devflow-tmp 自体が symlink になっていると、以降の書き込み（probe も）がすべてリンク先に届く
+        SCRATCH_UNSAFE=true
+        worktree_status="error"
+        worktree_error="${WT}/.devflow-tmp が symlink なので、worktree の外に書く恐れがある。symlink を取り除いてから dev-flow を再実行せよ。"
+    elif [[ "$SEG2_CORE_OK" == true ]]; then
+        # (d) 書き込み probe（clean の前なので、既存のファイル・symlink を開かない mktemp で作る）。書けなければ ok:false で止める（EnterWorktree は repo の外に作れないので退避先は無い）
+        if PROBE_ERR="$( { mkdir -p "$WT/.devflow-tmp" && PROBE_FILE="$(mktemp "$WT/.devflow-tmp/.prerun-write-probe.XXXXXX")" && rm -f "$PROBE_FILE"; } 2>&1 )"; then
             SEG2_OK=true
             head="$(git -C "$WT" rev-parse HEAD)"
         else
@@ -522,6 +528,14 @@ if [[ "$SEG2_OK" == true ]]; then
         clean_json="$(jq -n --arg e "$CLEAN_ERR" '{ok:false, error:$e}')"
     fi
     hooks_not_running="$(hooks_not_running_json "$WT")"
+    # clean は追跡済みのファイルを消さない。対象ブランチが .devflow-tmp の下に symlink を持つと、issue 本文・state file・
+    # setup の書き込みがリンク先（worktree の外）に届くので、1 つでも残れば書く前に止める
+    if [[ -d "$WT/.devflow-tmp" ]] && { ! SCRATCH_LINKS="$(find "$WT/.devflow-tmp" -type l 2>&1)" || [[ -n "$SCRATCH_LINKS" ]]; }; then
+        SCRATCH_UNSAFE=true
+        SEG2_OK=false
+        worktree_status="error"
+        worktree_error="${WT}/.devflow-tmp に clean で消えない symlink が残っていて、worktree の外に書く恐れがある。ブランチから取り除いてから dev-flow を再実行せよ: ${SCRATCH_LINKS}"
+    fi
 else
     clean_json='{"ok":false,"error":"skipped: worktree unavailable"}'
 fi
@@ -662,7 +676,7 @@ SETUP_FILE="$WT/.devflow-tmp/prerun-setup.json"
 if [[ "$OK_JSON" == true ]]; then
     # Segment 3 の clean は .devflow-tmp ごと消すので作り直す
     { mkdir -p "$WT/.devflow-tmp" && printf '%s\n' "$OUT_JSON" >"$SETUP_FILE"; } || echo "prerun: failed to write $SETUP_FILE" >&2
-elif [[ "$ENTER_REQUIRED" != true && -f "$SETUP_FILE" ]]; then
+elif [[ "$ENTER_REQUIRED" != true && "$SCRATCH_UNSAFE" != true && -f "$SETUP_FILE" ]]; then
     # enter_required では worktree の中に書かない（再実行が書き直すか消す）。
     # 書けない worktree（unwritable）では消せない。ok:false なので wrapper はどのみち deps 段へ進まない
     rm -f "$SETUP_FILE" 2>/dev/null || true

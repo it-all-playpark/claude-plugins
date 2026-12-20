@@ -66,6 +66,11 @@ fixture() {
         >"$path"
 }
 
+# node_json <JS 式> <module>: module を m として import し、式の値を JSON で出す
+node_json() {
+    node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); process.stdout.write(JSON.stringify($1))" "$2"
+}
+
 # comment <author> <association> <body>
 comment() {
     jq -n --arg a "$1" --arg s "$2" --arg b "$3" '{author: {login: $a}, authorAssociation: $s, createdAt: "2026-01-01T00:00:00Z", body: $b}'
@@ -392,6 +397,38 @@ ${decl}"
     [ ! -e "$STATE" ]
 }
 
+@test "PR phase の失敗記録（prPhaseFailureComment の本文）は dev-flow 自身の comment として判定の対象から外れる" {
+    local body
+    body="$(node_json 'm.prPhaseFailureComment({ worktree: "/wt", branch: "b", facts: { failed_step: "push", failure_reason: "x", committed: true }, commands: ["git push origin HEAD"] })' \
+        "$BATS_TEST_DIRNAME/../../_lib/pr-artifacts.mjs" | jq -r .)"
+    [[ "$body" == *"PR phase で停止"* ]]
+    fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment some-bot NONE "$body")]" reporter
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.comment_count == 1 and .judge_requests == [] and .uncertain == []'
+}
+
+@test "51 件目以降の comment も落とさない: 51 件目が権限の無い人なら uncertain に積み、state file と依頼に載せる" {
+    jq -n --arg body "$AC_BODY" '{title: "feat: x", state: "open", body: $body, labels: [], assignees: [], milestone: null, author: {login: "reporter"},
+        comments: ([range(50) | {author: {login: "alice"}, authorAssociation: "OWNER", createdAt: "2026-01-01T00:00:00Z", body: "ok"}]
+                   + [{author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-01-02T00:00:00Z", body: "COMMENT-51-MARKER"}])}' >"$WORK/i.json"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and .comment_count == 51 and (.judge_requests | length) == 51 and .judge_requests[50].id == "comment-51"'
+    echo "$output" | jq -e '(.uncertain | length) == 1 and (.uncertain[0] | test("comment #51 by mallory"))'
+    grep -q 'COMMENT-51-MARKER' "$STATE"
+}
+
+@test "comment の総量が argv の上限を超えても（1.5MB）ok:true で、末尾まで state file に載る" {
+    jq -n --arg body "$AC_BODY" '{title: "feat: x", state: "open", body: $body, labels: [], assignees: [], milestone: null, author: {login: "reporter"},
+        comments: [range(30) | {author: {login: "alice"}, authorAssociation: "OWNER", createdAt: "2026-01-01T00:00:00Z", body: (("x" * 50000) + " TAIL-\(.)-MARKER")}]}' >"$WORK/i.json"
+    run_analyze "$WORK/i.json"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == true and (.judge_requests | length) == 30 and .uncertain == []'
+    grep -q 'TAIL-0-MARKER' "$STATE"
+    grep -q 'TAIL-29-MARKER' "$STATE"
+}
+
 @test "dev-flow の marker 付き comment と人の comment が混ざる -> 人の comment だけを元の位置の番号で依頼する" {
     fixture "$WORK/i.json" "feat: x" "$AC_BODY" "[$(comment some-bot NONE 'DEVFLOW-COMMENT-MARKER <!-- dev-flow:AUTO -->'), $(comment alice OWNER '了解')]" reporter
     run_analyze "$WORK/i.json"
@@ -430,18 +467,13 @@ ${decl}"
 
 CONTROLS="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/_lib/test-helpers/observational-ac-controls.mjs"
 
-# controls_json <JS 式>: controls module を m として import し、式の値を JSON で出す
-controls_json() {
-    node --input-type=module -e "const { pathToFileURL } = await import('node:url'); const m = await import(pathToFileURL(process.argv[1]).href); process.stdout.write(JSON.stringify($1))" "$CONTROLS"
-}
-
 # ac_body: stdin の AC 配列（JSON）から受け入れ基準つきの issue 本文を組む
 ac_body() {
     jq -r '"## 概要\n\n説明。\n\n## 受け入れ基準\n\n" + (map("- [ ] " + .) | join("\n"))'
 }
 
 @test "観測型 AC: 観測型の positive / negative control を持つ issue でも判定役に観測型を依頼しない（出力のキーは contract 経路の test が固定）" {
-    ACS="$(controls_json '[...Object.values(m.KNOWN_OBSERVATIONAL_ACS), ...Object.values(m.NON_OBSERVATIONAL_ACS)]')"
+    ACS="$(node_json '[...Object.values(m.KNOWN_OBSERVATIONAL_ACS), ...Object.values(m.NON_OBSERVATIONAL_ACS)]' "$CONTROLS")"
     fixture "$WORK/i.json" "test: controls" "$(printf '%s' "$ACS" | ac_body)"
     run_analyze "$WORK/i.json"
     [ "$status" -eq 0 ]

@@ -107,7 +107,7 @@ echo "$ISSUE_JSON" | jq -e 'has("comments") and (.comments | type == "array")' >
     || die_json "issue JSON missing required \"comments\" array field (fetch must include --json ...,comments)"
 
 # issue comments. Comments are part of the requirement-extraction input alongside body
-# (issue #573); capped at 50 items, body kept in full for downstream (judge per-comment
+# (issue #573); every comment is passed on, body kept in full (judge per-comment
 # choice in dev-flow's prerun-analyze.sh). author_association is passed through verbatim
 # (gh's authorAssociation, e.g. OWNER/MEMBER/COLLABORATOR/NONE) so the consumer can
 # stop on comments from posters without repo permission instead of trusting any commenter
@@ -116,7 +116,9 @@ echo "$ISSUE_JSON" | jq -e 'has("comments") and (.comments | type == "array")' >
 # `.comments` (not `.comments // []`) is safe here: the guard above already proved the
 # key exists and is an array (possibly empty).
 COMMENT_COUNT=$(echo "$ISSUE_JSON" | jq -r '.comments | length')
-COMMENTS_JSON=$(echo "$ISSUE_JSON" | jq -c '[.comments[:50][] | {author: (.author.login // ""), author_association: (.authorAssociation // ""), created_at: (.createdAt // ""), body: (.body // "")}]')
+# Dropping a comment would hide a correction or an unauthorized poster, so there is no cap. The total size
+# is unbounded: hand COMMENTS_JSON on through stdin / here-doc, never argv (ARG_MAX).
+COMMENTS_JSON=$(echo "$ISSUE_JSON" | jq -c '[.comments[] | {author: (.author.login // ""), author_association: (.authorAssociation // ""), created_at: (.createdAt // ""), body: (.body // "")}]')
 
 # Detect type from labels
 detect_type() {
@@ -400,7 +402,8 @@ run_contract_mode() {
     # issue_body is the raw body in full (AC section included, never capped): prerun-analyze.sh
     # writes it to the worktree and feeds it to its judgements. jq reads it from the issue JSON on
     # stdin, not from --arg: a long multibyte body exceeds Linux's 128KiB per-argument limit.
-    printf '%s' "$ISSUE_JSON" | jq \
+    # comments come through stdin (the second JSON value) for the same reason.
+    printf '%s\n' "$ISSUE_JSON" "$COMMENTS_JSON" | jq -n \
         --arg contract "$contract" \
         --argjson eligible "$eligible" \
         --arg ineligible_reason "$ineligible_reason" \
@@ -417,9 +420,9 @@ run_contract_mode() {
         --argjson title_breaking_marker "$title_bang" \
         --arg issue_author "$ISSUE_AUTHOR" \
         --arg issue_updated_at "$ISSUE_UPDATED_AT" \
-        --argjson comments "$COMMENTS_JSON" \
         '
-        {
+        input as $issue | input as $comments
+        | {
           contract: $contract,
           eligible: $eligible,
           issue_number: $issue_number,
@@ -429,7 +432,7 @@ run_contract_mode() {
           scope: $scope,
           scope_truncated: $scope_truncated,
           scope_total_chars: $scope_total_chars,
-          issue_body: (.body // ""),
+          issue_body: ($issue.body // ""),
           breaking_keyword_scan: $breaking_keyword_scan,
           title_breaking_marker: $title_breaking_marker,
           comment_count: $comment_count,

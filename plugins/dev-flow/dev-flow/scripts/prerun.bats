@@ -1189,6 +1189,44 @@ body_fixture() {
     echo "$output" | jq -e '.analyze.ok == false and (.analyze.reason | test("issue 本文を .*issue-body.md に書けない")) and .analyze.analyze_path == "contract"'
 }
 
+# track_symlink <path> <link 先>: 対象 repo の dev に symlink を追跡させる
+track_symlink() {
+    git -C "$SEED" checkout -q dev
+    mkdir -p "$(dirname "$SEED/$1")"
+    ln -s "$2" "$SEED/$1"
+    git -C "$SEED" add -f "$1"
+    git -C "$SEED" commit -q -m "track a symlink"
+    git -C "$SEED" push -q origin dev
+}
+
+@test "(16h) ブランチが .devflow-tmp の下に symlink を追跡している -> 書く前に ok:false で止まり、リンク先を変えない" {
+    local victim="$BATS_TEST_TMPDIR/victim" name
+    printf 'keep\n' >"$victim"
+    for name in issue-intent-state.md issue-body.md prerun-setup.json; do
+        track_symlink ".devflow-tmp/$name" "$victim"
+    done
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink") and test("issue-intent-state.md"))'
+    [ "$(cat "$victim")" = "keep" ]
+}
+
+@test "(16i) ブランチが .devflow-tmp 自体を symlink として追跡している -> ok:false で止まり、リンク先に何も作らず消さない" {
+    local victim="$BATS_TEST_TMPDIR/victim-dir"
+    mkdir -p "$victim"
+    printf 'keep\n' >"$victim/prerun-setup.json"
+    track_symlink .devflow-tmp "$victim"
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink"))'
+    [ "$(ls -A "$victim")" = "prerun-setup.json" ]
+    [ "$(cat "$victim/prerun-setup.json")" = "keep" ]
+}
+
 # ---- (17) plugin_commit（issue #785）----
 
 @test "(17a) link mode: plugin_commit は plugin root を含む checkout の HEAD 先頭 12 桁" {

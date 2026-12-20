@@ -92,11 +92,11 @@ test("dev-runner.md: 役割記述が agentType: 'dev-runner' の実呼び出し�
   const md = readFileSync(join(pluginRoot, 'agents/dev-runner.md'), 'utf8');
   const description = md.slice(md.indexOf('description:'), md.indexOf('model:'));
   assert.match(description, /analyze-clarify/);
-  // analyze-clarify は clarifyPrompt（dev-flow.js）と同じく exec-proxy analyze-issue を直接実行する
-  assert.match(description, /analyze-issue/, `description が analyze-issue の直接実行を指していない:\n${description}`);
+  // analyze-clarify は clarifyPrompt（dev-flow.js）と同じく prerun が書いた本文のファイルだけを読む
+  assert.match(description, /issue body file/, `description が本文のファイルを指していない:\n${description}`);
   const clarifyRow = md.split('\n').find((l) => l.startsWith('| analyze-clarify'));
   assert.ok(clarifyRow, 'dev-runner.md に analyze-clarify の行が無い');
-  assert.ok(clarifyRow.includes('`${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue <n> [--repo R] --depth comprehensive --dump-body <path>`'), `analyze-clarify の行が analyze-issue の直接実行を指していない: ${clarifyRow}`);
+  assert.ok(clarifyRow.includes('`<worktree>/.devflow-tmp/issue-body.md` を Read') && clarifyRow.includes('comment は読まない'), `analyze-clarify の行が本文のファイルだけを読む指示になっていない: ${clarifyRow}`);
   const src = readFileSync(join(pluginRoot, '.claude/workflows/dev-flow.js'), 'utf8');
   assert.ok(
     /agentType: 'dev-runner', schema: \w+, label: `analyze-clarify#/.test(src),

@@ -6,8 +6,9 @@
 
 dev-flow の通常経路では prerun（`dev-flow/scripts/prerun-analyze.sh`）が `--contract` で呼び、その出力から
 Setup 末尾の analyze ゲートが読む `args.setup.analyze` を組む。ゲートが引いたときだけ
-`analyze-clarify#<issue>`（dev-runner）が `--depth comprehensive --dump-body <path>` で issue を読み直し、
-質問文を起こす。
+`analyze-clarify#<issue>`（dev-runner）が prerun の書いた本文のファイル（`.devflow-tmp/issue-body.md`）を読み、
+質問文を起こす。この agent は Bash を持つので comment は読ませない — 誰でも書ける comment を読むのは、Read だけを持つ
+判定役に限る。
 
 本ファイルは出力の意味と、判定できないときの fail-closed の扱いだけを書く。オプション・出力キーの一覧・
 本文の切断上限と切断マーカーの文言・AC 見出しの許容表記・breaking キーワードは `analyze-issue.sh` が、
@@ -102,6 +103,8 @@ comment を「要件を変えない」と通すことがあるので、投稿者
 dev-flow 自身が書いた comment（本文に `<!-- dev-flow` の marker を持つ。失敗の記録・終端サマリー）は判定の対象から
 外す — 外さないと、dev-flow が一度失敗を記録した issue は再実行のたびに comment の判定で止まる。
 
+comment は全件を渡し、件数でも長さでも切らない。総量に上限が無いので argv ではなく stdin で渡す。
+
 `comments` キーが無い / 配列でない取得結果は「comment 0 件」と同一視せず、`analyze-issue.sh` が非 0 で
 落ちる（prerun は `ok:false`）— 取得の欠落を comment 無しとして通すと、comment による訂正の読み落としが
 黙って起きる。
@@ -109,7 +112,8 @@ dev-flow 自身が書いた comment（本文に `<!-- dev-flow` の marker を�
 ## 本文の全文の渡し方
 
 prerun（`dev-flow-prerun`）は本文の全文を長さに関わらず `<worktree>/.devflow-tmp/issue-body.md` へ byte 一致で
-書く（`.devflow-tmp` の clean の後なので、再利用 worktree の再実行では最新の本文になる）。dev-implementer は
+書く（`.devflow-tmp` の clean の後なので、再利用 worktree の再実行では最新の本文になる。clean の後に symlink が残る
+worktree では、書き込みが worktree の外に届くので prerun が書く前に `ok:false` で止まる）。dev-implementer は
 このファイルを最初に Read する。互換性の明記行の判定と判定役の state file も全文を入力にする。
 
 `args.setup.analyze` と REQ には本文・`scope` を載せない。`setup` は wrapper の LLM が Workflow の `args` へ
@@ -119,10 +123,9 @@ prerun（`dev-flow-prerun`）は本文の全文を長さに関わらず `<worktr
 
 ## 本文の切断
 
-`scope` / `body_preview` は context 予算のために上限で切る（読むのは `analyze-clarify`）。切断は黙って行わない:
+`scope` / `body_preview` は context 予算のために上限で切る。切断は黙って行わない:
 切った抜粋の末尾にマーカーを付け、加えて切断の boolean と総文字数を常時出力する。`--dump-body <path>` を付けた
 呼び出しは、切断があったときだけ body 全文をそのファイルに書いて `body_dump_path` に返す（無ければ `null`）。
-`analyze-clarify` はそのファイルを Read してから要件を読み、issue を再取得しない。
 
 切断が黙っていると、issue 末尾に書かれた確定仕様が抜粋の外へ落ち、それを読めない analyze が
 needs_clarification を返し続ける。人間が回答を追記するほど末尾に押し出されて悪化する。

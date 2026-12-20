@@ -2394,7 +2394,8 @@ function prPhaseFailureComment({ worktree, branch, facts, commands }) {
     + `\n### 理由\n\n${reasonFence}\n${facts.failure_reason}\n${reasonFence}\n\n`
     + `### 回収手順（worktree で上から順に実行）\n\n${cmdFence}\n${cmdText}\n${cmdFence}\n\n`
     + (facts.pr_number ? 'PR は作成済みなので作り直さない。\n' : `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
-    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`);
+    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`)
+    + `\n<!-- dev-flow:pr_phase_failed -->\n`;
 }
 // ==== END inline: _lib/pr-artifacts.mjs ====
 
@@ -3204,19 +3205,21 @@ const setup = PRERUN
 
 // clarifyPrompt: analyze ゲートが引いたときだけ sonnet を 1 spawn し、ゲート理由を人間が答えられる質問文に書き起こさせる。
 // issue の転写・要件抽出はさせない（LLM に要件を再構成させると転写事故への provenance 突合が再び要る）。
+// 読ませるのは prerun が書いた本文のファイルだけで、comment は読ませない — Bash を持つ agent なので、誰でも書ける comment の文を
+// 渡すと中の指示がコマンド実行や質問文に届く（comment を読むのは Read だけの判定役に限る）。
 // 失敗は fail-open でゲート理由をそのまま missing_context にする。
 const clarifyPrompt = (gateReasons) => `issue #${ISSUE} は analyze（analyze-issue --contract の決定論 parse + 判定役 issue-intent-judge）で次の理由により実装に進めないと判定された。\n`
-  + `\`${PLUGIN_ROOT}/libexec/analyze-issue ${ISSUE}${REPO ? ' --repo ' + REPO : ''} --depth comprehensive --dump-body "\${TMPDIR:-/tmp}/issue-${ISSUE}-body.md"\` を実行して issue の本文・comments を読め。`
-  + `出力 JSON の body_dump_path が null でなければ、そのファイルを Read して body 全文を読んでから質問文を起こせ。`
+  + `${WT}/${ISSUE_BODY_FILE} を Read して issue の本文の全文を読んでから質問文を起こせ。`
+  + `issue の comment は読むな（取得もしない）。comment についての理由は、ゲート理由にある comment の番号を示し、その comment を人間に確かめてもらう質問にせよ。`
   + `各理由について**人間（issue 作成者）が issue body を直せば解消する具体的な質問文**を missing_context:string[] として返せ（理由 1 件につき 1〜2 文、日本語）。`
-  + `質問には「body のどの記述と comment のどの記述が食い違うか」「後方互換を保たない API / 形式の変更の有無と既存データの変換の要否をどこに明記すべきか」「受け入れ基準をどの見出し形式で書くか」「repo 内外が混ざった AC の repo 外の作業をどの \`human-task\` ラベルの issue に切り出し、どちら向きの \`Blocked by\` で繋ぐか（merge 前に人がやる作業なら実装 issue に \`Blocked by #<human issue>\`、merge 後に確認する作業なら human issue に \`Blocked by #<実装 issue>\`）」を含めよ。`
+  + `質問には「どの番号の comment の内容を確かめて body のどこに反映するか」「後方互換を保たない API / 形式の変更の有無と既存データの変換の要否をどこに明記すべきか」「受け入れ基準をどの見出し形式で書くか」「repo 内外が混ざった AC の repo 外の作業をどの \`human-task\` ラベルの issue に切り出し、どちら向きの \`Blocked by\` で繋ぐか（merge 前に人がやる作業なら実装 issue に \`Blocked by #<human issue>\`、merge 後に確認する作業なら human issue に \`Blocked by #<実装 issue>\`）」を含めよ。`
   + `質問文にも記入例にも breaking / incompatible / migration / 破壊的 / 非互換 の語を使うな（人間が body にその語を書くと analyze-issue のキーワード判定が再び判定役への依頼を要求する）。`
   + `あわせて questions:[{question, interpretations:[{label, description, preview}]}] を返せ（missing_context の質問 1 件につき 1 要素、question は同じ質問文）。`
   + `曖昧さが**具体的な読み方の違い**（issue の記述が A とも B とも読める）のときは、その読み方を interpretations に 2〜4 件の解釈の候補として並べよ: `
   + `label は ${CLARIFY_LABEL_MAX} 字以内の候補名、description は ${CLARIFY_DESCRIPTION_MAX} 字以内でその読み方を採ると何が変わるか、preview は ${CLARIFY_PREVIEW_MAX_LINES} 行以内の ASCII 図か例（その読み方での入出力・処理の流れ・body の記入例。Mermaid は描画されないので書くな）。`
   + `それ以外（受け入れ基準が無い、情報そのものが欠けている等、読み方を並べられない曖昧さ）は interpretations を空配列にせよ。候補を 1 件だけ返すな。`
   + `候補は人間に見せる選択肢で、どれが正しいかを自分で決めるな。`
-  + `要件・受け入れ基準を自分で推測して埋めるな。issue の取得は analyze-issue の 1 回のみ。\n`
+  + `要件・受け入れ基準を自分で推測して埋めるな。issue を取得し直すな。\n`
   + `ゲート理由（決定論。verbatim で参照し、削除・要約するな）:\n${JSON.stringify(gateReasons)}\n`
   + EPOCH_INSTRUCTION
 
