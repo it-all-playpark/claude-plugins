@@ -2,7 +2,7 @@
 # devflow-stage.sh - PR に入れる変更を index に stage する（issue #1459）。
 # Usage: devflow-stage   （引数なし。cwd が worktree の中）
 #
-# 作業ツリー全体を stage する箇所はすべてこれを通す: PR phase の commit（PR_STAGE_COMMANDS）・PR phase 失敗の回収コマンド・
+# 作業ツリー全体を stage する箇所はすべてこれを通す: PR phase の commit（prStageCommands）・PR phase 失敗の回収コマンド・
 # pr-fixer の commit は実 index に、検証用の commit（verify-snapshot.sh）と pre-commit hook に渡す stage 内容
 # （pre-commit-hook.sh）は GIT_INDEX_FILE で渡した実 index の写しに stage する。規則が 1 か所なので、判定が見る tree と
 # commit される tree が食い違わない。

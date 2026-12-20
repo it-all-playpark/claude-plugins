@@ -28,7 +28,7 @@
 #   merge-base が解決できなければ判定せず {"results":[]} で exit 2。
 #   ペアごとの red 意味論は 1 ペア呼び出しと同一(当該ペアの impl だけを外す)。1 つの clone を書き換えて測るため
 #   ペア間の並列化は不可で、Evaluate の全 AC を 1 呼び出しにまとめるのは spawn 数削減のため(issue #683)。
-# テストは repo の任意コードなので sandbox 内で走らせる(bin/redgreen-verify を excludedCommands に登録しない。
+# テストは repo の任意コードなので sandbox 内で走らせる(libexec/redgreen-verify を excludedCommands に登録しない。
 # .claude/rules/dev-flow.md)。
 # テストの実行の形(起動するコマンド・実行する script)は、Setup が base の tree から解決したコマンドファイル
 # (--commands。中身の形は test-commands-prepare.sh)と base($BASE)の tree だけで決める。検証用の commit で欠けた・変わったものは

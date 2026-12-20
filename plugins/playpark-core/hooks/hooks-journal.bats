@@ -9,18 +9,12 @@ setup() {
   mkdir -p "$CLAUDE_JOURNAL_DIR"
   SID="bats-$$"
 
-  # /tmp write probe: this sandbox denies writes directly under /tmp, but
-  # CI (ubuntu) allows it. track-skill only makes sense against a real
-  # /tmp state file, so skip it when the probe fails.
-  TMP_OK=0
-  if touch "/tmp/.claude-skill-ctx-probe-$$" 2>/dev/null; then
-    TMP_OK=1
-    rm -f "/tmp/.claude-skill-ctx-probe-$$"
-  fi
+  export CLAUDE_PLUGIN_DATA="$BATS_TEST_TMPDIR/plugin-data"
+  STATE_FILE="$CLAUDE_PLUGIN_DATA/skill-ctx/$SID"
 }
 
 teardown() {
-  rm -f "/tmp/claude-skill-ctx-${SID}"
+  rm -f "/tmp/claude-skill-ctx-${SID}" 2>/dev/null || true
 }
 
 # Runs a hooks.json command with the given JSON stdin payload, without
@@ -53,27 +47,59 @@ run_hook_cmd() {
 }
 
 @test "track-skill writes the active skill name to the session state file" {
-  [ "$TMP_OK" = 1 ] || skip "/tmp not writable in this sandbox"
-
   cmd=$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Skill") | .hooks[0].command' "$HOOKS_JSON")
   payload=$(jq -n --arg sid "$SID" '{tool_input:{skill:"foo"},session_id:$sid}')
 
   run run_hook_cmd "$payload" "$cmd"
   [ "$status" -eq 0 ]
 
-  [ -f "/tmp/claude-skill-ctx-${SID}" ]
-  run cat "/tmp/claude-skill-ctx-${SID}"
+  [ -f "$STATE_FILE" ]
+  run cat "$STATE_FILE"
   [ "$output" = "foo" ]
 }
 
 @test "UserPromptSubmit hook clears the session state file written by track-skill" {
-  [ "$TMP_OK" = 1 ] || skip "/tmp not writable in this sandbox"
-
-  echo foo > "/tmp/claude-skill-ctx-${SID}"
+  mkdir -p "${STATE_FILE%/*}"
+  echo foo > "$STATE_FILE"
   cmd=$(jq -r '.hooks.UserPromptSubmit[0].hooks[0].command' "$HOOKS_JSON")
   payload=$(jq -n --arg sid "$SID" '{prompt:"next",session_id:$sid}')
 
   run run_hook_cmd "$payload" "$cmd"
   [ "$status" -eq 0 ]
-  [ ! -f "/tmp/claude-skill-ctx-${SID}" ]
+  [ ! -f "$STATE_FILE" ]
+}
+
+@test "hook-capture attributes a failure to the skill recorded by track-skill" {
+  track=$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Skill") | .hooks[0].command' "$HOOKS_JSON")
+  capture=$(jq -r '.hooks.PostToolUseFailure[0].hooks[0].command' "$HOOKS_JSON")
+
+  run run_hook_cmd "$(jq -n --arg sid "$SID" '{tool_input:{skill:"foo"},session_id:$sid}')" "$track"
+  [ "$status" -eq 0 ]
+  run run_hook_cmd "$(jq -n --arg sid "$SID" '{tool_name:"Bash",tool_input:{command:"x"},error:"boom error",session_id:$sid}')" "$capture"
+  [ "$status" -eq 0 ]
+
+  run jq -r '.skill' "$CLAUDE_JOURNAL_DIR"/*.json
+  [ "$output" = "foo" ]
+}
+
+# sandbox から書ける /tmp に残された symlink を、sandbox 外の hook が辿らない
+@test "track-skill and hook-capture ignore a symlink planted at the shared /tmp path" {
+  outside="$BATS_TEST_TMPDIR/outside"
+  echo secret > "$outside"
+  ln -s "$outside" "/tmp/claude-skill-ctx-${SID}" 2>/dev/null || skip "/tmp not writable in this sandbox"
+  track=$(jq -r '.hooks.PreToolUse[] | select(.matcher=="Skill") | .hooks[0].command' "$HOOKS_JSON")
+  capture=$(jq -r '.hooks.PostToolUseFailure[0].hooks[0].command' "$HOOKS_JSON")
+  fail_payload=$(jq -n --arg sid "$SID" '{tool_name:"Bash",tool_input:{command:"x"},error:"boom error",session_id:$sid}')
+
+  # CLAUDE_PLUGIN_DATA が無くても /tmp に fallback しない
+  for data in "$CLAUDE_PLUGIN_DATA" ""; do
+    export CLAUDE_PLUGIN_DATA="$data"
+    run run_hook_cmd "$fail_payload" "$capture"
+    [ "$status" -eq 0 ]
+    run run_hook_cmd "$(jq -n --arg sid "$SID" '{tool_input:{skill:"foo"},session_id:$sid}')" "$track"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$outside")" = "secret" ]
+  done
+  run grep -l secret -r "$CLAUDE_JOURNAL_DIR"
+  [ "$status" -eq 1 ]
 }

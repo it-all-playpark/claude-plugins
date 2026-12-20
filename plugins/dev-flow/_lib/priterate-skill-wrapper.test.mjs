@@ -26,10 +26,10 @@ test('[priterate-skill-wrapper] pr-iterate/SKILL.md が存在し、skill 名は 
 const src = existsSync(skillPath) ? readFileSync(skillPath, 'utf8') : '';
 const steps = src.slice(src.indexOf('## Preflight 手順'));
 
-const DEPS_CMD = 'ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom';
+const DEPS_CMD = '${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom';
 
 test('[priterate-skill-wrapper] prerun → EnterWorktree → deps install → Workflow 起動の順に実行する', () => {
-  const prerun = steps.indexOf('`pr-iterate-prerun <PR>`');
+  const prerun = steps.indexOf('`${CLAUDE_PLUGIN_ROOT}/libexec/pr-iterate-prerun <PR>`');
   const enter = steps.indexOf("EnterWorktree({ path: '<prerun 出力の worktree>' })");
   const deps = steps.indexOf(DEPS_CMD);
   const launch = steps.indexOf("Workflow({ name: 'dev-flow:pr-iterate-run'");

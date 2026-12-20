@@ -1,5 +1,5 @@
 // Validate / post-eval / test#final の test 実行 prompt を VM run で実際に各 spawn へ渡る prompt として捕捉し、
-// exec-proxy `run-tests start <WT>` の stdout 転写契約になっていることを pin する（issue #821）。
+// exec-proxy `/plugin/libexec/run-tests start <WT>` の stdout 転写契約になっていることを pin する（issue #821）。
 //
 // テストスクリプトの選択・起動失敗の分類・failed_files の抽出・green 判定は run-tests（_shared/scripts/run-tests.sh、
 // run-tests.bats が exit 0 / 1 / 126 / run-*.sh 無しの fixture で pin）が exit code から決める。prompt 側に残るのは
@@ -82,9 +82,9 @@ test('[validate-test-prompt] test#1 は dev-runner-haiku に GREEN schema（test
   assert.deepEqual([...(c.schema?.required ?? [])], ['tests', 'green'], `test#1 の schema が GREEN ではない: ${JSON.stringify(c.schema)}`);
 });
 
-test('[validate-test-prompt] test#1 prompt は runTestsPrompt(WT, origin/<base>) と byte 一致する（canonical から inline 生成された転写契約）', async () => {
+test('[validate-test-prompt] test#1 prompt は runTestsPrompt(<plugin_root>, WT, origin/<base>) と byte 一致する（canonical から inline 生成された転写契約）', async () => {
   await ensureSharedRun();
-  assert.equal(test1Call().prompt, runTestsPrompt('/tmp/wt', 'origin/main', TEST_COMMANDS_FILE));
+  assert.equal(test1Call().prompt, runTestsPrompt('/plugin', '/tmp/wt', 'origin/main', TEST_COMMANDS_FILE));
 });
 
 test('[validate-test-prompt] --base は PRERUN.base（origin/<base>）に追従し、test#1 / test#final が同じ ref を渡す', async () => {
@@ -96,14 +96,14 @@ test('[validate-test-prompt] --base は PRERUN.base（origin/<base>）に追従�
   for (const label of ['test#1', 'test#final']) {
     const c = calls.find((x) => x.label === label);
     assert.ok(c != null, `${label} の call が見つからない (labels: ${calls.map((x) => x.label).join(', ')})`);
-    assert.equal(c.prompt.split('\n').at(-1), `run-tests start /tmp/wt --base origin/dev --commands ${TEST_COMMANDS_FILE}`, `${label} の実行コマンド行: ${c.prompt.split('\n').at(-1)}`);
+    assert.equal(c.prompt.split('\n').at(-1), `/plugin/libexec/run-tests start /tmp/wt --base origin/dev --commands ${TEST_COMMANDS_FILE}`, `${label} の実行コマンド行: ${c.prompt.split('\n').at(-1)}`);
   }
 });
 
-test('[validate-test-prompt] 転写契約: 最終行が bare 単文 `run-tests start <WT> --base <ref>` で、stdout の JSON 1 行を verbatim で返させる', () => {
-  const prompt = runTestsPrompt('/tmp/wt', 'origin/main', TEST_COMMANDS_FILE);
+test('[validate-test-prompt] 転写契約: 最終行が bare 単文 `/plugin/libexec/run-tests start <WT> --base <ref>` で、stdout の JSON 1 行を verbatim で返させる', () => {
+  const prompt = runTestsPrompt('/plugin', '/tmp/wt', 'origin/main', TEST_COMMANDS_FILE);
   const lines = prompt.split('\n');
-  assert.equal(lines.at(-1), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`, `実行コマンド行が bare 単文の run-tests ではない: ${lines.at(-1)}`);
+  assert.equal(lines.at(-1), `/plugin/libexec/run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`, `実行コマンド行が bare 単文の run-tests ではない: ${lines.at(-1)}`);
   assert.ok(prompt.includes('1 回だけ実行') && prompt.includes('再実行しない'), '1 回だけ実行の指示が無い');
   assert.ok(prompt.includes('stdout の JSON 1 行だけ'), 'stdout の JSON 1 行だけを返させる指示が無い');
   assert.ok(prompt.includes('verbatim'), 'verbatim 転写の指示が無い');

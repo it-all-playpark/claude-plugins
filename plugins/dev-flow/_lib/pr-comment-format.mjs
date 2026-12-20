@@ -74,7 +74,7 @@ const isSecurityContextChanged = (sr) => sr != null && sr.target === true && sr.
 
 // reviewer_context_changed の run で人が回す隔離 review の案内（issue #1083）。差し込むのは PR 番号だけ（PR が決めた文字列を載せない）。
 // 結果は gate に戻さない — 記録ファイルや PR コメントを gate が読めば、同じ場所に書ける fix agent が clear を偽造できる
-const securityIsolatedReviewLine = (pr) => `**隔離した security review**: Anthropic API に通信できるシェル（plugin の bin/ が PATH に載る Claude Code のセッション等）で \`security-review-isolated ${pr}\` を実行すると、PR の worktree に入らない別プロセスで security-reviewer が PR の diff を review し、判定・件数・指摘を端末に出す。結果は gate に戻らない（Merge tier は HOLD のまま）— merge 判断の材料にする`;
+const securityIsolatedReviewLine = (pr) => `**隔離した security review**: Anthropic API に通信できるシェルで、dev-flow plugin を置いた場所の \`libexec/security-review-isolated ${pr}\` を絶対パスで実行すると、PR の worktree に入らない別プロセスで security-reviewer が PR の diff を review し、判定・件数・指摘を端末に出す。結果は gate に戻らない（Merge tier は HOLD のまま）— merge 判断の材料にする`;
 
 /**
  * 敵対的 security review の結果行（issue #1063）。公開の PR コメントに載るので、指摘の本文（攻撃経路）は載せず件数だけを出す。

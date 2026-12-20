@@ -53,8 +53,8 @@ report と比べて読む。
 
 ### exec-proxy の橋
 
-- **何をするか**: workflow script から決定論 script を直接実行できないため、`agents/` の dev-runner 系 subagent に `bin/` の
-  bare 名を実行させ、stdout を verbatim で返させる。agent は capability 別に分け、frontmatter に有限の `maxTurns` を置く
+- **何をするか**: workflow script から決定論 script を直接実行できないため、`agents/` の dev-runner 系 subagent に plugin の
+  `libexec/` の実行物（`<plugin_root>/libexec/<name>` の絶対パス）を実行させ、stdout を verbatim で返させる。agent は capability 別に分け、frontmatter に有限の `maxTurns` を置く
   （担当・tools は `agents/*.md` の frontmatter、proxy ごとの失敗ポリシーは `dev-flow/references/exec-proxy.md`）。起動形の不変条件は rules
 - **なぜ**: workflow runtime に fs / exec が無い
 - **sunset トリガ**: `dev-flow-canary` の `direct_shell` と `direct_fs` が pass
@@ -66,7 +66,7 @@ report と比べて読む。
 ### CI polling の turn 会計
 
 - **何をするか**: CI 待ちは 1 spawn = 1 判定・ループは script 側（`.claude/workflows/pr-iterate.js` と dev-flow の lite route）。
-  初回 poll は `ci-check`、2 回目以降は `ci-wait-check`（`check-ci --wait` が待ってから 1 回判定する 1 単文）。polling ループを subagent 内に
+  初回 poll は `ci-check`、2 回目以降は `ci-wait-check`（`<plugin_root>/libexec/check-ci --wait` が待ってから 1 回判定する 1 単文）。polling ループを subagent 内に
   置かない。総待機上限は `args.ci_wait_ceiling_seconds`（未指定は `_lib/ci-check.mjs` の `CI_WAIT_CEILING_SECONDS`）。
   1 spawn の必要 turn（`CI_TURN_MARGIN` を含む）は中継の agent（`agents/stdout-relay.md`）の `maxTurns` を超えない（`_lib/ci-check.test.mjs` が
   agent md を実読して検査）。応答が `slept:true` でなければ積算せず、同じ応答の status も採らずに見送って次の poll へ進み、
@@ -100,20 +100,9 @@ report と比べて読む。
   置き換え、generator・`_lib/workflow-inlines.sync.test.mjs`・inline guard hook（`hooks/hooks.json`）を撤去する issue を立てる
 - **直近の測定**: 2026-12-10、Claude Code 2.1.340: direct_import が unsupported（import 式は parse 時に拒否）。据え置き
 
-### plugin の bin/ PATH の version 固定
-
-- **何をするか**: plugin の `bin/` はセッション起動時に version 込みで PATH に載る。plugin を更新したら新しいセッションで
-  `command -v <bare 名>` を確かめる（plugin の PATH を持たない素のシェルでは常に失敗する。skill の一覧に `/dev-flow` が
-  出ることは PATH が正しい証拠にならない）
-- **なぜ**: harness の plugin loader が `bin/` の PATH を起動時に固定し、既存のセッション（長寿命の bg を含む）に更新を反映しない
-- **sunset トリガ**: major モデルリリースごとの dry-run（同梱の Claude Code 更新を含む）
-- **次のモデル世代での測り直し方**: plugin を更新した後、更新前から動いているセッションで `command -v` の解決先が新しい
-  version を指すかを見る。指すなら「新しいセッションで確かめる」手順を外す
-- **直近の測定**: 2026-12-10、Claude Code 2.1.340: 判定できない（測ったのが plugin 更新後に起動したセッションで、条件を満たさない）。次の plugin 更新時に更新前からのセッションで測る。据え置き
-
 ### 長い bare `sleep` の拒否
 
-- **何をするか**: CI の待機は bare `sleep <秒>` を直接呼ばず、`check-ci --wait <秒>` の bare 単文で行う（check-ci が
+- **何をするか**: CI の待機は bare `sleep <秒>` を直接呼ばず、`<plugin_root>/libexec/check-ci --wait <秒>` の単文で行う（check-ci が
   `pr-iterate/scripts/ci-wait.sh` — 短い sleep をつないで同じ総待機時間を作る script — を実行してから 1 回取得する）
 - **なぜ**: harness の Bash tool は、呼び出し全体が `sleep <N>` で N が数秒を超える形を拒否する。bare `sleep` では実際には
   待たずに拒否され、待機の会計が実時間からずれる
@@ -124,8 +113,8 @@ report と比べて読む。
 
 ### 読み取り系 git の optional lock
 
-- **何をするか**: dev-flow の `bin/` wrapper は exec の前に `GIT_OPTIONAL_LOCKS=0` を export し、読み取り系 git が index の
-  書き戻しのために `.git/worktrees/*/index.lock` を取りに行かないようにする（`tests/bin-wrappers.bats` が pin）。commit・
+- **何をするか**: dev-flow の `libexec/` の wrapper は exec の前に `GIT_OPTIONAL_LOCKS=0` を export し、読み取り系 git が index の
+  書き戻しのために `.git/worktrees/*/index.lock` を取りに行かないようにする（`tests/libexec-wrappers.bats` が pin）。commit・
   worktree add 等の必須ロックには効かない
 - **なぜ**: 起動元 checkout の `.git` が sandbox から書けない場合（harness の組み込み保護や sandbox 設定が write deny している
   場合）だけ、optional lock の取得が EPERM で落ちる。`.git` が書ける checkout では踏まない

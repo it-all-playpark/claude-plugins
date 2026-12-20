@@ -1,13 +1,12 @@
 #!/usr/bin/env bats
-# Invariant (#571): bin/ exec ラッパーは playpark-core (journal 1本) と
-# dev-flow に分割される。plugin install 環境では skills が
-# plugin root 配下に入るため、絶対パス runtime 依存を断つ。
+# Invariant: 実行物の exec ラッパーは各 plugin の libexec/ に置く（top-level bin/ を持つ plugin は claude.ai の
+# plugin 配布に載らない）。呼び出し側は plugin の場所からの絶対パス（<plugin_root>/libexec/<name>）で起動する。
 #
 # 分割後もラッパーは plugin 境界を跨がない: exec 行（dev-flow は 4 行目、他は 3 行目）の target は
 # `$(dirname "$0")/../<target>` の 1 段の `../` のみで、target 文字列自体に
 # `../` を含まない（含めば隣接 plugin へ越境することになる）。
 #
-# wrapper は working tree の実行ビットに依存させず `bash bin/<name>` で
+# wrapper は working tree の実行ビットに依存させず `bash libexec/<name>` で
 # 起動する（実行ビットの pin は git index mode の直接検査で行う）。
 
 setup() {
@@ -47,6 +46,7 @@ diff-risk-classify
 diff-triage
 ensure-worktree-deps
 issue-triage
+journal
 local-verify
 merge-tier-facts
 porcelain-verdict
@@ -86,9 +86,10 @@ sns-announce-load-config
 EOF
 }
 
+# journal の実行対象は plugin で違う: core は正本、dev-flow は生成コピー（_lib/core/。tools/sync-core-copies.mjs）
 target_for() {
     case "$1" in
-        journal) echo "journal/scripts/journal.sh" ;;
+        journal) [ "${2:-}" = dev-flow ] && echo "_lib/core/journal/scripts/journal.sh" || echo "journal/scripts/journal.sh" ;;
         conflict-autoresolve) echo "_shared/scripts/conflict-autoresolve.sh" ;;
         cross-repo-artifacts) echo "_shared/scripts/cross-repo-artifacts.sh" ;;
         detect-and-install) echo "_shared/scripts/detect-and-install.sh" ;;
@@ -146,10 +147,10 @@ skills_target_for() {
     esac
 }
 
-# 逆参照の検査: <plugins_root>/<plugin>/bin の各 entry について、bare 名が plugins_root 配下の
-# 非テストファイル（*.bats・*.test.mjs・*.test.sh・bin-sandbox.tsv（全 bin を列挙する分類表）・test-helpers/ と tests/ 配下を除く）のうち、
-# その plugin の bin/ と wrapper の実行対象ファイル以外のどれかに語として現れるかを調べ、
-# 現れない wrapper を `<plugin>/bin/<name>` の形で 1 行ずつ出す（1 本でもあれば exit 1）。
+# 逆参照の検査: <plugins_root>/<plugin>/libexec の各 entry について、名前が plugins_root 配下の
+# 非テストファイル（*.bats・*.test.mjs・*.test.sh・bin-sandbox.tsv（全 wrapper を列挙する分類表）・test-helpers/ と tests/ 配下を除く）のうち、
+# その plugin の libexec/ と wrapper の実行対象ファイル以外のどれかに語として現れるかを調べ、
+# 現れない wrapper を `<plugin>/libexec/<name>` の形で 1 行ずつ出す（1 本でもあれば exit 1）。
 # 最後の呼び出し元を消した変更を落とすためのもので、README・docs・tests/ は plugins_root の外なので数えない。
 # 語の境界は英数字・`_`・`-` 以外（`ci-wait` が `priterate-ci-wait-loop` に一致しないようにする）。
 unreferenced_wrappers() {
@@ -161,17 +162,17 @@ unreferenced_wrappers() {
         ! -name '*.bats' ! -name '*.test.mjs' ! -name '*.test.sh' ! -name 'bin-sandbox.tsv' \
         ! -path '*/test-helpers/*' ! -path '*/tests/*' ! -path '*/node_modules/*') > "$list"
     for plugin in "$@"; do
-        for file in "$root/$plugin/bin"/*; do
+        for file in "$root/$plugin/libexec"/*; do
             [ -f "$file" ] || continue
             name="$(basename "$file")"
             # exec 行の `$(dirname "$0")/../<target>` から実行対象を取る
             target="$(sed -n 's|.*\$(dirname "\$0")/\.\./\([^"]*\)".*|\1|p' "$file" | head -n 1)"
-            if ! grep -v -F -e "./$plugin/bin/" "$list" \
+            if ! grep -v -F -e "./$plugin/libexec/" "$list" \
                 | grep -v -x -F -e "./$plugin/$target" \
                 | tr '\n' '\0' \
                 | (cd "$root" && xargs -0 grep -l -I -E -e "(^|[^A-Za-z0-9_-])${name}(\$|[^A-Za-z0-9_-])" 2>/dev/null) \
                 | grep -q .; then
-                echo "$plugin/bin/$name"
+                echo "$plugin/libexec/$name"
                 found=1
             fi
         done
@@ -180,7 +181,7 @@ unreferenced_wrappers() {
     [ "$found" -eq 0 ]
 }
 
-@test "全wrapperの bare 名が plugins/ 配下の実行経路（非テスト・自 plugin の bin/ と実行対象以外）から参照されている" {
+@test "全wrapperの名前が plugins/ 配下の実行経路（非テスト・自 plugin の libexec/ と実行対象以外）から参照されている" {
     run unreferenced_wrappers "$REPO_ROOT/plugins" playpark-core dev-flow playpark-skills
     echo "$output"
     [ "$status" -eq 0 ]
@@ -190,14 +191,14 @@ unreferenced_wrappers() {
 @test "逆参照の検査は、どこからも参照されない wrapper の名前を出して失敗し、参照を 1 つ足すと成功する" {
     d="$(mktemp -d "${TMPDIR:-/tmp}/binwrap-ref-XXXXXX")"
     TEST_TMP_DIRS+=("$d")
-    mkdir -p "$d/p/bin" "$d/p/scripts" "$d/p/tests" "$d/p/test-helpers" "$d/q/skill"
-    printf '%s\n' '#!/usr/bin/env bash' '# used' 'exec bash "$(dirname "$0")/../scripts/used.sh" "$@"' > "$d/p/bin/used-tool"
-    printf '%s\n' '#!/usr/bin/env bash' '# orphan-tool' 'exec bash "$(dirname "$0")/../scripts/orphan.sh" "$@"' > "$d/p/bin/orphan-tool"
+    mkdir -p "$d/p/libexec" "$d/p/scripts" "$d/p/tests" "$d/p/test-helpers" "$d/q/skill"
+    printf '%s\n' '#!/usr/bin/env bash' '# used' 'exec bash "$(dirname "$0")/../scripts/used.sh" "$@"' > "$d/p/libexec/used-tool"
+    printf '%s\n' '#!/usr/bin/env bash' '# orphan-tool' 'exec bash "$(dirname "$0")/../scripts/orphan.sh" "$@"' > "$d/p/libexec/orphan-tool"
     printf '%s\n' '# used-tool の本体' > "$d/p/scripts/used.sh"
     printf '%s\n' '# orphan-tool の本体' > "$d/p/scripts/orphan.sh"
     printf '%s\n' 'used-tool --flag' > "$d/q/skill/SKILL.md"
-    # 参照に数えないもの: 自 plugin の bin/（他の wrapper）・実行対象・テスト・名前を含むだけの別の語
-    printf '%s\n' '# see orphan-tool' >> "$d/p/bin/used-tool"
+    # 参照に数えないもの: 自 plugin の libexec/（他の wrapper）・実行対象・テスト・名前を含むだけの別の語
+    printf '%s\n' '# see orphan-tool' >> "$d/p/libexec/used-tool"
     printf '%s\n' 'orphan-tool' > "$d/p/scripts/orphan.bats"
     printf '%s\n' 'orphan-tool' > "$d/p/scripts/orphan.test.sh"
     printf '%s\n' 'orphan-tool' > "$d/p/scripts/orphan.test.mjs"
@@ -207,7 +208,7 @@ unreferenced_wrappers() {
 
     run unreferenced_wrappers "$d" p
     [ "$status" -eq 1 ]
-    [ "$output" = "p/bin/orphan-tool" ]
+    [ "$output" = "p/libexec/orphan-tool" ]
 
     printf '%s\n' 'run `orphan-tool` first' >> "$d/q/skill/SKILL.md"
     run unreferenced_wrappers "$d" p
@@ -215,26 +216,26 @@ unreferenced_wrappers() {
     [ -z "$output" ]
 }
 
-@test "plugins/playpark-core/bin の entry は journal 1本と完全一致する" {
+@test "plugins/playpark-core/libexec の entry は journal 1本と完全一致する" {
     expected="$(core_expected_names)"
-    actual="$(/bin/ls -1 "$REPO_ROOT/plugins/playpark-core/bin" | sort)"
+    actual="$(/bin/ls -1 "$REPO_ROOT/plugins/playpark-core/libexec" | sort)"
     [ "$actual" = "$expected" ]
 }
 
-@test "plugins/dev-flow/bin の entry は devflow_expected_names の一覧と完全一致する" {
+@test "plugins/dev-flow/libexec の entry は devflow_expected_names の一覧と完全一致する" {
     expected="$(devflow_expected_names)"
-    actual="$(/bin/ls -1 "$REPO_ROOT/plugins/dev-flow/bin" | sort)"
+    actual="$(/bin/ls -1 "$REPO_ROOT/plugins/dev-flow/libexec" | sort)"
     [ "$actual" = "$expected" ]
 }
 
 @test "core: 全wrapperがgit index上でexecutable(100755)である" {
     while IFS= read -r name; do
-        run git -C "$REPO_ROOT" ls-files -s "plugins/playpark-core/bin/$name"
+        run git -C "$REPO_ROOT" ls-files -s "plugins/playpark-core/libexec/$name"
         [ "$status" -eq 0 ]
         case "$output" in
             100755\ *) : ;;
             *)
-                echo "not executable in index: plugins/playpark-core/bin/$name -> $output"
+                echo "not executable in index: plugins/playpark-core/libexec/$name -> $output"
                 return 1
                 ;;
         esac
@@ -243,12 +244,12 @@ unreferenced_wrappers() {
 
 @test "dev-flow: 全wrapperがgit index上でexecutable(100755)である" {
     while IFS= read -r name; do
-        run git -C "$REPO_ROOT" ls-files -s "plugins/dev-flow/bin/$name"
+        run git -C "$REPO_ROOT" ls-files -s "plugins/dev-flow/libexec/$name"
         [ "$status" -eq 0 ]
         case "$output" in
             100755\ *) : ;;
             *)
-                echo "not executable in index: plugins/dev-flow/bin/$name -> $output"
+                echo "not executable in index: plugins/dev-flow/libexec/$name -> $output"
                 return 1
                 ;;
         esac
@@ -260,7 +261,7 @@ unreferenced_wrappers() {
     while IFS= read -r name; do
         target="$(target_for "$name")"
         [ -n "$target" ]
-        file="$plugin_root/bin/$name"
+        file="$plugin_root/libexec/$name"
         [ -f "$file" ]
 
         line1=$(sed -n '1p' "$file")
@@ -280,9 +281,9 @@ unreferenced_wrappers() {
 @test "dev-flow: 全wrapperの本文が4行exec形式（GIT_OPTIONAL_LOCKS=0 を export）に一致し対象ファイルが存在する" {
     plugin_root="$REPO_ROOT/plugins/dev-flow"
     while IFS= read -r name; do
-        target="$(target_for "$name")"
+        target="$(target_for "$name" dev-flow)"
         [ -n "$target" ]
-        file="$plugin_root/bin/$name"
+        file="$plugin_root/libexec/$name"
         [ -f "$file" ]
 
         line1=$(sed -n '1p' "$file")
@@ -303,10 +304,10 @@ unreferenced_wrappers() {
 @test "dev-flow: wrapper 経由で起動したスクリプトに GIT_OPTIONAL_LOCKS=0 が渡る" {
     d="$(mktemp -d)"
     TEST_TMP_DIRS+=("$d")
-    mkdir -p "$d/bin" "$d/_shared/scripts"
-    cp "$REPO_ROOT/plugins/dev-flow/bin/run-tests" "$d/bin/run-tests"
+    mkdir -p "$d/libexec" "$d/_shared/scripts"
+    cp "$REPO_ROOT/plugins/dev-flow/libexec/run-tests" "$d/libexec/run-tests"
     printf '%s\n' 'printf "%s" "${GIT_OPTIONAL_LOCKS:-unset}"' > "$d/_shared/scripts/run-tests.sh"
-    run env -u GIT_OPTIONAL_LOCKS bash "$d/bin/run-tests"
+    run env -u GIT_OPTIONAL_LOCKS bash "$d/libexec/run-tests"
     [ "$status" -eq 0 ]
     [ "$output" = "0" ]
 }
@@ -315,11 +316,11 @@ unreferenced_wrappers() {
     for plugin in playpark-core dev-flow; do
         names="$([ "$plugin" = playpark-core ] && core_expected_names || devflow_expected_names)"
         while IFS= read -r name; do
-            target="$(target_for "$name")"
+            target="$(target_for "$name" "$plugin")"
             [ -n "$target" ]
             case "$target" in
                 *../*)
-                    echo "plugin boundary crossed: plugins/$plugin/bin/$name -> $target"
+                    echo "plugin boundary crossed: plugins/$plugin/libexec/$name -> $target"
                     return 1
                     ;;
             esac
@@ -332,27 +333,27 @@ unreferenced_wrappers() {
         target="${target_pair#* }"
         case "$target" in
             *../*)
-                echo "plugin boundary crossed: plugins/playpark-skills/bin/$name -> $target"
+                echo "plugin boundary crossed: plugins/playpark-skills/libexec/$name -> $target"
                 return 1
                 ;;
         esac
     done <<< "$(skills_expected_names)"
 }
 
-@test "plugins/playpark-skills/bin の entry は対象11本と完全一致する" {
+@test "plugins/playpark-skills/libexec の entry は skills_expected_names の一覧と完全一致する" {
     expected="$(skills_expected_names)"
-    actual="$(/bin/ls -1 "$REPO_ROOT/plugins/playpark-skills/bin" | sort)"
+    actual="$(/bin/ls -1 "$REPO_ROOT/plugins/playpark-skills/libexec" | sort)"
     [ "$actual" = "$expected" ]
 }
 
 @test "skills: 全wrapperがgit index上でexecutable(100755)である" {
     while IFS= read -r name; do
-        run git -C "$REPO_ROOT" ls-files -s "plugins/playpark-skills/bin/$name"
+        run git -C "$REPO_ROOT" ls-files -s "plugins/playpark-skills/libexec/$name"
         [ "$status" -eq 0 ]
         case "$output" in
             100755\ *) : ;;
             *)
-                echo "not executable in index: plugins/playpark-skills/bin/$name -> $output"
+                echo "not executable in index: plugins/playpark-skills/libexec/$name -> $output"
                 return 1
                 ;;
         esac
@@ -366,7 +367,7 @@ unreferenced_wrappers() {
         [ -n "$target_pair" ]
         interp="${target_pair%% *}"
         target="${target_pair#* }"
-        file="$plugin_root/bin/$name"
+        file="$plugin_root/libexec/$name"
         [ -f "$file" ]
 
         line1=$(sed -n '1p' "$file")
@@ -383,28 +384,25 @@ unreferenced_wrappers() {
     done <<< "$(skills_expected_names)"
 }
 
-@test "detect-stackがbin経由bare名で機能透過する" {
-    export PATH="$REPO_ROOT/plugins/playpark-core/bin:$REPO_ROOT/plugins/dev-flow/bin:$PATH"
+@test "detect-stack が libexec の wrapper 経由で機能透過する（PATH に plugin を足さない）" {
     d="$(mktemp -d "${TMPDIR:-/tmp}/binwrap-XXXXXX")"
     TEST_TMP_DIRS+=("$d")
-    run bash "$REPO_ROOT/plugins/dev-flow/bin/detect-stack" "$d"
+    run bash "$REPO_ROOT/plugins/dev-flow/libexec/detect-stack" "$d"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.frameworks | type == "array"'
 }
 
-@test "ac-lintがbin経由bare名で引数とexit codeを透過する(成功系)" {
-    export PATH="$REPO_ROOT/plugins/playpark-core/bin:$REPO_ROOT/plugins/dev-flow/bin:$PATH"
+@test "ac-lint が libexec の wrapper 経由で引数と exit code を透過する(成功系)" {
     f="$(mktemp "${TMPDIR:-/tmp}/binwrap-ac-XXXXXX")"
     TEST_TMP_DIRS+=("$f")
     printf '## 受け入れ基準\n- [ ] x\n' > "$f"
-    run bash "$REPO_ROOT/plugins/dev-flow/bin/ac-lint" "$f"
+    run bash "$REPO_ROOT/plugins/dev-flow/libexec/ac-lint" "$f"
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.verdict == "t1"'
 }
 
-@test "ac-lintがbin経由bare名でエラー経路を透過する(引数なし)" {
-    export PATH="$REPO_ROOT/plugins/playpark-core/bin:$REPO_ROOT/plugins/dev-flow/bin:$PATH"
-    run bash "$REPO_ROOT/plugins/dev-flow/bin/ac-lint"
+@test "ac-lint が libexec の wrapper 経由でエラー経路を透過する(引数なし)" {
+    run bash "$REPO_ROOT/plugins/dev-flow/libexec/ac-lint"
     [ "$status" -eq 1 ]
     echo "$output" | jq -e '.ok == false'
 }

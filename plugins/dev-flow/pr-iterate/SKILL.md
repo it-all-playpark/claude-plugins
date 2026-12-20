@@ -34,8 +34,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 ## Preflight 手順（1-5 を順に実行）
 
 1. **prerun 実行**: launch dir（リポジトリルートか、その worktree）で Bash 1 コマンドとして
-   `pr-iterate-prerun <PR>` を実行する（PR が cwd の repo と別なら `--repo owner/name` を付ける）。前置形
-   （`cd X && ...` / `VAR=x ...` / `bash <path>` 等）は使わず、bare 名を先頭トークンにする。stdout の
+   `${CLAUDE_PLUGIN_ROOT}/libexec/pr-iterate-prerun <PR>` を実行する（PR が cwd の repo と別なら `--repo owner/name` を付ける）。前置形
+   （`cd X && ...` / `VAR=x ...` / `bash <path>` 等）は使わず、上の絶対パスを先頭トークンにする。stdout の
    JSON 1 行（`{ok, pr, worktree, head_ref, base_ref, head_sha, repo, epoch, worktree_status, worktree_registered?, skip_worktree, prior_devflow, prior_summary, ci_wait_ceiling_seconds, security_reviewer, visual_snapshots, plugin_commit, pr_intent?, fix_direction?, error?}`）
    をそのまま保持する。
 
@@ -106,8 +106,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    手順1 で直した絶対パスのまま）、その出力で手順1 の分岐をやり直す（2 回目は cwd が worktree の中なので
    `enter_required` は返らない。返ったら出力を人間に報告して停止する）。以降の手順は 2 回目の出力を使う。
 
-3. **deps install**: prerun とは**別の** Bash 呼び出しで、bare 名を先頭トークンにして
-   `ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom` を 1 回実行する
+3. **deps install**: prerun とは**別の** Bash 呼び出しで、次の絶対パスを先頭トークンにして
+   `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom` を 1 回実行する
    （前置形は使わない。prerun のコマンドに `&&` / `;` / パイプで繋がない）。新しく作られた worktree の node_modules は
    無いか、Claude Code の `worktree.symlinkDirectories` に node_modules がある環境では main checkout への symlink で、
    pnpm は symlink の node_modules の上で task を実行しない。そのまま進むと、fix の push で回る対象 repo の pre-push hook・
@@ -123,6 +123,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    ```
    Workflow({ name: 'dev-flow:pr-iterate-run', args: {
      pr: <PR>,
+     plugin_root: '${CLAUDE_PLUGIN_ROOT}',
      nested: { caller: 'standalone', cwd: <worktree>, head_ref: <head_ref>, head_sha: <head_sha>,
                base_ref: <base_ref>, repo: <repo>, epoch: <epoch> },
      prior_devflow: <prior_devflow>,
@@ -212,6 +213,6 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 
 `pr-iterate-prerun` は `dev-flow-prerun` と同じく sandbox 内で動く（gh / git は sandbox 内で認証される）。
 起動元 repo の `.git/config` は sandbox 内から書けないので、head branch は upstream を書かずに作り（`gh pr checkout` /
-`git push -u` は使わない）、fix・commit-ensure・conflict-resolve の push は `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`
-で同名 branch へ送る。pre-push hook を含む push が Bash 1 回の上限を超えても待ち続ける（待機の累計 3600 秒で `pr-push stop`）。gh / git が失敗した
+`git push -u` は使わない）、fix・commit-ensure・conflict-resolve の push は `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push start <log>` → `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait <log> --wait-sec <n>`
+で同名 branch へ送る。pre-push hook を含む push が Bash 1 回の上限を超えても待ち続ける（待機の累計 3600 秒で `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop`）。gh / git が失敗した
 場合は `error` に載って `ok:false` で止まる — 手順1 (c) のとおり人間に報告して終える。

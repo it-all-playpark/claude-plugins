@@ -178,7 +178,7 @@ const ENSURE_WITH_SHA = (headSha, shortstat = '2 files changed, 7 insertions(+),
   dirty: false, committed: false, pushed: false, head_sha: headSha, delta_shortstat: shortstat,
 });
 
-async function runTwoRounds({ overrides = {}, args = '5' } = {}) {
+async function runTwoRounds({ overrides = {}, args = { pr: 5 } } = {}) {
   const { ctx, calls, logs } = makePrIterateSandbox({
     args,
     overrides: {
@@ -340,7 +340,7 @@ const requestChanges = (...issues) => ({ decision: 'request-changes', summary: '
 async function runRounds({ reviewer, maxIterations } = {}) {
   let reviews = 0;
   const { ctx, calls, logs } = makePrIterateSandbox({
-    args: maxIterations == null ? '5' : { pr: '5', max_iterations: maxIterations },
+    args: maxIterations == null ? { pr: '5' } : { pr: '5', max_iterations: maxIterations },
     overrides: { 'pr-meta': PR_META_WITH_SHA },
     rounds: ({ label, agentType, prompt }) => {
       if (agentType === 'dev-flow:pr-reviewer') return reviewer(++reviews, String(prompt));

@@ -81,7 +81,6 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   setup(fx);
   const procEnv = {
     ...process.env, ...env,
-    PATH: `${join(pluginRoot, '..', 'playpark-core', 'bin')}:${join(pluginRoot, 'bin')}:${process.env.PATH}`,
     LOCAL_VERIFY_PG_BROKER: fx.broker, LOCAL_VERIFY_POLL_SEC: '0.1',
   };
   // prompt の最終行のコマンドを worktree に対して実際に実行する
@@ -99,7 +98,7 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   const tree = (key) => (call) => { const out = execJson(call); (trees[key] ??= []).push(out.hash); return out; };
   // PR に入る tree（phase PR の git add -A が stage するもの）: PR 作成の proxy が呼ばれた時点の worktree の tree を実際に取る
   const prCreate = () => {
-    const r = spawnSync('worktree-diff-hash', [wt, 'origin/main'], { encoding: 'utf8', env: procEnv, timeout: TIMEOUT });
+    const r = spawnSync(join(pluginRoot, 'libexec', 'worktree-diff-hash'), [wt, 'origin/main'], { encoding: 'utf8', env: procEnv, timeout: TIMEOUT });
     (trees.pr ??= []).push(JSON.parse(r.stdout.trim().split('\n').at(-1)).hash);
     return { pr_url: 'http://x', pr_number: 1, committed: true };
   };
@@ -117,7 +116,7 @@ async function run({ visualSnapshots = declaration(), overrides = {}, env = {}, 
   const { ctx, calls, logs } = makeDevFlowSandbox({
     overrides: { ...real, ...overrides },
     workflow: async (name, wargs) => { prArgs = wargs; return stub(name, wargs); },
-    extra: { args: devFlowArgs(1, { worktree: wt, ...(visualSnapshots ? { visual_snapshots: visualSnapshots } : {}) }) },
+    extra: { args: { ...devFlowArgs(1, { worktree: wt, ...(visualSnapshots ? { visual_snapshots: visualSnapshots } : {}) }), plugin_root: pluginRoot } },
   });
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, 'visual-snapshots-routing');
@@ -146,7 +145,7 @@ test('[visual-snapshots-routing] (C) 宣言のある run は PR を作る前に�
   assert.ok(!r.calls.some((c) => c.agentType === 'dev-flow:evaluator'), r.labels.join(', '));
   // start には Setup で検証した宣言を渡し、head の worktree で実行する
   const start = r.calls.find((c) => c.label === 'visual-snapshots-start#1');
-  assert.ok(start.prompt.split('\n').at(-1).startsWith(`local-verify start --worktree '${r.wt}' --state-dir '${r.wt}/.devflow-tmp/visual-snapshots' `), start.prompt);
+  assert.ok(start.prompt.split('\n').at(-1).startsWith(`${pluginRoot}/libexec/local-verify start --worktree '${r.wt}' --state-dir '${r.wt}/.devflow-tmp/visual-snapshots' `), start.prompt);
   assert.equal(start.agentType, 'dev-flow:dev-runner-haiku');
 
   // 撮影が書き換えた PNG は worktree に残り、PR に入る tree（撮影前の tree とは別）に入っている

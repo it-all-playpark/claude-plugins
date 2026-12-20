@@ -41,14 +41,16 @@ Step 1: 集計（スクリプト） → Step 2: 塊ごとに正体・解放方�
 ## Step 1: 集計する
 
 ```bash
-mem-triage [--top N]
+${CLAUDE_PLUGIN_ROOT}/libexec/mem-triage [--top N]
 ```
 
-- **bare 名 `mem-triage` のまま単独で実行する**（plugin の `bin/` が PATH に載っている）。プロセス一覧（ps / top / lsof）は
+- **上の絶対パスを先頭トークンにして単独で実行する**。プロセス一覧（ps / top / lsof）は
   sandbox 内では読めないため、sandbox の外で動かす。パイプ・リダイレクト・`cd … &&`・変数代入の前置・`$( )` で包むと
   `excludedCommands` に一致せず sandbox 内に戻り exit 3 になる
-- 前提条件: sandbox を有効にしている環境では、bare 名 `mem-triage` と `mem-triage *` を `sandbox.excludedCommands` に入れておく。
-  plugin cache のパスを glob で入れると `*` が `..` にも一致し、書ける場所のスクリプトまで sandbox の外で動くので案内しない。
+- 前提条件: sandbox を有効にしている環境では、`${CLAUDE_PLUGIN_ROOT}/libexec/mem-triage` と `${CLAUDE_PLUGIN_ROOT}/libexec/mem-triage *`
+  （この plugin の場所の絶対パスそのまま）を `sandbox.excludedCommands` に入れておく。名前だけの `mem-triage` は一致しない。
+  パスの途中を glob にすると `*` が `..` にも一致し、書ける場所のスクリプトまで sandbox の外で動くので案内しない
+  （plugin の更新で場所が変わったら入れ直す）。
   exit 3 が出たらこれをユーザーに案内する（自分で回避しない）
 - macOS 専用（それ以外は exit 2）
 

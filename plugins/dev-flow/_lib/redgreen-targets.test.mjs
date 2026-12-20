@@ -44,7 +44,7 @@ test('[redgreen-targets] 7 AC が同一ペア → redgreen 引数は 1 ペア、
   assert.deepEqual(pairs, [{ test_files: ['sample_case.bats'], impl_files: ['sample_case.py'] }]);
   assert.deepEqual(pairIndex, [0, 0, 0, 0, 0, 0, 0]);
 
-  const prompt = redgreenStartPrompt('/tmp/wt', STATE_DIR, pairs);
+  const prompt = redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, pairs);
   assert.deepEqual(parseRedgreenPairs(prompt), [{ test_csv: 'sample_case.bats', impl_csv: 'sample_case.py' }]);
 
   const result = { index: 0, red: true, green: true, reason: 'ok' };
@@ -63,8 +63,8 @@ test('[redgreen-targets] ペアが異なる場合は従来どおり（AC ごと�
   assert.deepEqual(pairs, targets.map(({ r }) => ({ test_files: r.test_files, impl_files: r.impl_files })));
   assert.deepEqual(pairIndex, [0, 1, 2]);
   // argv は dedupe 前の形（申告順・AC 順）と同じ byte 列
-  const prompt = redgreenStartPrompt('/tmp/wt', STATE_DIR, pairs);
-  assert.ok(prompt.endsWith("\nredgreen-verify start --state-dir /tmp/rg-state /tmp/wt 't0.test.mjs' 'impl0.mjs' 't1.test.mjs,t1b.test.mjs' 'impl1.mjs' 't2.test.mjs' 'impl2.mjs,impl0.mjs'"), prompt);
+  const prompt = redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, pairs);
+  assert.ok(prompt.endsWith("\n/plugin/libexec/redgreen-verify start --state-dir /tmp/rg-state /tmp/wt 't0.test.mjs' 'impl0.mjs' 't1.test.mjs,t1b.test.mjs' 'impl1.mjs' 't2.test.mjs' 'impl2.mjs,impl0.mjs'"), prompt);
 
   const results = [
     { index: 2, red: false, green: true, reason: 'no red' },
@@ -92,10 +92,10 @@ test('[redgreen-targets] 一部が同じ組のときは組ごとに 1 ペア・�
 
 test('[redgreen-targets] state-dir / start / wait / stop の prompt は Bash timeout: 600000 指定・run_in_background 禁止・再発行禁止を明記し、timeout 時は固定 JSON を返させる', () => {
   for (const [p, fallback, command] of [
-    [redgreenStateDirPrompt('/tmp/wt'), '{"state_dir":""}', 'redgreen-verify state-dir'],
-    [redgreenStartPrompt('/tmp/wt', STATE_DIR, [{ test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] }]), '{"results":[]}', `redgreen-verify start --state-dir ${STATE_DIR} /tmp/wt 't.test.mjs' 'src/x.ts'`],
-    [redgreenWaitPrompt('/tmp/wt', STATE_DIR), '{"results":[]}', `redgreen-verify wait --state-dir ${STATE_DIR} --wait-sec ${REDGREEN_WAIT_SEC}`],
-    [redgreenStopPrompt('/tmp/wt', STATE_DIR), '{"ok":false}', `redgreen-verify stop --state-dir ${STATE_DIR}`],
+    [redgreenStateDirPrompt('/plugin'), '{"state_dir":""}', '/plugin/libexec/redgreen-verify state-dir'],
+    [redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, [{ test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] }]), '{"results":[]}', `/plugin/libexec/redgreen-verify start --state-dir ${STATE_DIR} /tmp/wt 't.test.mjs' 'src/x.ts'`],
+    [redgreenWaitPrompt('/plugin', STATE_DIR), '{"results":[]}', `/plugin/libexec/redgreen-verify wait --state-dir ${STATE_DIR} --wait-sec ${REDGREEN_WAIT_SEC}`],
+    [redgreenStopPrompt('/plugin', STATE_DIR), '{"ok":false}', `/plugin/libexec/redgreen-verify stop --state-dir ${STATE_DIR}`],
   ]) {
     assert.ok(p.includes('Bash tool の `timeout: 600000` を指定して実行し、`run_in_background` は使わない（禁止）。& や nohup を足さない'), p);
     assert.ok(p.includes('コマンドを再発行しない（timeout・background 化した場合も含む）。'), p);
@@ -111,18 +111,18 @@ test('[redgreen-targets] state-dir / start / wait / stop の prompt は Bash tim
 
 test('[redgreen-targets] base を渡すとコマンド行に --base <base> を worktree の前に付け、ペアの解釈は変わらない', () => {
   const pairs = [{ test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] }];
-  const p = redgreenStartPrompt('/tmp/wt', STATE_DIR, pairs, 'origin/main');
-  assert.equal(p.split('\n')[1], "redgreen-verify start --state-dir /tmp/rg-state --base origin/main /tmp/wt 't.test.mjs' 'src/x.ts'");
+  const p = redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, pairs, 'origin/main');
+  assert.equal(p.split('\n')[1], "/plugin/libexec/redgreen-verify start --state-dir /tmp/rg-state --base origin/main /tmp/wt 't.test.mjs' 'src/x.ts'");
   assert.deepEqual(parseRedgreenPairs(p), [{ test_csv: 't.test.mjs', impl_csv: 'src/x.ts' }]);
 });
 
 test('[redgreen-targets] commandsFile を渡すとコマンド行に --commands <file> を worktree の前に付け、ペアの解釈は変わらない', () => {
   const pairs = [{ test_files: ['t.test.mjs'], impl_files: ['src/x.ts'] }];
   const file = '/tmp/test-commands-x/commands.json';
-  assert.equal(redgreenStartPrompt('/tmp/wt', STATE_DIR, pairs, null, file).split('\n')[1],
-    `redgreen-verify start --state-dir /tmp/rg-state --commands ${file} /tmp/wt 't.test.mjs' 'src/x.ts'`);
-  const p = redgreenStartPrompt('/tmp/wt', STATE_DIR, pairs, 'origin/main', file);
-  assert.equal(p.split('\n')[1], `redgreen-verify start --state-dir /tmp/rg-state --base origin/main --commands ${file} /tmp/wt 't.test.mjs' 'src/x.ts'`);
+  assert.equal(redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, pairs, null, file).split('\n')[1],
+    `/plugin/libexec/redgreen-verify start --state-dir /tmp/rg-state --commands ${file} /tmp/wt 't.test.mjs' 'src/x.ts'`);
+  const p = redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, pairs, 'origin/main', file);
+  assert.equal(p.split('\n')[1], `/plugin/libexec/redgreen-verify start --state-dir /tmp/rg-state --base origin/main --commands ${file} /tmp/wt 't.test.mjs' 'src/x.ts'`);
   assert.deepEqual(parseRedgreenPairs(p), [{ test_csv: 't.test.mjs', impl_csv: 'src/x.ts' }]);
 });
 
@@ -251,7 +251,7 @@ test('[redgreen-targets] dev-flow: results の欠落ペア（script 側の入力
 test('[redgreen-targets] dev-flow: redgreen の prompt は base と Setup で解決したコマンドファイルを渡した redgreenStartPrompt と同一 byte 列', async () => {
   const acResults = [sameAc(0), sameAc(1)];
   const { redgreenPrompts } = await runWith(acResults, () => ({ index: 0, red: true, green: true }));
-  assert.equal(redgreenPrompts[0], redgreenStartPrompt('/tmp/wt', STATE_DIR, [{ test_files: ['sample_case.bats'], impl_files: ['sample_case.py'] }], 'origin/main', TEST_COMMANDS_FILE));
+  assert.equal(redgreenPrompts[0], redgreenStartPrompt('/plugin', '/tmp/wt', STATE_DIR, [{ test_files: ['sample_case.bats'], impl_files: ['sample_case.py'] }], 'origin/main', TEST_COMMANDS_FILE));
 });
 
 // ---- start → wait（issue #1226） ----

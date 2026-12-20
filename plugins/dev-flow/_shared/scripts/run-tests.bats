@@ -8,7 +8,7 @@ bats_require_minimum_version 1.5.0
 # 解決したテストコマンド（--commands。issue #1278）は WT 外に書いたコマンドファイルと、PATH 先頭の stub（fakerunner / pnpm）で回す。
 # テストは WT ではなく検証用の clone で走る（issue #1457）ので、fixture の script が残す印は WT の外（$MARK = $TMP_DIR）に
 # 書かせ、cwd を残す stub の出力は calls で clone の root を <clone> に置き換えて比べる。clone に依存を入れる
-# detect-and-install は PATH 先頭の stub（引数を install.log に残し、install.exit の値で終わる）に差し替える。
+# detect-and-install は plugin の写しの libexec に置いた stub（引数を install.log に残し、install.exit の値で終わる）に差し替える。
 # 変更ファイルの受け渡し（issue #835）は、受け取った DEVFLOW_CHANGED_FILES / DEVFLOW_BASE を WT 外へ書き出す
 # probe ランナー（make_env_probe）で、値と一覧の中身・未設定の各経路を見る。
 # 落ちたテストファイルの受け取り（issue #1249）は、WT 外の list.in を DEVFLOW_FAILED_FILES へ写すランナー
@@ -19,8 +19,14 @@ bats_require_minimum_version 1.5.0
 # base として commit し、--base が無ければ --base HEAD を前置する（fixture のランナーが base と同一の run になる）。
 
 setup() {
-    SCRIPT="$BATS_TEST_DIRNAME/run-tests.sh"
     TMP_DIR="$(mktemp -d)"
+    # run-tests.sh → verify-snapshot.sh は SCRIPT_DIR 起点の libexec/detect-and-install を呼ぶので、scripts を複製した plugin の写しに
+    # stub を置いた libexec を並べて、そこから起動する
+    PLUGIN_COPY="$TMP_DIR/.plugin"
+    mkdir -p "$PLUGIN_COPY/_shared/scripts" "$PLUGIN_COPY/_lib" "$PLUGIN_COPY/libexec"
+    cp "$BATS_TEST_DIRNAME"/*.sh "$PLUGIN_COPY/_shared/scripts/"
+    cp -R "$BATS_TEST_DIRNAME/../../_lib/scripts" "$PLUGIN_COPY/_lib/scripts"
+    SCRIPT="$PLUGIN_COPY/_shared/scripts/run-tests.sh"
     WT="$(cd "$TMP_DIR" && pwd)/wt"
     mkdir -p "$WT/tests"
     STUB_DIR="$TMP_DIR/.stubbin"
@@ -28,8 +34,8 @@ setup() {
     export MARK="$TMP_DIR"
     mkdir -p "$TMP_DIR/.toolbin"
     printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/install.log"\nexit "$(cat "%s/install.exit" 2>/dev/null || echo 0)"\n' \
-        "$TMP_DIR" "$TMP_DIR" > "$TMP_DIR/.toolbin/detect-and-install"
-    chmod +x "$TMP_DIR/.toolbin/detect-and-install"
+        "$TMP_DIR" "$TMP_DIR" > "$PLUGIN_COPY/libexec/detect-and-install"
+    chmod +x "$PLUGIN_COPY/libexec/detect-and-install"
     export PATH="$TMP_DIR/.toolbin:$PATH"
     export BG_JOB_POLL_SEC=0.1
     # bats は start と wait を同じ Bash 呼び出しの中で叩く。bats を走らせる環境の判定に任せず、切り離した実行が

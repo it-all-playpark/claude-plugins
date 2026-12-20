@@ -79,7 +79,7 @@ const EXPECTED_DEV_FLOW = {
   'push-hook-wait-*': RW,
   'push-hook-stop': RW,
   // ci の AC のローカル実行（issue #863）。local-verify は worktree のコマンドを実行するので sandbox 内で動かす
-  // （excludedCommands に登録しない）。起動形は bin/ の bare 名 `local-verify start|wait|stop`
+  // （excludedCommands に登録しない）。起動形は bin/ の bare 名 `/plugin/libexec/local-verify start|wait|stop`
   'local-verify-start#*': RW,
   'local-verify-wait#*': RW,
   'local-verify-stop#*': RW,
@@ -219,7 +219,7 @@ test("[exec-proxy-routing] dev-flow.js write-tier labels do NOT route to 'dev-ru
 
 // local-verify の起動形: bin/ の bare 名 `local-verify` を先頭トークンにした start / wait / stop の単文（issue #863）。
 // worktree の宣言コマンドを実行するので sandbox 内で動かす — excludedCommands に一致させる絶対パス・bash 前置の形にしない。
-test('[exec-proxy-routing] dev-flow.js: local-verify は bare 名 `local-verify start|wait|stop` で dev-runner-haiku から起動する', async () => {
+test('[exec-proxy-routing] dev-flow.js: local-verify は bare 名 `/plugin/libexec/local-verify start|wait|stop` で dev-runner-haiku から起動する', async () => {
   const calls = await runDevFlowScenario('local-verify');
   const lv = calls.filter((c) => c.label.startsWith('local-verify-'));
   assert.deepEqual(lv.map((c) => c.label), ['local-verify-start#1', 'local-verify-wait#1.1', 'local-verify-stop#1']);
@@ -228,9 +228,9 @@ test('[exec-proxy-routing] dev-flow.js: local-verify は bare 名 `local-verify 
   const configPct = localVerifyConfigArg({ command: 'pnpm test:e2e:local', db: { engine: 'postgres', version: '17' }, env: 'E2E_EXTERNAL_DATABASE_URL', timeout_seconds: 1500 });
   assert.match(configPct, /^[A-Za-z0-9._%-]+$/);
   const forms = [
-    `\nlocal-verify start --worktree '/tmp/wt' --state-dir ${stateDir} --wait-sec 300 --config-pct ${configPct}`,
-    `\nlocal-verify wait --state-dir ${stateDir} --wait-sec 480`,
-    `\nlocal-verify stop --state-dir ${stateDir}`,
+    `\n/plugin/libexec/local-verify start --worktree '/tmp/wt' --state-dir ${stateDir} --wait-sec 300 --config-pct ${configPct}`,
+    `\n/plugin/libexec/local-verify wait --state-dir ${stateDir} --wait-sec 480`,
+    `\n/plugin/libexec/local-verify stop --state-dir ${stateDir}`,
   ];
   for (const [i, c] of lv.entries()) {
     assert.equal(c.agentType, RW, c.label);
@@ -240,16 +240,16 @@ test('[exec-proxy-routing] dev-flow.js: local-verify は bare 名 `local-verify 
 });
 
 // redgreen-verify の起動形: bin/ の bare 名を先頭トークンにした state-dir / start / wait / stop の単文（issue #1226）。
-test('[exec-proxy-routing] dev-flow.js: redgreen-verify は bare 名 `redgreen-verify state-dir|start|wait|stop` で dev-runner-haiku から起動する', async () => {
+test('[exec-proxy-routing] dev-flow.js: redgreen-verify は bare 名 `/plugin/libexec/redgreen-verify state-dir|start|wait|stop` で dev-runner-haiku から起動する', async () => {
   const calls = await runDevFlowScenario('redgreen-stop');
   const rg = calls.filter((c) => c.label === 'rg-state-dir' || c.label.startsWith('redgreen'));
   assert.deepEqual(rg.map((c) => c.label), ['rg-state-dir', 'redgreen-final', 'redgreen-final-wait#1', 'redgreen-final-stop']);
   const stateDir = '/tmp/rg-state';
   const forms = [
-    '\nredgreen-verify state-dir',
-    `\nredgreen-verify start --state-dir ${stateDir} --base origin/main --commands /tmp/test-commands-Stub01/commands.json /tmp/wt 't.test.mjs' 'src/x.ts'`,
-    `\nredgreen-verify wait --state-dir ${stateDir} --wait-sec 450`,
-    `\nredgreen-verify stop --state-dir ${stateDir}`,
+    '\n/plugin/libexec/redgreen-verify state-dir',
+    `\n/plugin/libexec/redgreen-verify start --state-dir ${stateDir} --base origin/main --commands /tmp/test-commands-Stub01/commands.json /tmp/wt 't.test.mjs' 'src/x.ts'`,
+    `\n/plugin/libexec/redgreen-verify wait --state-dir ${stateDir} --wait-sec 450`,
+    `\n/plugin/libexec/redgreen-verify stop --state-dir ${stateDir}`,
   ];
   for (const [i, c] of rg.entries()) {
     assert.equal(c.agentType, RW, c.label);
@@ -260,13 +260,13 @@ test('[exec-proxy-routing] dev-flow.js: redgreen-verify は bare 名 `redgreen-v
 // Validate の差分一覧（validate-diff#i）: 差分は作業ツリーからではなく、verify-snapshot が worktree の今の状態から作る検証用の
 // commit から取る（issue #1458）。worktree は HEAD と同じ tree にならないことがあり、作業ツリーを読むと、テストが走った tree
 // （検証用の commit の clone）に無いファイルを diff が触ったと数える。
-test('[exec-proxy-routing] dev-flow.js: validate-diff#1 は bare 名 `verify-snapshot commit` の commit と base の二点 diff を取り、作業ツリーを読む git を渡さない', async () => {
+test('[exec-proxy-routing] dev-flow.js: validate-diff#1 は bare 名 `/plugin/libexec/verify-snapshot commit` の commit と base の二点 diff を取り、作業ツリーを読む git を渡さない', async () => {
   const calls = await runDevFlowScenario('base-failing');
   const c = calls.find((x) => x.label === 'validate-diff#1');
   assert.ok(c, `validate-diff#1 が起動されていない: ${calls.map((x) => x.label).join(', ')}`);
   assert.equal(c.agentType, RO);
   // 最後の 2 行がコマンドそのもの（先頭トークンが bare 名。2 つ目の rev は 1 つ目の stdout の commit）
-  assert.ok(c.prompt.endsWith('\nverify-snapshot commit /tmp/wt\ngit -C /tmp/wt diff --name-only origin/main <commit>'), c.prompt);
+  assert.ok(c.prompt.endsWith('\n/plugin/libexec/verify-snapshot commit /tmp/wt\ngit -C /tmp/wt diff --name-only origin/main <commit>'), c.prompt);
   assert.match(c.prompt, /2 つ目の <commit> は、1 つ目の stdout の commit の値/);
   const gitLines = c.prompt.split('\n').filter((l) => /^git /.test(l));
   assert.deepEqual(gitLines, ['git -C /tmp/wt diff --name-only origin/main <commit>'], '渡す git は検証用の commit との二点 diff の 1 本だけ');

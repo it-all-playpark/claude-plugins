@@ -22,7 +22,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs } from './test-helpers/vm-sandbox.mjs';
+import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, devFlowArgs, PLUGIN_ROOT } from './test-helpers/vm-sandbox.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const devFlowPath = join(here, '..', '.claude/workflows/dev-flow.js');
@@ -84,7 +84,17 @@ async function assertAbort(args, msgSubstrs) {
 }
 
 test('[prerun-setup-routing] (b) args.setup 欠落 → fail-closed throw（args.setup が無い）', async () => {
-  await assertAbort({ issue: '1' }, ["args.setup が無い", "ensure-worktree-deps --setup"]);
+  await assertAbort({ issue: '1', plugin_root: PLUGIN_ROOT }, ["args.setup が無い", "ensure-worktree-deps --setup"]);
+});
+
+// plugin の場所が分からないと実行物（journal を含む）を呼べないので、agent を 1 つも起動せずに止める
+test('[prerun-setup-routing] args.plugin_root が無い・相対パス → agent を起動する前に明示 throw', async () => {
+  for (const args of [{ issue: '1', setup: devFlowArgs(1).setup }, { ...devFlowArgs(1), plugin_root: 'plugins/dev-flow' }, '1']) {
+    const { ctx, calls } = makeDevFlowSandbox({ extra: { args } });
+    const { error } = await runWorkflowCapture(src, ctx);
+    assert.match(String(error?.message), /^dev-flow: args\.plugin_root が無い・絶対パスでない/, JSON.stringify(args));
+    assert.deepEqual(calls.map((c) => c.label), [], JSON.stringify(args));
+  }
 });
 
 test('[prerun-setup-routing] (c) args.setup.ok:false → fail-closed throw', async () => {

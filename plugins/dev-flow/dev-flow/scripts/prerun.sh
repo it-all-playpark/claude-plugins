@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # prerun.sh - dev-flow Setup phase の決定論処理を 1 コマンドに集約する (issue #641)
 #
-# top-level Bash が bare 名 launcher (bin/dev-flow-prerun) 経由でこのスクリプトを実行する。ok:true なら
+# top-level Bash が launcher (libexec/dev-flow-prerun) 経由でこのスクリプトを実行する。ok:true なら
 # stdout と同じ JSON を <worktree>/.devflow-tmp/prerun-setup.json にも書き、wrapper は続けて別の Bash 呼び出しで
 # `ensure-worktree-deps --setup <そのファイル>` を実行して、その stdout（deps / epoch_end を足した setup）を
 # `Workflow({ args: { issue, setup: <JSON> } })` の args.setup へそのまま渡す。
@@ -38,9 +38,9 @@
 
 set -euo pipefail
 
-# _lib/common.sh は playpark-core plugin にある。core の bin/journal（PATH）を起点に解決する（plugin 境界を ../ で跨がない）
-_CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
-source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
+# common.sh は playpark-core の正本の生成コピー（_lib/core/。tools/sync-core-copies.mjs）を自分の場所から読む
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"
 
 has_jq || { echo "jq is required" >&2; exit 127; }
 

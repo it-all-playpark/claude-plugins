@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Tests for _shared/scripts/porcelain-verdict.sh / porcelain-verdict.mjs (issue #1458)
 #
-# dirty の判定が作業ツリーではなく、PATH 上の `verify-snapshot` が返した commit と HEAD の差で決まることをここで見る。
+# dirty の判定が作業ツリーではなく、`verify-snapshot`（テストは DEVFLOW_VERIFY_SNAPSHOT で stub に差し替える）が返した commit と HEAD の差で決まることをここで見る。
 # 行の組み立てと判定の規則（基準線・回収の add）は _lib/porcelain-verdict.test.mjs が見る。
 
 setup() {
@@ -29,7 +29,7 @@ stub_clean_snapshot() {
 }
 
 verdict() {
-    run bash -c "cd '$REPO' && PATH='$STUB_BIN':\"\$PATH\" bash '$SCRIPT' $*"
+    run bash -c "cd '$REPO' && DEVFLOW_VERIFY_SNAPSHOT='$STUB_BIN/verify-snapshot' bash '$SCRIPT' $*"
 }
 
 @test "check: 作業ツリーが clean でも、verify-snapshot の commit が HEAD と違えば dirty（新規行はその差分）" {

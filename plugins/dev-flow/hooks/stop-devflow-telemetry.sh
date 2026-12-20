@@ -22,8 +22,8 @@
 #   - 環境変数 CLAUDE_DEVFLOW_TELEMETRY_HOOK=0（escape hatch）
 #   - pending dir が存在しない
 #
-# journal.sh の解決順: payload path → payload bare 名(command -v) → command -v journal
-#   → 隣接 playpark-core（link mode、skills#572）→ plugin cache の playpark-core 最新版
+# 実行する journal はこの plugin の libexec/journal だけ。pending は sandbox 内から書けて hook は sandbox の外で動くので、
+# handoff に実行するものを決めさせない（payload のパスは読まない）
 #
 # telemetry は `.telemetry` を丸ごと --telemetry-json で渡す。キーごとの flag・検証は持たない
 # （handoff に載せたキーはそのまま journal に届く）。
@@ -51,19 +51,9 @@ if [[ ! -d $PENDING_DIR ]]; then
 fi
 
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# repo checkout / link mode: dev-flow plugin root の隣に playpark-core がある
-SIBLING_JOURNAL="${HOOK_DIR}/../../playpark-core/journal/scripts/journal.sh"
-# plugin cache mode: <cache>/<marketplace>/dev-flow/<version>/hooks から見て
-# <cache>/<marketplace>/playpark-core/<version>/journal/scripts/journal.sh にある。
-# Stop hook の PATH には plugin の bin/ が載らず `command -v journal` が失敗するため、
-# cache mode ではこれが唯一の解決経路になる。複数版が残っていれば最も新しいものを使う。
-CACHE_SIBLING_JOURNAL=""
-for cand in "${HOOK_DIR}"/../../../playpark-core/*/journal/scripts/journal.sh; do
-  [[ -x $cand ]] || continue
-  if [[ -z $CACHE_SIBLING_JOURNAL || $cand -nt $CACHE_SIBLING_JOURNAL ]]; then
-    CACHE_SIBLING_JOURNAL="$cand"
-  fi
-done
+# hook の PATH に plugin の実行物は載らないので、自分の plugin の libexec/journal（core の journal.sh の生成コピーを
+# 呼ぶ）を場所で解決する
+OWN_JOURNAL="${HOOK_DIR}/../libexec/journal"
 LOG_FILE="${HOME}/.claude/logs/stop-devflow-telemetry.log"
 
 # telemetry の null 値は落とすが、ここに挙げたキーは null も JSON null として記録する。
@@ -89,7 +79,6 @@ for f in "${PENDING_DIR}"/*.json; do
     skill: .skill,
     outcome: .outcome,
     issue: .issue,
-    journal_sh: .journal_sh,
     repo: .repo,
     pr_number: .pr_number,
     error_category: .error_category,
@@ -118,7 +107,6 @@ for f in "${PENDING_DIR}"/*.json; do
   fi
 
   issue=$(echo "$parsed" | jq -r '.issue // empty')
-  journal_sh_field=$(echo "$parsed" | jq -r '.journal_sh // empty')
   repo=$(echo "$parsed" | jq -r '.repo // empty')
   pr_number=$(echo "$parsed" | jq -r '.pr_number // empty')
   error_category=$(echo "$parsed" | jq -r '.error_category // empty')
@@ -126,21 +114,7 @@ for f in "${PENDING_DIR}"/*.json; do
   error_phase=$(echo "$parsed" | jq -r '.error_phase // empty')
   telemetry_json=$(echo "$parsed" | jq -c '.telemetry')
 
-  # --- Resolve journal.sh ---
-  journal_sh=""
-  resolved=""
-  if [[ -n $journal_sh_field && -x $journal_sh_field ]]; then
-    journal_sh="$journal_sh_field"
-  elif [[ -n $journal_sh_field && $journal_sh_field != */* ]] && resolved=$(command -v -- "$journal_sh_field" 2>/dev/null); then
-    # payload が bare 名（dev-flow.js は journal_sh: 'journal'）→ PATH 上の playpark-core bin/journal
-    journal_sh="$resolved"
-  elif resolved=$(command -v journal 2>/dev/null); then
-    journal_sh="$resolved"
-  elif [[ -x $SIBLING_JOURNAL ]]; then
-    journal_sh="$SIBLING_JOURNAL"
-  elif [[ -n $CACHE_SIBLING_JOURNAL ]]; then
-    journal_sh="$CACHE_SIBLING_JOURNAL"
-  else
+  if [[ ! -x $OWN_JOURNAL ]]; then
     mkdir -p "$(dirname "$LOG_FILE")"
     printf '%s no-journal-sh %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(basename "$f")" >>"$LOG_FILE"
     mv "$claimed" "$f"
@@ -178,7 +152,7 @@ for f in "${PENDING_DIR}"/*.json; do
 
   # --- Execute journal.sh ---
   journal_stderr=""
-  if journal_stderr=$(bash "$journal_sh" "${cmd_args[@]}" 2>&1 >/dev/null); then
+  if journal_stderr=$(bash "$OWN_JOURNAL" "${cmd_args[@]}" 2>&1 >/dev/null); then
     # Success: remove claimed file
     rm -f "$claimed"
   else

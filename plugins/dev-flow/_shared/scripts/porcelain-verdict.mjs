@@ -1,6 +1,6 @@
 // porcelain-verdict.mjs - cwd の worktree（root）の未コミットの変更を porcelain 行にし、_lib/porcelain-verdict.mjs の規則で
-// 判定した JSON 1 行を stdout に出す CLI。bin/porcelain-verdict（_shared/scripts/porcelain-verdict.sh 経由）から呼ぶ。
-// 作業ツリーは自分で読まない: PATH 上の `verify-snapshot commit` が worktree の今の状態から作る検証用の commit を、HEAD・index と
+// 判定した JSON 1 行を stdout に出す CLI。libexec/porcelain-verdict（_shared/scripts/porcelain-verdict.sh 経由）から呼ぶ。
+// 作業ツリーは自分で読まない: `libexec/verify-snapshot commit` が worktree の今の状態から作る検証用の commit を、HEAD・index と
 // 比べて行を組み立てる（テスト・ほかの判定と同じ tree を見る。作り方と理由は verify-snapshot.sh）。dirty は検証用の commit と
 // HEAD の差で決まる。ほかに起動する git は読み取りだけ（HEAD と index・index と検証用の commit の差分、HEAD の sha、
 // 基準線の HEAD で追跡されていたパスの問い合わせ）で、stage・commit・push・network I/O は持たない
@@ -22,8 +22,11 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { baselineContent, newUntrackedPaths, parseBaselineContent, porcelainLines, porcelainVerdict, snapshotPorcelain, PORCELAIN_BASELINE_DIR } from '../../_lib/porcelain-verdict.mjs'
 
+// DEVFLOW_VERIFY_SNAPSHOT はテストが検証用の commit を差し替える口
+const VERIFY_SNAPSHOT = process.env.DEVFLOW_VERIFY_SNAPSHOT ?? fileURLToPath(new URL('../../libexec/verify-snapshot', import.meta.url))
 const SNAPSHOT_ARGS = ['commit', '.']
 // HEAD → index（stage 済みの変更）と index → 検証用の commit（未 stage・未追跡の変更）。どちらも作業ツリーを読まない
 const STAGED_ARGS = ['diff', '--cached', '--name-status', '--no-renames', 'HEAD']
@@ -72,7 +75,7 @@ const git = (args) => run('git', args)
 
 // 検証用の commit を作れない・差分を取れないときは行なし・exit 非 0（判定不能。dirty 側に倒れる）
 const snapshotStatus = () => {
-  const snap = run('verify-snapshot', SNAPSHOT_ARGS)
+  const snap = run(VERIFY_SNAPSHOT, SNAPSHOT_ARGS)
   let commit = null
   try { commit = JSON.parse(snap.output).commit } catch { commit = null }
   if (snap.exitCode !== 0 || typeof commit !== 'string' || !/^[0-9a-f]{40,64}$/.test(commit)) return { exitCode: snap.exitCode || 1, output: '' }

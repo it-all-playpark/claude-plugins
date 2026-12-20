@@ -197,7 +197,7 @@ test('[analyze-routing] (g) analyze-clarify#1 prompt はゲート理由を verba
   assert.ok(call.prompt.includes(conflict), 'ゲート理由が verbatim で prompt に無い');
   assert.ok(call.prompt.includes('missing_context'), 'missing_context の返却指示が無い');
   // issue は Skill を経由せず、exec-proxy analyze-issue を bare 名で直接実行して読む。切断時は dump を Read する
-  assert.ok(call.prompt.includes('`analyze-issue 1 --depth comprehensive --dump-body "${TMPDIR:-/tmp}/issue-1-body.md"`'), 'analyze-issue を bare 名で直接実行する指示が無い');
+  assert.ok(call.prompt.includes('`/plugin/libexec/analyze-issue 1 --depth comprehensive --dump-body "${TMPDIR:-/tmp}/issue-1-body.md"`'), 'analyze-issue を bare 名で直接実行する指示が無い');
   assert.ok(call.prompt.includes('body_dump_path が null でなければ、そのファイルを Read して'), 'body_dump_path の Read 指示が無い');
   assert.ok(!call.prompt.includes('Skill:'), 'issue の読み取りを Skill 経由で指示してはならない');
   assert.ok(call.prompt.includes('推測して埋めるな'), '要件推測の禁止が無い');

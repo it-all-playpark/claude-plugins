@@ -22,7 +22,7 @@ const HEAD2 = '2'.repeat(40);
 const MERGE = '3'.repeat(40);
 const NESTED = { caller: 'dev-flow', cwd: '/tmp/wt', head_ref: 'feature/x', base_ref: 'main', head_sha: HEAD1, repo: 'acme/skills' };
 const PUSH_LOG = prPushLogPath('/tmp/wt');
-const WAIT_COMMAND = `pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`;
+const WAIT_COMMAND = `/plugin/libexec/pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`;
 // 最初の wait は push を起動した spawn の中なので、workflow が spawn する wait は累計上限 / 1 回の待機 - 1 回
 const WAIT_SPAWNS = PR_PUSH_MAX_WAIT_SEC / PR_PUSH_WAIT_SEC - 1;
 
@@ -78,7 +78,7 @@ function assertStopPrompt(calls, label) {
   const call = calls.find((c) => c.label === label);
   assert.ok(call, `${label} が spawn されていない: ${calls.map((c) => c.label).join(', ')}`);
   assert.equal(call.agentType, 'dev-flow:dev-runner-haiku');
-  assert.ok(call.prompt.endsWith(`\npr-push stop ${PUSH_LOG}`), call.prompt);
+  assert.ok(call.prompt.endsWith(`\n/plugin/libexec/pr-push stop ${PUSH_LOG}`), call.prompt);
 }
 
 // ---- AC-2: push が最初の wait で終わる round の spawn は増えない ----
@@ -93,7 +93,7 @@ test('[AC-2] commit-ensure の push が最初の wait で終わる round の spa
   assert.equal(result.fix_uncommitted_recovered, 1);
   // 値は PR phase と同じ（待機の上限・log のパスが経路ごとにずれない）
   const prompt = promptOf(calls, 'commit-ensure#1');
-  assert.ok(prompt.includes(`\`pr-push start ${PUSH_LOG}\` → \`${WAIT_COMMAND}\``), prompt);
+  assert.ok(prompt.includes(`\`/plugin/libexec/pr-push start ${PUSH_LOG}\` → \`${WAIT_COMMAND}\``), prompt);
   assert.equal(calls.find((c) => c.label === 'commit-ensure#1').agentType, 'dev-flow:dev-runner-haiku');
 });
 
@@ -283,13 +283,13 @@ test('[AC-5] pr-iterate の push の記述がある文書は pr-push の start /
   const read = (...p) => readFileSync(join(here, '..', ...p), 'utf8');
   const execProxy = read('dev-flow', 'references', 'exec-proxy.md');
   const row = execProxy.split('\n').find((l) => l.startsWith('| commit-ensure・pr-iterate の push の待機'));
-  assert.ok(row?.includes('`pr-push start` → `wait`') && row.includes('`pr-push stop`') && row.includes('`settlePush`'), row);
+  assert.ok(row?.includes('`<plugin_root>/libexec/pr-push start` → `wait`') && row.includes('`<plugin_root>/libexec/pr-push stop`') && row.includes('`settlePush`'), row);
   const pipeline = read('dev-flow', 'references', 'pipeline.md');
   assert.ok(pipeline.includes('- push — fix・commit-ensure・conflict-resolve も `pr-push start` → `wait`'), 'pipeline.md');
   assert.ok(pipeline.includes('その spawn の throw・null・push 未完了・待機累計 3600 秒は `pr-push stop`'), 'pipeline.md');
   const skill = read('pr-iterate', 'SKILL.md');
-  assert.ok(skill.includes('fix・commit-ensure・conflict-resolve の push は `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`'), 'pr-iterate/SKILL.md');
-  assert.ok(skill.includes('待機の累計 3600 秒で `pr-push stop`'), 'pr-iterate/SKILL.md');
+  assert.ok(skill.includes('fix・commit-ensure・conflict-resolve の push は `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push start <log>` → `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait <log> --wait-sec <n>`'), 'pr-iterate/SKILL.md');
+  assert.ok(skill.includes('待機の累計 3600 秒で `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop`'), 'pr-iterate/SKILL.md');
   const rules = readFileSync(join(here, '..', '..', '..', '.claude', 'rules', 'dev-flow.md'), 'utf8');
   assert.ok(rules.includes('push は `pr-push`（') && rules.includes('`pr-push` の push（`start` / `wait` / `stop` で切り離す'), '.claude/rules/dev-flow.md');
 });

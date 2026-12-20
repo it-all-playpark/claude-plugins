@@ -27,8 +27,8 @@ setup() {
     git init -q -b main "$repo"
     git -C "$repo" config user.name "Test"
     git -C "$repo" config user.email "test@example.com"
-    mkdir -p "$repo/plugins/dev-flow/bin"
-    echo x >"$repo/plugins/dev-flow/bin/dev-flow-prerun"
+    mkdir -p "$repo/plugins/dev-flow/libexec"
+    echo x >"$repo/plugins/dev-flow/libexec/dev-flow-prerun"
     git -C "$repo" add .
     git -C "$repo" commit -q -m init
     expected="$(git -C "$repo" rev-parse HEAD)"

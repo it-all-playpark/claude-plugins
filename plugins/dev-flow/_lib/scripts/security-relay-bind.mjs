@@ -55,12 +55,14 @@ function promptCommand(entries) {
 
 // prompt のコマンドの種類と、その prompt が定める失敗時の JSON
 function failedOutputOf(command) {
+  // plugin の実行物はこの plugin の libexec/ の絶対パス（hook の env の CLAUDE_PLUGIN_ROOT）で書かれている
+  const LIBEXEC = `${process.env.CLAUDE_PLUGIN_ROOT}/libexec`
   if (command.startsWith('gh api repos/')) return SECURITY_PR_HEAD_RELAY_FAILED
   if (command.startsWith('git fetch ')) return SECURITY_CODEX_RUN_DONE
-  if (command.startsWith('security-review-scope ')) return SECURITY_SCOPE_RELAY_FAILED
-  if (command.startsWith('security-review-codex-prep ')) return SECURITY_CODEX_RELAY_FAILED
+  if (command.startsWith(`${LIBEXEC}/security-review-scope `)) return SECURITY_SCOPE_RELAY_FAILED
+  if (command.startsWith(`${LIBEXEC}/security-review-codex-prep `)) return SECURITY_CODEX_RELAY_FAILED
   if (command.startsWith('codex exec ')) return SECURITY_CODEX_RUN_DONE
-  if (command.startsWith('security-review-codex-result ')) {
+  if (command.startsWith(`${LIBEXEC}/security-review-codex-result `)) {
     return command.endsWith(' --issues') ? SECURITY_CODEX_RELAY_FAILED : SECURITY_CODEX_VERDICT_RELAY_FAILED
   }
   return null

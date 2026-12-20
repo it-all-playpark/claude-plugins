@@ -85,7 +85,7 @@ test('[test-commands] TEST_COMMANDS_PREPARE の required は prepare が出す�
     assert.ok(schema.properties[key].type.includes('null'), `${key} の型に null が無い`);
   }
   // stdout に JSON が無いときに中継が返す固定の応答も同じキー集合（required を満たす）
-  const fallback = JSON.parse(testCommandsPreparePrompt('/tmp/wt', 'main').match(/(\{"ok":false.*\}) を一字一句そのまま返せ/)[1]);
+  const fallback = JSON.parse(testCommandsPreparePrompt('/plugin', '/tmp/wt', 'main').match(/(\{"ok":false.*\}) を一字一句そのまま返せ/)[1]);
   assert.deepEqual(Object.keys(fallback).sort(), [...PREPARE_KEYS].sort());
   assert.equal(parsePreparedTestCommands(fallback), null);
 });
@@ -106,7 +106,7 @@ test('[test-commands] prepare が ok:false（全キーを持つ形）を返し�
   assert.deepEqual(resolverCalls(calls), []);
   assert.ok(!labels.includes('resolve-test-commands-write'), labels.join(', '));
   assert.equal(stages.find((s) => s.name === FINALIZE).wargs.test_commands.status, 'unresolved');
-  assert.equal(lastLine('test#1'), 'run-tests start /tmp/wt --base origin/main');
+  assert.equal(lastLine('test#1'), '/plugin/libexec/run-tests start /tmp/wt --base origin/main');
 });
 
 test('[test-commands] 解決元が tests/run-*.sh（既定）・user 設定なら resolver を起動せず、test#1 には --commands でファイルのパスだけを渡す', async () => {
@@ -116,8 +116,8 @@ test('[test-commands] 解決元が tests/run-*.sh（既定）・user 設定な�
     assert.ok(!labels.includes('resolve-test-commands-write'), 'コマンドファイルは prepare が書くので書き込みの spawn をしない');
     const prepareCall = calls.find((c) => c.label === 'resolve-test-commands');
     assert.equal(prepareCall.agentType, 'dev-flow:dev-runner-haiku');
-    assert.equal(prepareCall.prompt.split('\n').at(-1), 'test-commands-prepare /tmp/wt --base main');
-    assert.equal(lastLine('test#1'), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
+    assert.equal(prepareCall.prompt.split('\n').at(-1), '/plugin/libexec/test-commands-prepare /tmp/wt --base main');
+    assert.equal(lastLine('test#1'), `/plugin/libexec/run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
     assert.ok(!calls.find((c) => c.label === 'test#1').prompt.includes('uv run pytest'), 'コマンドを argv で運んでいる');
   }
 });
@@ -139,8 +139,8 @@ test('[test-commands] 解決元が resolver なら、dev-implementer と別の a
   assert.equal(write.agentType, 'dev-flow:dev-runner-haiku');
   assert.ok(!write.prompt.includes('Write tool'), write.prompt);
   assert.deepEqual(writtenRecord(write), { source: 'resolver', ...RESOLVED });
-  assert.equal(write.prompt.split('\n').at(-1).split(' ').slice(0, 3).join(' '), `test-commands-prepare --write ${TEST_COMMANDS_FILE}`);
-  assert.equal(lastLine('test#1'), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
+  assert.equal(write.prompt.split('\n').at(-1).split(' ').slice(0, 3).join(' '), `/plugin/libexec/test-commands-prepare --write ${TEST_COMMANDS_FILE}`);
+  assert.equal(lastLine('test#1'), `/plugin/libexec/run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
 });
 
 test('[test-commands] resolver の返り値の区切りが空白類（改行等）でも、コマンドファイルには照合した許可リストの語を半角空白で join した値を書く', async () => {
@@ -226,7 +226,7 @@ test('[test-commands] 工程の workflow の throw・形の不正な返り値は
     ctx.workflow = async (name, wargs) => (name === TEST_COMMANDS ? broken() : chained(name, wargs));
     const { error } = await runWorkflowCapture(devFlowSrc, ctx);
     assert.equal(error, null, error?.message);
-    assert.equal(calls.find((c) => c.label === 'test#1').prompt.split('\n').at(-1), 'run-tests start /tmp/wt --base origin/main');
+    assert.equal(calls.find((c) => c.label === 'test#1').prompt.split('\n').at(-1), '/plugin/libexec/run-tests start /tmp/wt --base origin/main');
     assert.ok(logs.some((l) => l.includes('テストコマンドを解決できなかった')), logs.join(' | '));
   }
 });
@@ -235,7 +235,7 @@ test('[test-commands] dev-flow は解決の工程を 1 回だけ起動し、同�
   const { stages, prIterateArgs, calls } = await runDevFlow({ 'resolve-test-commands': PREPARE_RESOLVER, 'resolve-test-commands-agent': RESOLVED });
   const resolves = stages.filter((s) => s.name === TEST_COMMANDS);
   assert.equal(resolves.length, 1, stages.map((s) => s.name).join(', '));
-  assert.deepEqual(resolves[0].wargs, { worktree: '/tmp/wt', base: 'main' });
+  assert.deepEqual(resolves[0].wargs, { plugin_root: '/plugin', worktree: '/tmp/wt', base: 'main' });
   const expected = { source: 'resolver', ...RESOLVED, commands_file: TEST_COMMANDS_FILE, error: null };
   assert.deepEqual(stages.find((s) => s.name === FINALIZE).wargs.test_commands, expected, FINALIZE);
   assert.equal(prIterateArgs.length, 1);
@@ -343,10 +343,10 @@ test('[test-commands] 単体起動の pr-iterate はテストを実行すると�
   const { calls, stages } = await runPrIterate({ nested: { caller: 'standalone', ...NESTED }, prior_devflow: PRIOR_FINAL_RED });
   const resolves = stages.filter((s) => s.name === TEST_COMMANDS);
   assert.equal(resolves.length, 1, stages.map((s) => s.name).join(', '));
-  assert.deepEqual(resolves[0].wargs, { worktree: PR_WT, base: 'main' });
+  assert.deepEqual(resolves[0].wargs, { plugin_root: '/plugin', worktree: PR_WT, base: 'main' });
   const labels = calls.map((c) => c.label);
   assert.ok(labels.indexOf('resolve-test-commands') < labels.indexOf('hold-test-run'), labels.join(', '));
-  assert.ok(calls.find((c) => c.label === 'hold-test-run').prompt.endsWith(`run-tests start ${PR_WT} --base origin/main --commands ${TEST_COMMANDS_FILE}`));
+  assert.ok(calls.find((c) => c.label === 'hold-test-run').prompt.endsWith(`/plugin/libexec/run-tests start ${PR_WT} --base origin/main --commands ${TEST_COMMANDS_FILE}`));
 });
 
 test('[test-commands] pr-iterate は test_commands を受け取ったら解決し直さず、テストを実行しない run では解決の工程を起動しない', async () => {
@@ -354,7 +354,7 @@ test('[test-commands] pr-iterate は test_commands を受け取ったら解決�
   const withArg = await runPrIterate({ nested: { caller: 'standalone', ...NESTED }, prior_devflow: PRIOR_FINAL_RED, test_commands: given });
   assert.deepEqual(withArg.stages.filter((s) => s.name === TEST_COMMANDS), []);
   assert.ok(!withArg.calls.some((c) => c.label.startsWith('resolve-test-commands')));
-  assert.ok(withArg.calls.find((c) => c.label === 'hold-test-run').prompt.endsWith(`run-tests start ${PR_WT} --base origin/main --commands ${given.commands_file}`));
+  assert.ok(withArg.calls.find((c) => c.label === 'hold-test-run').prompt.endsWith(`/plugin/libexec/run-tests start ${PR_WT} --base origin/main --commands ${given.commands_file}`));
 
   for (const args of [
     { nested: { caller: 'dev-flow', ...NESTED }, test_commands: given },
@@ -382,7 +382,7 @@ test('[test-commands] --write の中継が失敗・転写の取り違えをし�
   });
   assert.deepEqual(labels.filter((l) => l.startsWith('resolve-test-commands-write')), ['resolve-test-commands-write', 'resolve-test-commands-write.retry-1']);
   assert.equal(stages.find((s) => s.name === FINALIZE).wargs.test_commands.status, 'resolved');
-  assert.equal(lastLine('test#1'), `run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
+  assert.equal(lastLine('test#1'), `/plugin/libexec/run-tests start /tmp/wt --base origin/main --commands ${TEST_COMMANDS_FILE}`);
 });
 
 const WRITE_FAILURES = {

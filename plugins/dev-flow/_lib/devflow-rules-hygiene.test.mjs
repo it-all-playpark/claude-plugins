@@ -285,7 +285,7 @@ test('(n) 起動形と GitHub I/O の規範は rules にだけ置き、exec-prox
 test('(w) rules の exec-proxy 節の GitHub I/O の段落は適用範囲・許す network I/O の 2 つ・書き込み系 gh の置き場所・正当化の置き場所を書く', () => {
   const exec = (rulesSrc.split('\n## exec-proxy')[1] ?? '').split('\n## ')[0].replace(/\n>?\s*/g, '');
   const phrases = {
-    '(a) 適用範囲': '適用範囲は workflow の subagent が起動する `bin/` のスクリプト',
+    '(a) 適用範囲': '適用範囲は workflow の subagent が起動する `libexec/` のスクリプト',
     '(a) preflight は範囲の外': 'skill wrapper の preflight の `dev-flow-prerun`・`pr-iterate-prerun` は範囲の外',
     '(b) head sha に固定した読み取り GET の組': '最初に読んだ head sha に固定した読み取り GET の組（snapshot 1 枚と数える。失敗は error / ok:false に倒し成功を合成しない）',
     '(b) pr-push の push': '`pr-push` の push（`start` / `wait` / `stop` で切り離す',

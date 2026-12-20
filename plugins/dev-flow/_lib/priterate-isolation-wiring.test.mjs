@@ -25,7 +25,7 @@ const src = readFileSync(join(here, '..', '.claude/workflows/pr-iterate.js'), 'u
 // isolation 系 3 call と journal-log の応答だけを上書きする。isolation-cleanup の既定は null（fail-open 経路）、
 // pr-meta の既定は epoch なし（isoToken の PR 番号 fallback を見るため）。
 
-function makeSandbox({ isolationProbeResult, journalResult, isolationCleanupResult, prMetaResult, args = '5' } = {}) {
+function makeSandbox({ isolationProbeResult, journalResult, isolationCleanupResult, prMetaResult, args = { pr: 5 } } = {}) {
   const { ctx, calls } = makePrIterateSandbox({
     args,
     overrides: {
@@ -173,7 +173,7 @@ test('[isolation-wiring] isolation-cleanup が null（agent 失敗）でも fail
 
 // ---- (vi) written:false の throw メッセージ contract（識別子・startRef） ----
 
-test('[isolation-wiring] written:false の throw メッセージは pr-iterate-run / args(5) / EnterWorktree を含み dev-flow を指さない', async () => {
+test('[isolation-wiring] written:false の throw メッセージは pr-iterate-run / args（PR 番号と plugin_root）/ EnterWorktree を含み dev-flow を指さない', async () => {
   const { ctx, getReviewerCallCount, getFixCallCount, getIsolationProbeCallCount } = makeSandbox({
     isolationProbeResult: { written: false, error: 'Write denied by bg-isolation guard' },
   });
@@ -187,8 +187,8 @@ test('[isolation-wiring] written:false の throw メッセージは pr-iterate-r
   assert.match(message, /EnterWorktree/, 'throw メッセージに回避手順（EnterWorktree）の一部が含まれるべき');
   assert.match(
     message,
-    /Workflow\(\{ name: "dev-flow:pr-iterate-run", args: "5" \}\)/,
-    'throw メッセージの再実行手順は namespaced workflow 名 dev-flow:pr-iterate-run・PR 番号 args を指すべき（issue #455 / #828: 旧名・dev-flow 誤 workflow 名の再発防止）',
+    /Workflow\(\{ name: "dev-flow:pr-iterate-run", args: "\{ pr: 5, plugin_root: '\/plugin' \}" \}\)/,
+    'throw メッセージの再実行手順は namespaced workflow 名 dev-flow:pr-iterate-run・PR 番号と plugin_root の args を指すべき（issue #455 / #828: 旧名・dev-flow 誤 workflow 名の再発防止）',
   );
   assert.doesNotMatch(message, /name: "dev-flow"/, 'throw メッセージが誤って dev-flow を再起動先として指示してはいけない');
   assert.equal(getReviewerCallCount(), 0, 'written:false 検知後は pr-reviewer に到達しないべき');

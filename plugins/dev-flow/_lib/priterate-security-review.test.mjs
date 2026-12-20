@@ -53,7 +53,7 @@ const exempt = ({ prompt }) => securityScopeResponse({ target: false, head: secu
 const target = ({ prompt }) => securityScopeResponse({ target: true, head: securityScopeHeadOf(prompt) });
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-async function run({ overrides = {}, args = '5' } = {}) {
+async function run({ overrides = {}, args = { pr: 5 } } = {}) {
   const { ctx, calls, logs } = makePrIterateSandbox({ overrides, args });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assertNoCrash(error, 'security-review');
@@ -156,12 +156,12 @@ test('[security-review][A] security-scope#0 と security-scope#i は reviewer �
       // base は pulls の base.sha（更新時点の古い値）でなく、branch の今の tip を取る
       assert.ok(at(`security-pr-base#${n}`).endsWith(`\ngh api repos/acme/skills/git/ref/heads/main --jq '{baseRefOid: .object.sha}'`), `${name}: ${at(`security-pr-base#${n}`)}`);
       assert.ok(at(`security-pr-fetch#${n}`).endsWith('\ngit fetch origin main refs/pull/5/head'), `${name}: ${at(`security-pr-fetch#${n}`)}`);
-      // 最終行は `security-review-scope <wt> <40 桁 sha> <40 桁 sha> --save-diff`（手元の origin/<base>・HEAD を使わない）
-      assert.match(at(`security-scope#${n}`).split('\n').at(-1), /^security-review-scope \/tmp\/wt [0-9a-f]{40} [0-9a-f]{40} --save-diff$/, `${name}: security-scope#${n}`);
+      // 最終行は `/plugin/libexec/security-review-scope <wt> <40 桁 sha> <40 桁 sha> --save-diff`（手元の origin/<base>・HEAD を使わない）
+      assert.match(at(`security-scope#${n}`).split('\n').at(-1), /^\/plugin\/libexec\/security-review-scope \/tmp\/wt [0-9a-f]{40} [0-9a-f]{40} --save-diff$/, `${name}: security-scope#${n}`);
     }
-    assert.ok(at('security-scope#0').endsWith(`\nsecurity-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#0')}`);
-    assert.ok(at('security-scope#1').endsWith(`\nsecurity-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#1')}`);
-    assert.ok(at('security-scope#2').endsWith(`\nsecurity-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_B} --save-diff`), `${name}: 次の round は fix 後の head`);
+    assert.ok(at('security-scope#0').endsWith(`\n/plugin/libexec/security-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#0')}`);
+    assert.ok(at('security-scope#1').endsWith(`\n/plugin/libexec/security-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#1')}`);
+    assert.ok(at('security-scope#2').endsWith(`\n/plugin/libexec/security-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_B} --save-diff`), `${name}: 次の round は fix 後の head`);
   }
 });
 
@@ -574,9 +574,9 @@ test('[security-review][F] Codex 経路は prep・固定の codex exec・判定�
     assert.equal(c.model, null, `${c.label}: 品質ゲートの判定に model override を渡さない`);
   }
   assert.ok(calls.indexOf(prep) < calls.indexOf(r) && calls.indexOf(r) < calls.indexOf(v) && calls.indexOf(v) < calls.indexOf(iss), 'prep → 起動 → 判定 → 指摘の順');
-  assert.ok(prep.prompt.endsWith(`\nsecurity-review-codex-prep ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} 5`), prep.prompt);
-  assert.ok(v.prompt.endsWith(`\nsecurity-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD}`), v.prompt);
-  assert.ok(iss.prompt.endsWith(`\nsecurity-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} --issues`), iss.prompt);
+  assert.ok(prep.prompt.endsWith(`\n/plugin/libexec/security-review-codex-prep ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} 5`), prep.prompt);
+  assert.ok(v.prompt.endsWith(`\n/plugin/libexec/security-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD}`), v.prompt);
+  assert.ok(iss.prompt.endsWith(`\n/plugin/libexec/security-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} --issues`), iss.prompt);
   assert.ok(!r.prompt.includes('security-review-codex-result'), 'codex の出力を読んだ agent に判定を返させない');
   assert.ok(!v.prompt.includes('codex exec'), '判定の中継に codex を起動させない');
   const lines = r.prompt.split('\n');
@@ -631,8 +631,8 @@ test('[security-review][F] Codex の critical/major は fix に回し、次の r
     },
   });
   const [p1, p2] = calls.filter((c) => c.label.startsWith('security-codex-prep#'));
-  assert.ok(p1.prompt.endsWith(`\nsecurity-review-codex-prep ${dir1} ${SHA_A} 5`), p1.prompt);
-  assert.ok(p2.prompt.endsWith(`\nsecurity-review-codex-prep ${dir2} ${SHA_B} 5 --verify-from ${dir1}`), p2.prompt);
+  assert.ok(p1.prompt.endsWith(`\n/plugin/libexec/security-review-codex-prep ${dir1} ${SHA_A} 5`), p1.prompt);
+  assert.ok(p2.prompt.endsWith(`\n/plugin/libexec/security-review-codex-prep ${dir2} ${SHA_B} 5 --verify-from ${dir1}`), p2.prompt);
   assert.ok(calls.find((c) => c.label === 'security-review-codex#2').prompt.includes(`-o ${dir2}/result.json "`), 'round ごとに新しい保存先の result.json に書かせる');
   assert.ok(calls.find((c) => c.label === 'fix#1').prompt.includes('hardlink-write'), 'Codex の指摘を fix に渡す');
   assert.equal(result.status, 'lgtm');
@@ -728,7 +728,7 @@ const reviewRequestChanges = { decision: 'request-changes', issues: [{ severity:
 const pushedTo = (head) => ({ dirty: false, committed: false, pushed: false, head_sha: head });
 // parallel() 呼び出しごとに、その呼び出しで起動された agent の label を記録する（agent stub は呼び出し開始時に同期で
 // calls へ push するので、thunk を全部起動した直後の calls 差分が同じ parallel() で同時に起動された spawn になる）
-async function runWithGroups({ overrides = {}, args = '5' } = {}) {
+async function runWithGroups({ overrides = {}, args = { pr: 5 } } = {}) {
   const { ctx, calls } = makePrIterateSandbox({ overrides, args });
   const groups = [];
   ctx.parallel = async (fns) => {

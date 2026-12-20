@@ -406,7 +406,7 @@ test('[implementer] PR push 失敗 (#819/#823): pr#1 が failed_step:push を返
   assert.ok(result.issue_comment.includes(pushLog), `issue_comment に push log のパスが無い:\n${result.issue_comment}`);
   assert.equal(workflowCalls.length, 0, 'push 失敗後に nested pr-iterate が呼ばれた');
   const pr = calls.find((c) => c.label === 'pr#1');
-  assert.ok(pr.prompt.includes(`3. \`pr-push start ${pushLog}\``), `pr#1 の prompt が同じ push log を pr-push に渡していない:\n${pr.prompt.slice(0, 400)}`);
+  assert.ok(pr.prompt.includes(`3. \`/plugin/libexec/pr-push start ${pushLog}\``), `pr#1 の prompt が同じ push log を pr-push に渡していない:\n${pr.prompt.slice(0, 400)}`);
   const save = calls.find((c) => c.label === 'journal-log-failure');
   const payload = parseJournalHandoffPayload(save.prompt);
   assert.ok(payload.error_msg.includes(`step: push、reason: ${reason}、push 出力全文: ${pushLog}）`), `failure handoff の error_msg に push log のパスが無い: ${payload.error_msg}`);

@@ -945,8 +945,8 @@ cmd_name() {
   cd "$root" && claude --add-dir "$dir" ${ext:+--add-dir "$ext"} "/meeting-notes $dir --name-unresolved $note"
 }
 
-# name --set と同じ置き換えを、sandbox の外で動かしてよい形で行う (sandbox.excludedCommands に "meeting set-names *"
-# だけを登録する)。録音 DIR・cwd・notes_dir は sandbox から書けるので、そこに置かれたものに外の権限で書く先を
+# name --set と同じ置き換えを、sandbox の外で動かしてよい形で行う (sandbox.excludedCommands に
+# "<plugin の場所>/libexec/meeting set-names *" だけを登録する)。録音 DIR・cwd・notes_dir は sandbox から書けるので、そこに置かれたものに外の権限で書く先を
 # 決めさせない: root は notes_dir だけ ($PWD に落ちない)、output_dir はグローバルの skill-config だけから読み
 # (cwd や notes_dir の git root の skill-config.json は sandbox から書ける)、claude は起動しない。
 # 議事録と全文は書く前に symlink でなく realpath が notes_dir / output_dir の配下にあることを確かめる

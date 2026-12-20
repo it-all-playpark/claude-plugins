@@ -25,7 +25,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CLI = join(here, 'scripts', 'security-review-scope.mjs');
-const WRAPPER = join(here, '..', 'bin', 'security-review-scope');
+const WRAPPER = join(here, '..', 'libexec', 'security-review-scope');
 
 // 1 file の patch（mode 100644 の内容変更）
 function filePatch(path, { mode = '100644', added = 'new line' } = {}) {
@@ -426,28 +426,28 @@ test('[scope] --working-tree は merge-base と検証用の commit（untracked �
   assert.equal(repo.g('diff', '--cached', '--name-only'), '', '実 index に stage していない');
 });
 
-// 作業ツリーは自分で読まず、PATH 上の verify-snapshot が返した commit を読む（issue #1458）。stub の commit は HEAD の tree に
+// 作業ツリーは自分で読まず、verify-snapshot（テストは DEVFLOW_VERIFY_SNAPSHOT で stub に差し替える）が返した commit を読む（issue #1458）。stub の commit は HEAD の tree に
 // scripts/snap.sh を足したもので、作業ツリーにあるのは文書の変更だけ。
-test('[scope] --working-tree は PATH 上の verify-snapshot が返した commit の tree を判定し、作業ツリーにしかない変更は数えない', () => {
+test('[scope] --working-tree は verify-snapshot が返した commit の tree を判定し、作業ツリーにしかない変更は数えない', () => {
   const repo = makeRepo();
   repo.branch('wip');
   const stubBin = mkdtempSync(join(tmpdir(), 'scope-stub-'));
   const [commit] = execFileSync('bash', [join(here, 'test-helpers', 'verify-snapshot-stub.sh'), repo.dir, stubBin, 'scripts/snap.sh', 'echo hi\n'], { stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8').trim().split(' ');
   repo.write('docs/wt-only.md', 'x\n');
   repo.write('docs/wt-only-2.md', 'y\n');
-  const run = (path) => JSON.parse(execFileSync('bash', [WRAPPER, repo.dir, 'main', '--working-tree', '--save-diff'], { env: { ...process.env, PATH: path }, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8'));
-  const stubbed = run(`${stubBin}:${process.env.PATH}`);
+  const run = (stub) => JSON.parse(execFileSync('bash', [WRAPPER, repo.dir, 'main', '--working-tree', '--save-diff'], { env: { ...process.env, ...(stub ? { DEVFLOW_VERIFY_SNAPSHOT: stub } : {}) }, stdio: ['ignore', 'pipe', 'pipe'] }).toString('utf8'));
+  const stubbed = run(join(stubBin, 'verify-snapshot'));
   assert.deepEqual([stubbed.ok, stubbed.target, stubbed.reasons, stubbed.file_count], [true, true, ['not_allowlisted:1'], 1], JSON.stringify(stubbed));
   // 判定した diff は merge-base（main）と stub の commit の diff そのもの
   const expected = execFileSync('git', ['-C', repo.dir, ...SECURITY_SCOPE_GIT_CONFIG, 'diff', ...SECURITY_SCOPE_DIFF_ARGS, 'main', commit]).toString('utf8');
   assert.equal(readFileSync(stubbed.diff_path, 'utf8'), expected);
   assert.ok(expected.includes('scripts/snap.sh') && !expected.includes('wt-only'), expected);
   // stub を外すと作業ツリーの文書 2 件だけ（対象外）になる — 上の判定が stub の commit から来ていることの対照
-  const real = run(process.env.PATH);
+  const real = run(null);
   assert.deepEqual([real.ok, real.target, real.file_count], [true, false, 2], JSON.stringify(real));
   // verify-snapshot が失敗したら取得失敗（対象）
   writeFileSync(join(stubBin, 'verify-snapshot'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
-  const failed = run(`${stubBin}:${process.env.PATH}`);
+  const failed = run(join(stubBin, 'verify-snapshot'));
   assert.deepEqual([failed.ok, failed.target, failed.error], [false, true, 'git_failed'], JSON.stringify(failed));
 });
 

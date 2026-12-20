@@ -26,7 +26,7 @@
 （Phase 7 の `dep_graph.py` の stdout を mermaid のコードフェンスにそのまま載せる。agent issue が 1 本で依存も無いときは節ごと省く）
 
 ## Launch Order
-- 判定: `dev-flow-ready-set [--repo owner/repo] --with-in-flight <M1> <M2> ...`（ok / 失敗 → error と手動実行コマンド / Dry-run: 起票後に判定）
+- 判定: `<plugin_root>/libexec/dev-flow-ready-set [--repo owner/repo] --with-in-flight <M1> <M2> ...`（ok / 失敗 → error と手動実行コマンド / Dry-run: 起票後に判定）
 - 今すぐ別セッションで起動（issue ごとに 1 セッション。起動するのは人間が指示した issue・本数だけ）:
   - `/dev-flow <M1>` — #M1 タイトル — bg_command: `claude --bg "/dev-flow <M1>"`
 - 後の波:

@@ -403,6 +403,16 @@ classify_error() {
     fi
 }
 
+# 実行中の skill 名を置く session ごとのファイルのパス。書けない条件では空を返し、呼び出し側は追跡しない。
+# hook は sandbox 外で動くので、sandbox から書ける場所（/tmp・記録先）に置くと、残された symlink 経由で
+# 利用者のファイルを上書き・読み取りさせられる。Claude Code が plugin ごとに渡す、sandbox の書き込み
+# 許可に入らない CLAUDE_PLUGIN_DATA だけを使い、無いときに別の場所へ fallback しない。
+skill_ctx_file() {
+    local session_id="$1"
+    [[ -n "${CLAUDE_PLUGIN_DATA:-}" && -n "$session_id" ]] || return 0
+    printf '%s/skill-ctx/%s' "$CLAUDE_PLUGIN_DATA" "$session_id"
+}
+
 # Called from PostToolUseFailure hook — only fires on actual tool failures
 cmd_hook_capture() {
     local input
@@ -459,8 +469,9 @@ cmd_hook_capture() {
     # TTL (30 min) ガード: UserPromptSubmit hook (clear-skill-ctx) がクリアし損ねたケース
     # (skill が完了 log を呼ばずに死亡 等) でも誤帰属が無限に続かないよう保険を入れる。
     local active_skill=""
-    local state_file="/tmp/claude-skill-ctx-${session_id}"
-    if [[ -n "$session_id" && -f "$state_file" ]]; then
+    local state_file
+    state_file=$(skill_ctx_file "$session_id")
+    if [[ -n "$state_file" && -f "$state_file" ]]; then
         # stat の引数は GNU (Linux / Nix) と BSD (macOS) で非互換。GNU を先に試す。
         local file_mtime file_age
         file_mtime=$(stat -c %Y "$state_file" 2>/dev/null || stat -f %m "$state_file" 2>/dev/null || echo 0)
@@ -543,9 +554,14 @@ cmd_track_skill() {
     skill_name=$(echo "$input" | jq -r '.tool_input.skill // empty' 2>/dev/null) || return 0
     session_id=$(echo "$input" | jq -r '.session_id // empty' 2>/dev/null) || return 0
 
-    [[ -z "$skill_name" || -z "$session_id" ]] && return 0
+    local state_file
+    state_file=$(skill_ctx_file "$session_id")
+    [[ -z "$skill_name" || -z "$state_file" ]] && return 0
 
-    echo "$skill_name" > "/tmp/claude-skill-ctx-${session_id}"
+    mkdir -p "${state_file%/*}"
+    # 最後の prompt で Skill を使って終わった session の分は clear されずに残るので、ここで消す
+    find "${state_file%/*}" -type f -mtime +1 -delete 2>/dev/null || true
+    echo "$skill_name" > "$state_file"
 }
 
 # Clear active skill: called by UserPromptSubmit hook so a new prompt is not
@@ -554,9 +570,11 @@ cmd_clear_skill_ctx() {
     local input session_id
     input=$(cat)
     session_id=$(echo "$input" | jq -r '.session_id // empty' 2>/dev/null) || return 0
-    [[ -z "$session_id" ]] && return 0
+    local state_file
+    state_file=$(skill_ctx_file "$session_id")
+    [[ -z "$state_file" ]] && return 0
 
-    rm -f "/tmp/claude-skill-ctx-${session_id}"
+    rm -f -- "$state_file"
 }
 
 # ============================================================================
@@ -636,7 +654,10 @@ maybe_auto_prune() {
     if [[ -f "$stamp" && -n "$(find "$stamp" -mtime -1 2>/dev/null)" ]]; then
         return 0
     fi
-    touch "$stamp" 2>/dev/null || return 0
+    # 記録先は sandbox から書けるが、この hook は sandbox 外で動く。touch は symlink を辿って
+    # リンク先を作成・更新するので使わず、stamp の名前を消して排他作成（O_EXCL は辿らない）で作り直す。
+    rm -f -- "$stamp" 2>/dev/null || return 0
+    ( set -o noclobber; : > "$stamp" ) 2>/dev/null || return 0
 
     ( bash "${BASH_SOURCE[0]}" prune --days "$days" >/dev/null 2>&1 </dev/null & )
 }

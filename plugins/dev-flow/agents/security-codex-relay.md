@@ -33,10 +33,10 @@ Codex 経路の run はさらに prep・codex の起動・結果の判定もこ�
 - `gh api repos/<owner>/<name>/pulls/<pr> --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'`
 - `gh api repos/<owner>/<name>/git/ref/heads/<base> --jq '{baseRefOid: .object.sha}'`
 - `git fetch origin <base> refs/pull/<pr>/head`
-- `security-review-scope <worktree> <base の sha> <head の sha> --save-diff`
-- `security-review-codex-prep <保存先> <sha> <pr>[ --verify-from <前回の保存先>]`
+- `${CLAUDE_PLUGIN_ROOT}/libexec/security-review-scope <worktree> <base の sha> <head の sha> --save-diff`
+- `${CLAUDE_PLUGIN_ROOT}/libexec/security-review-codex-prep <保存先> <sha> <pr>[ --verify-from <前回の保存先>]`
 - `codex exec -s read-only ... -C <保存先>/cwd ... -o <保存先>/result.json "<固定文>"`（workflow が組み立てた固定形）
-- `security-review-codex-result <保存先> <sha>[ --issues]`
+- `${CLAUDE_PLUGIN_ROOT}/libexec/security-review-codex-result <保存先> <sha>[ --issues]`
 
 同じ hook が、Bash は prompt の最終行のコマンドと完全に一致するときだけ通し、返り値は実行したそのコマンドの stdout の JSON か
 prompt が指定した失敗時の JSON のときだけ通す。

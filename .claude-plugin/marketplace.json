@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "playpark-core",
-      "description": "Shared base for playpark plugins: _lib/common.sh, skill-retrospective journal telemetry, bin/journal",
+      "description": "Shared base for playpark plugins: _lib/common.sh, skill-retrospective journal telemetry, libexec/journal",
       "source": "./plugins/playpark-core",
       "author": { "name": "playpark LLC", "url": "https://www.playpark.co.jp/" }
     },

@@ -59,7 +59,7 @@ test('[devflow-security-review] (a)(g) nested pr-iterate には Diff triage の�
   const { calls } = await run({ iterate: { status: 'lgtm', fixes_applied: 0, security_review: sr('cleared', { critical: 0 }) } });
   const scope = calls.find((c) => c.label === 'security-scope');
   assert.equal(scope.agentType, 'dev-flow:dev-runner-haiku-ro');
-  assert.ok(scope.prompt.endsWith('\nsecurity-review-scope /tmp/wt origin/main --working-tree'), scope.prompt);
+  assert.ok(scope.prompt.endsWith('\n/plugin/libexec/security-review-scope /tmp/wt origin/main --working-tree'), scope.prompt);
 });
 
 test('[devflow-security-review] (b) 対象の run で pr-iterate が clear にしないまま終われば、どの status でも security_review_unresolved で HOLD', async () => {

@@ -1,6 +1,6 @@
 # notes.json の書き方
 
-`repo-dashboard bundle` が検証する形（外れると exit 2 で全項目の誤りを返す）:
+`<plugin_root>/libexec/repo-dashboard bundle` が検証する形（外れると exit 2 で全項目の誤りを返す）:
 
 ```json
 {
@@ -16,7 +16,7 @@
 
 ## 根拠
 
-`repo-dashboard collect` の要点（stdout）だけを使う。要点に無い目標・期限・担当・理由を足さない。
+`<plugin_root>/libexec/repo-dashboard collect` の要点（stdout）だけを使う。要点に無い目標・期限・担当・理由を足さない。
 数字を書くときは要点の数字をそのまま使う（ページの KPI と食い違うと読み手はどちらも信じなくなる）。
 
 ## headline

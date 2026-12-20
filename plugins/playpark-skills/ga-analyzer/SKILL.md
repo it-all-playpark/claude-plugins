@@ -23,10 +23,10 @@ GA4 Data APIでアクセス解析データを取得し、企業サイト/LP向�
 
 ## Data Fetching
 
-`ga-analyzer-fetch --help` で全オプション確認可能。基本コマンド:
+`${CLAUDE_PLUGIN_ROOT}/libexec/ga-analyzer-fetch --help` で全オプション確認可能。基本コマンド:
 
 ```bash
-ga-analyzer-fetch \
+${CLAUDE_PLUGIN_ROOT}/libexec/ga-analyzer-fetch \
   --property-id PROPERTY_ID \
   --oauth-client ~/.config/ga4/client_secret.json \
   --output ga_report.json
@@ -47,5 +47,5 @@ Markdownレポートは以下の構成で生成:
 ## Resources
 
 - `scripts/ga_fetch.py`: GA4データ取得（OAuth/SA両対応）
-- `references/setup_guide.md`: API初期設定手順（OAuth推奨）
+- `references/setup_guide.md`: API初期設定手順（OAuth推奨）。中の `<plugin_root>` はこの plugin の場所（`${CLAUDE_PLUGIN_ROOT}`）
 - `references/metrics_guide.md`: メトリクス解釈・ベンチマーク・改善ポイント

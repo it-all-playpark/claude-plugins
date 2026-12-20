@@ -53,18 +53,18 @@ effort: medium
    止める条件を集める。足りないものだけをユーザーに聞く。シートの ID は URL の `/d/` と `/edit` の間
 2. spec を一時ファイルに書いて検証する:
    ```bash
-   reply-watch-spec check spec.json
+   ${CLAUDE_PLUGIN_ROOT}/libexec/reply-watch-spec check spec.json
    ```
    exit 2 なら出た誤りを直して繰り返す
 3. 一度 `run` の手順で今の状態を読み、読めること（メールボックスの一致・シートの権限）を確かめる。
    読めなければ定期タスクにしない
 4. ユーザーに、見張る先・頻度（既定: 平日 9〜19 時に毎時）・期限・止める条件を見せ、OK を取る
-5. OK をもらったら、`reply-watch-spec prompt spec.json` の出力をそのまま指示文にして定期タスクを作る。
+5. OK をもらったら、`${CLAUDE_PLUGIN_ROOT}/libexec/reply-watch-spec prompt spec.json` の出力をそのまま指示文にして定期タスクを作る。
    前回までに知らせたものを次の回が見られるよう、実行のたびに同じセッションへ戻る形（persistent session）にする
 
 ## run
 
-spec を `reply-watch-spec check` に通してから始める（定期タスクの指示文が書き換わっていても、誤った spec では読まない）。
+spec を `${CLAUDE_PLUGIN_ROOT}/libexec/reply-watch-spec check` に通してから始める（定期タスクの指示文が書き換わっていても、誤った spec では読まない）。
 
 1. **期限**: 今日（Asia/Tokyo）が `until` を過ぎていたら、何も読まずに「期限が来たので止める」と知らせて止める
 2. **Gmail**（`gmail` があるとき）:

@@ -21,7 +21,7 @@
 - **英語**: 実質 280 文字
 - **日本語**: 実質 ~120 字 + URL(23) + ハッシュタグ
 - **目安**: 本文100字 + URL + ハッシュタグ2-3個で **270 以下**
-- **検証**: `sns-announce-check-length --platform x "<text>"`（`unicodedata.east_asian_width` で計測。`wc -m` は使わない）
+- **検証**: `<plugin_root>/libexec/sns-announce-check-length --platform x "<text>"`（`unicodedata.east_asian_width` で計測。`wc -m` は使わない）
 
 ### LinkedIn
 - **上限**: 1,300文字（言語問わず）
@@ -38,7 +38,7 @@
 
 ### Bluesky
 - **上限**: 300文字（素の文字数。URL も短縮されない）
-- **検証**: `sns-announce-check-length --platform bluesky "<text>"`
+- **検証**: `<plugin_root>/libexec/sns-announce-check-length --platform bluesky "<text>"`
 - **特徴**: ATプロトコル、ハッシュタグは控えめに
 
 ### Threads

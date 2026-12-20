@@ -162,17 +162,17 @@ test('[devflow-skill-wrapper] needs_clarification 節に clarify_questions の�
 });
 
 // (m) issue #868: deps install は prerun（repo の任意コードを実行しない）の子ではなく、wrapper が別の Bash 呼び出しで
-//     `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` として回し、その stdout を setup に渡す。
+//     `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` として回し、その stdout を setup に渡す。
 //     needs_clarification の再起動でも同じ段を通す（prerun 出力は deps / epoch_end を持たない）。
 test('[devflow-skill-wrapper] deps install は手順4 の別 Bash 呼び出し（ensure-worktree-deps --setup）で回し、その stdout を setup に渡す', () => {
-  const cmd = 'ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json';
+  const cmd = '${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json';
   const step4 = src.slice(src.indexOf('4. **deps install**'), src.indexOf('5. **Workflow 起動**'));
   assert.ok(step4.includes(cmd), `dev-flow/SKILL.md 手順4 に \`${cmd}\` が無い`);
   assert.ok(step4.includes('別の'), 'dev-flow/SKILL.md 手順4 に「手順2 とは別の Bash 呼び出し」の指示が無い');
   const step5 = src.slice(src.indexOf('5. **Workflow 起動**'));
   assert.ok(step5.includes('setup: <手順4の'), 'dev-flow/SKILL.md 手順5 の setup が手順4 の stdout になっていない');
   const section = src.slice(src.indexOf('## needs_clarification'));
-  assert.ok(section.includes('ensure-worktree-deps --setup'), 'needs_clarification 節の再起動手順に deps 段（手順4）が無い');
+  assert.ok(section.includes('${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup'), 'needs_clarification 節の再起動手順に deps 段（手順4）が無い');
 });
 
 // (n) issue #898: Jev の要否・効かないときの挙動・設定方法を、作者環境（jev-broker / Keychain）に依らず書く。

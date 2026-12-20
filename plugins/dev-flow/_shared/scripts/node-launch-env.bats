@@ -6,7 +6,7 @@ bats_require_minimum_version 1.5.0
 # stdout の JSON と一致しなくなる（security-codex-relay の返り値が hook に拒否され、security review が判定不能で止まる）。
 # 本物の node の stderr は OS と sandbox しだいなので、PATH の先頭に置いた偽の node が受け取った環境を JSON で返す形で確かめる。
 
-BIN_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/bin"
+BIN_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/libexec"
 
 setup() {
     FAKE="$BATS_TEST_TMPDIR/fake-bin"

@@ -96,7 +96,7 @@ test('buildJournalHandoffPayload creates compact handoff JSON', () => {
   );
 });
 
-test('buildJournalHandoffPayload includes repo and pr_number top-level between issue and journal_sh', () => {
+test('buildJournalHandoffPayload includes repo and pr_number top-level between issue and telemetry', () => {
   const payload = buildJournalHandoffPayload({
     skill: 'dev-flow',
     outcome: 'success',

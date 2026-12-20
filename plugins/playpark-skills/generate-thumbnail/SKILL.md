@@ -16,7 +16,7 @@ model: haiku
 Generate blog thumbnail from MDX frontmatter via Codex CLI built-in `image_gen` tool (gpt-image-2). API キー不要、Codex サブスクリプションの usage limit を消費する。
 
 ```bash
-generate-thumbnail content/blog/<file>.mdx --optimize
+${CLAUDE_PLUGIN_ROOT}/libexec/generate-thumbnail content/blog/<file>.mdx --optimize
 ```
 
 Options: `--optimize` converts to WebP and deletes original PNG.

@@ -7,7 +7,7 @@ bats_require_minimum_version 1.5.0
 # ここは CLI の配線: 保存先の result.json を読み、判定（自由文なし）と --issues（指摘の本文）を返し、読めない・schema に合わない
 # 結果は ok:false・cleared:false にすること。
 
-BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/bin/security-review-codex-result"
+BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/libexec/security-review-codex-result"
 HEAD_SHA="$(printf 'a%.0s' {1..40})"
 
 setup() {

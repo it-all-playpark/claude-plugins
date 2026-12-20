@@ -38,7 +38,7 @@ gh は REST の `gh api` だけを使う。GraphQL や `gh issue` / `gh pr` が�
 
 | Step | Action | Complete When |
 |------|--------|---------------|
-| 1 | 集める: `issue-triage collect` | `triage.json` と要点が出た |
+| 1 | 集める: `${CLAUDE_PLUGIN_ROOT}/libexec/issue-triage collect` | `triage.json` と要点が出た |
 | 2 | コードと突き合わせて判定する | 各 issue に判定・根拠・確度が付いた |
 | 3 | 整理の案と着手順を出す | レポートをユーザーに見せた |
 | 4 | OK をもらった操作だけ GitHub に書く | 書いた結果を一覧で報告した |
@@ -46,7 +46,7 @@ gh は REST の `gh api` だけを使う。GraphQL や `gh issue` / `gh pr` が�
 ## Step 1: 集める
 
 ```bash
-issue-triage collect --out "${TMPDIR:-/tmp}/issue-triage" [--repo owner/repo] [--label NAME] [--limit N]
+${CLAUDE_PLUGIN_ROOT}/libexec/issue-triage collect --out "${TMPDIR:-/tmp}/issue-triage" [--repo owner/repo] [--label NAME] [--limit N]
 ```
 
 stdout の要点は「merge 済み PR が参照している（解消済みの候補）」「open PR が参照している（進行中）」「ラベルが無い」
@@ -88,7 +88,7 @@ stdout の要点は「merge 済み PR が参照している（解消済みの候
 1. **集計**: 判定ごとの件数と、突き合わせなかった件数
 2. **一覧の表**: `| # | タイトル | 判定 | 確度 | 根拠 |`。根拠は 1 行で、`file:line` か PR 番号を必ず入れる
 3. **着手順**: `valid` を、影響（壊れている・売上や登録に効く・他の issue を止めている）と準備（受け入れ条件があるか）で並べた上位 5 件。
-   受け入れ条件は本文を一時ファイルに書いて `ac-lint <file>` で確かめ、`non_compliant` なら「/dev-flow の前に AC を足す」と添える
+   受け入れ条件は本文を一時ファイルに書いて `${CLAUDE_PLUGIN_ROOT}/libexec/ac-lint <file>` で確かめ、`non_compliant` なら「/dev-flow の前に AC を足す」と添える
 4. **整理の案**（番号付き。ユーザーが番号で選べるようにする）:
    - ラベルの追加: repo に**既にある**ラベルからだけ選ぶ（`triage.json` の `labels`）。ラベルは新しく作らない
    - コメント: `resolved` / `false_positive` / `duplicate` / `blocked` に根拠を残す

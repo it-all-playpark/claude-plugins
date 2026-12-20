@@ -22,7 +22,7 @@
 // --no-color --no-ext-diff --no-textconv --text --src-prefix=a/ --dst-prefix=b/）で、ファイル一覧は同じ引数に
 // `--name-only -z` を足して取る。repo の設定（color.ui / diff.external / textconv / binary 属性 / noprefix）で
 // diff の見え方が変わると、許可リストに当たる見た目のまま中身を隠せるため、引数で全部打ち消す。
-// 取得は `_lib/scripts/security-review-scope.mjs`（bin/ の bare 名 `security-review-scope`）が行い、本ファイルは
+// 取得は `_lib/scripts/security-review-scope.mjs`（plugin の `libexec/security-review-scope`）が行い、本ファイルは
 // 取得結果の判定だけを持つ。
 
 export const SECURITY_SCOPE_DIFF_ARGS = ['--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--text', '--src-prefix=a/', '--dst-prefix=b/'];

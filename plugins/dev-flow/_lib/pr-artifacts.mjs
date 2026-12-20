@@ -746,7 +746,7 @@ export function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
 // 絶対パスへの Write 可否しか見ない）ため、resume や直接起動で cwd が共有 checkout のまま渡ってくると
 // 無関係な変更を commit・push しうる（issue #700）。よって手順 0 として `git rev-parse --abbrev-ref HEAD` を
 // branch と照合し、不一致なら git add 等を実行せず failed_step:"commit" で中断する。
-// push は lock 待ちと pre-push hook を含めて Bash 1 回の上限（600 秒）を超えうるので、`pr-push start <log>`（plugin bin/）で
+// push は lock 待ちと pre-push hook を含めて Bash 1 回の上限（600 秒）を超えうるので、`pr-push start <log>`（plugin の libexec/）で
 // 切り離して起動し、`pr-push wait <log> --wait-sec <PR_PUSH_WAIT_SEC>` で待つ。bare `git push` にしない: pre-push hook の出力は
 // Bash tool の出力上限を超えると途中で切れ、hook の最終行と git の `failed to push` 行が agent から見えない。pr-push は
 // push を `git push origin HEAD`（upstream を `.git/config` に書かない）で行い、出力全文を `.devflow-tmp/push-output.log` に
@@ -757,11 +757,11 @@ export function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
 // 手順 3 には push を行う git コマンドを literal で書かない: 括弧書きの説明に実行可能な形で書くと、haiku が
 // pr-push の代わりにそれを叩き、log も結果の JSON も残らない（issue #852）。
 // 最初の wait で終わらない push（status:"running"）は proxy がそこで返し、workflow が wait の spawn を繰り返す（prPhaseJob）。
-// PR 作成の stage（手順 1 と回収コマンドで共有）。作業ツリー全体の stage は `devflow-stage`（plugin bin/。規則は
+// PR 作成の stage（手順 1 と回収コマンドで共有）。作業ツリー全体の stage は `devflow-stage`（plugin の libexec/。規則は
 // _shared/scripts/devflow-stage.sh）だけで行う: run の scratch（`.devflow-tmp/`）と、ブランチの付け替えで消せなかった残骸の
 // 一覧のパスを index から外す。検証用の commit（verify-snapshot commit）も同じスクリプトで作るので、判定が見た tree と
 // commit する tree が同じになる。git の add を直接書かない — 規則が 2 か所になり、残骸が PR に commit される。
-export const PR_STAGE_COMMANDS = ['devflow-stage'];
+export const prStageCommands = (pluginRoot) => [`${pluginRoot}/libexec/devflow-stage`];
 export const PR_PUSH_LOG_NAME = 'push-output.log';
 // wait 1 回の待機秒数（1 回の Bash に収まる値）と、最初の wait を含む待機の累計の上限（秒）。上限まで待っても終わらない
 // push は止めて pr_phase_failed にする。lock の待ち上限（pr-push.sh の PR_PUSH_LOCK_WAIT_SECONDS）はこの半分で、残りを push 自体に充てる。
@@ -828,7 +828,7 @@ export function prLabelCommand({ repo, label, prNumber = '<N>' }) {
 
 // label（issue #861）: ci の AC（repo の ci_verify で CI の check が判定する AC）がある run だけ ci_verify.label を渡し、
 // PR 作成時に付ける（CI はこのラベルで対象 job を回す）。null なら --label を付けない。
-export function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, prBody, label = null }) {
+export function prPhasePrompt({ pluginRoot, wt, base, branch, repo, issue, commitMessage, prBody, label = null }) {
   const msgFile = `${wt}/.devflow-tmp/commit-msg.txt`;
   const bodyFile = `${wt}/.devflow-tmp/pr-body.md`;
   const pushLog = prPushLogPath(wt);
@@ -845,9 +845,9 @@ export function prPhasePrompt({ wt, base, branch, repo, issue, commitMessage, pr
     + `git add 等の後続手順を一切実行せず、failed_step:"commit"、failure_reason に \`"cwd branch mismatch: expected ${branch}, got <rev-parse の実際の出力>"\` を入れて中断する`
     + `（pr_url は空文字、pr_number は 0、committed は false、head_sha は空文字）。\n`
     + `一致したら以下を順に bare 単文で実行せよ${PR_BARE_NOTE}。手順 1〜4 のいずれかが失敗（exit 非0）したら**そこで中断**し、後続の手順を実行せず、failed_step にその手順名（1〜2 → "commit"、3 → "push"、4 → "pr-create"）、failure_reason に失敗したコマンドの stderr 末尾 1〜3 行を**一字一句そのまま**（要約・言い換え禁止。手順 3 は手順 3 の指示に従う）入れて返す。中断時は pr_url は空文字、pr_number は 0、committed は手順 2 が成功済みなら true・それ以外は false、head_sha は committed が true なら手順 6 の \`git rev-parse HEAD\` だけを実行してその stdout・それ以外は空文字:\n`
-    + `1. ${PR_STAGE_COMMANDS.map((c) => `\`${c}\``).join(' → ')}（作業ツリーの変更を stage し、run の一時ファイル置き場を stage から外す。git の add を直接実行しない。失敗は failed_step:"commit" で中断）\n`
+    + `1. ${prStageCommands(pluginRoot).map((c) => `\`${c}\``).join(' → ')}（作業ツリーの変更を stage し、run の一時ファイル置き場を stage から外す。git の add を直接実行しない。失敗は failed_step:"commit" で中断）\n`
     + `2. \`git commit -F ${msgFile}\`（exit 非0 かつ stdout/stderr に "nothing to commit" があれば commit 済みとして続行。それ以外の失敗は failed_step:"commit" で中断）\n`
-    + `3. \`pr-push start ${pushLog}\` → \`pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}\` の順に 1 回ずつ実行する（push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない。`
+    + `3. \`${pluginRoot}/libexec/pr-push start ${pushLog}\` → \`${pluginRoot}/libexec/pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}\` の順に 1 回ずつ実行する（push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない。`
     + `どちらも stdout は JSON 1 行。どちらも Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない。`
     + `最後に実行したコマンド（start の status が running でなければ start、それ以外は wait）の stdout の JSON を、キーの追加・削除・値の書き換えをせず push_result に入れる。`
     + `Bash の timeout に達した・stdout に JSON 1 行が無いときだけは ${JSON.stringify(prPushNoResult(pushLog))} を一字一句そのまま push_result に入れる。`
@@ -891,19 +891,19 @@ function prPushNoResult(pushLog) {
 }
 
 function prPushCommandPrompt(command, noJson) {
-  return `次のコマンドを bare 単文${PR_BARE_NOTE}で 1 回だけ実行し、**stdout の JSON 1 行だけ** を verbatim で返せ（キーの追加・削除・値の書き換えをしない）。`
+  return `次のコマンドを一字一句そのままの単文${PR_BARE_NOTE}で 1 回だけ実行し、**stdout の JSON 1 行だけ** を verbatim で返せ（キーの追加・削除・値の書き換えをしない）。`
     + `Bash tool の \`timeout: 600000\` を指定し、\`run_in_background\` は使わない（禁止）。再実行しない。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、${noJson} を一字一句そのまま返せ:\n`
     + command;
 }
 
-export function prPushWaitPrompt(wt) {
+export function prPushWaitPrompt(pluginRoot, wt) {
   const pushLog = prPushLogPath(wt);
-  return prPushCommandPrompt(`pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}`, JSON.stringify(prPushNoResult(pushLog)));
+  return prPushCommandPrompt(`${pluginRoot}/libexec/pr-push wait ${pushLog} --wait-sec ${PR_PUSH_WAIT_SEC}`, JSON.stringify(prPushNoResult(pushLog)));
 }
 
-export function prPushStopPrompt(wt) {
-  return prPushCommandPrompt(`pr-push stop ${prPushLogPath(wt)}`, '{"ok":false,"error":"pr-push did not return JSON"}');
+export function prPushStopPrompt(pluginRoot, wt) {
+  return prPushCommandPrompt(`${pluginRoot}/libexec/pr-push stop ${prPushLogPath(wt)}`, '{"ok":false,"error":"pr-push did not return JSON"}');
 }
 
 // wait の spawn で push が終わった run の PR 作成（pr#<issue>.create）。本文は最初の spawn が保存済みで、
@@ -926,7 +926,7 @@ export function prCreatePrompt({ wt, base, branch, repo, issue, commitMessage, l
  *   - 待機の累計が PR_PUSH_MAX_WAIT_SEC に達した: stop を呼び、failed_step:"push" を返す。
  *   - 結果が読めない（null・schema に合わない応答・proxy の固定 JSON）: push がまだ走っているかもしれないので stop を呼ぶ。
  *   - spawn の throw: stop を呼んで投げ直す（runTestsJob と同じ。throw の扱いは呼び出し側が持つ）。
- * @param {{wt: string, issue: number|string, label?: string, prompt: string, createPrompt: string, schema: object,
+ * @param {{pluginRoot: string, wt: string, issue: number|string, label?: string, prompt: string, createPrompt: string, schema: object,
  *   waitJob: Function, spawn: (prompt: string, opts: object) => Promise<unknown>,
  *   spawnStop: (prompt: string, opts: object) => Promise<unknown>}} opts
  *   label: spawn の label の頭（既定 `pr#<issue>`。pre-push hook の失敗を差し戻した後のやり直しは別の label で呼ぶ）/
@@ -934,8 +934,8 @@ export function prCreatePrompt({ wt, base, branch, repo, issue, commitMessage, l
  *   / spawn: stop 以外の spawn / spawnStop: stop の spawn（throw しない経路を渡す）
  * @returns {Promise<object|null>} null は `pr#<issue>` か `.create` が null を返したとき（呼び出し側の need が abort にする）
  */
-export async function prPhaseJob({ wt, issue, label = `pr#${issue}`, prompt, createPrompt, schema, waitJob, spawn, spawnStop }) {
-  const stop = () => spawnStop(prPushStopPrompt(wt), { schema: PR_PUSH_STOP_SCHEMA, label: `${label}.stop` });
+export async function prPhaseJob({ pluginRoot, wt, issue, label = `pr#${issue}`, prompt, createPrompt, schema, waitJob, spawn, spawnStop }) {
+  const stop = () => spawnStop(prPushStopPrompt(pluginRoot, wt), { schema: PR_PUSH_STOP_SCHEMA, label: `${label}.stop` });
   try {
     const first = await spawn(prompt, { schema, label });
     if (first == null) {
@@ -951,7 +951,7 @@ export async function prPhaseJob({ wt, issue, label = `pr#${issue}`, prompt, cre
     }
     const res = await waitJob({
       start: pushed,
-      wait: (k) => spawn(prPushWaitPrompt(wt), { schema: PR_PUSH_RESULT_SCHEMA, label: `${label}.wait-${k}` }),
+      wait: (k) => spawn(prPushWaitPrompt(pluginRoot, wt), { schema: PR_PUSH_RESULT_SCHEMA, label: `${label}.wait-${k}` }),
       // 最初の wait は `pr#<issue>` の中で済んでいる
       maxPolls: Math.ceil(PR_PUSH_MAX_WAIT_SEC / PR_PUSH_WAIT_SEC) - 1,
       schema: PR_PUSH_RESULT_SCHEMA,
@@ -1032,10 +1032,10 @@ export function prPhaseFailure(pr, { pushLog } = {}) {
 // push.default に依らず同名 branch へ届く（人間の端末でも同じ形で通る）。
 // `<N>` は PR 作成（gh api の POST）の応答の number。prNumber は PR を作成済みで label の付与に失敗した run だけが渡し、
 // PR 作成を省いてその番号への label の付与から始める（作り直すと同じ branch の PR が既にあって失敗する）。
-export function prPhaseRecoveryCommands({ committed, failedStep, base, branch, repo, commitMessage, label = null, prNumber = null }) {
+export function prPhaseRecoveryCommands({ pluginRoot, committed, failedStep, base, branch, repo, commitMessage, label = null, prNumber = null }) {
   if (prNumber) return [prLabelCommand({ repo, label, prNumber }), `/pr-iterate ${prNumber}`].filter(Boolean);
   const cmds = [];
-  if (committed !== true) cmds.push(...PR_STAGE_COMMANDS, 'git commit -F .devflow-tmp/commit-msg.txt');
+  if (committed !== true) cmds.push(...prStageCommands(pluginRoot), 'git commit -F .devflow-tmp/commit-msg.txt');
   if (committed !== true || failedStep !== 'pr-create') cmds.push('git push origin HEAD');
   cmds.push(prCreateCommand({ wt: '', base, branch, repo, commitMessage }));
   const labelCommand = prLabelCommand({ repo, label });

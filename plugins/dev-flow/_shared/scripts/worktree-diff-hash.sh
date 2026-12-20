@@ -3,7 +3,7 @@
 # base tree と比較して一致するか JSON 1 行で出力する。
 #
 # 用途: dev-flow の staged-only handoff 検出（issue #215）。
-# 作業ツリーは自分で読まず、PATH 上の `verify-snapshot commit` が作る commit の tree を使う（ほかの判定・テストと同じ
+# 作業ツリーは自分で読まず、`libexec/verify-snapshot commit` が作る commit の tree を使う（ほかの判定・テストと同じ
 # tree を見る。作り方と理由は verify-snapshot.sh）。実 index・working tree は変更しない。
 #
 # 使い方: worktree-diff-hash.sh <worktree-path> <base-ref>
@@ -39,7 +39,7 @@ fi
 # Tree OID of the verify snapshot
 # ============================================================================
 
-snapshot=$(verify-snapshot commit "$wt")
+snapshot=$("${DEVFLOW_VERIFY_SNAPSHOT:-$(dirname "${BASH_SOURCE[0]}")/../../libexec/verify-snapshot}" commit "$wt")
 tree=$(jq -er '.tree | select(type == "string" and length > 0)' <<< "$snapshot")
 
 # base ref の tree OID を取得（^{tree} で確実に tree オブジェクトを参照）

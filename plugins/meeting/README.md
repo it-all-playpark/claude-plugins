@@ -24,8 +24,9 @@ meeting-rec (Swift)                        transcribe.py                      /m
 ## セットアップ
 
 1. plugin を入れる: `/plugin install meeting@playpark`
-2. `meeting setup` を実行する: Claude Code に「`meeting setup` を実行して」と頼む（plugin の `bin/` は Claude Code の
-   Bash の PATH に入る）か、ターミナルで `bash "<plugin の install 先>/bin/meeting" setup` を実行する
+2. setup を実行する: Claude Code に「meeting plugin の `libexec/meeting setup` を実行して」と頼むか、ターミナルで
+   `bash "<plugin の install 先>/libexec/meeting" setup` を実行する（setup が `~/.local/bin/meeting` に symlink を張るので、
+   以後の `meeting <サブコマンド>` はターミナルからそのまま使える）
 
 `meeting setup` は次を順に行う。何度実行してもよく、済んでいる手順は飛ばす:
 
@@ -193,16 +194,19 @@ meeting ls
 ```
 
 Claude Code の sandbox を使っている場合、名前の後入れ（`/meeting-notes --name-unresolved`）は Bash の
-`meeting set-names <DIR> "話者A=田中,..."` で議事録と全文を書き換える。保存先を sandbox の書き込み許可に入れる代わりに、
+`<plugin の場所>/libexec/meeting set-names <DIR> "話者A=田中,..."` で議事録と全文を書き換える。保存先を sandbox の書き込み許可に入れる代わりに、
 このコマンドだけを sandbox の外で動かす:
 
 ```json
 {
   "sandbox": {
-    "excludedCommands": ["meeting set-names *"]
+    "excludedCommands": ["<plugin の場所>/libexec/meeting set-names *"]
   }
 }
 ```
+
+`<plugin の場所>` は meeting plugin を install した場所の絶対パスに置き換える（`/meeting-notes` はこの絶対パスで実行するので、
+名前だけの `meeting set-names *` は一致しない）。plugin を更新して場所が変わったら入れ直す。
 
 `meeting set-names` は sandbox から書ける場所（録音 DIR・cwd・議事録）に置かれたものに書き込み先を決めさせない:
 

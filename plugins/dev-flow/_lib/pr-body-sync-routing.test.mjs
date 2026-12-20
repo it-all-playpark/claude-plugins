@@ -28,8 +28,8 @@ async function run(overrides = {}, { judgement = {}, result: iterate = {} } = {}
   return { result, calls };
 }
 
-const FACTS_CMD = '`merge-tier-facts --worktree /tmp/wt --base origin/main --pr 1 --issue 1`';
-const CLOSES_CHECK = '`pr-closes-check --pr 1 --issue 1`';
+const FACTS_CMD = '`/plugin/libexec/merge-tier-facts --worktree /tmp/wt --base origin/main --pr 1 --issue 1`';
+const CLOSES_CHECK = '`/plugin/libexec/pr-closes-check --pr 1 --issue 1`';
 const closesMissing = { 'merge-tier-facts': mergeTierFacts({ closes: false }) };
 
 // prompt に verbatim で埋めた PR 本文。

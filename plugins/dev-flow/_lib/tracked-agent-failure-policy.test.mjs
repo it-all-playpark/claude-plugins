@@ -520,14 +520,14 @@ const PR_B8 = {
 };
 
 async function runPrIterateBaseline(config) {
-  const { ctx, calls } = makePrIterateSandbox({ args: '5', overrides: config.overrides });
+  const { ctx, calls } = makePrIterateSandbox({ args: { pr: 5 }, overrides: config.overrides });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   return { result, error, calls };
 }
 
 async function runPrIterateThrow(config, label) {
   const overrides = { ...(config.overrides ?? {}), [label]: THROW };
-  const { ctx, calls } = makePrIterateSandbox({ args: '5', overrides });
+  const { ctx, calls } = makePrIterateSandbox({ args: { pr: 5 }, overrides });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   return { result, error, calls };
 }
@@ -689,7 +689,7 @@ test("pr-iterate.js baseline に 'pr-meta' / 'isolation-probe' が含まれる�
 
 // ── fail-closed（throw ではない）行: isolation-probe が written:false を返す ──
 test("pr-iterate.js: isolation-probe が {written:false} を返すと throw し message に isoWt（pr-meta の cwd）を含む", async () => {
-  const { ctx } = makePrIterateSandbox({ args: '5', overrides: { 'isolation-probe': { written: false, error: 'x' } } });
+  const { ctx } = makePrIterateSandbox({ args: { pr: 5 }, overrides: { 'isolation-probe': { written: false, error: 'x' } } });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assert.equal(result, null, 'isolation-probe written:false は run を abort させるべき');
   assert.ok(error, 'isolation-probe written:false は throw するべき');

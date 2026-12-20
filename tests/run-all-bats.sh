@@ -30,7 +30,7 @@
 #       - a changed path is under `tests/` or `fixtures/`
 #       - a changed path is not `.mjs` / `.js` / `.md` (shell, bats, json, ...)
 #       - a changed `.mjs` / `.js` / `.md` basename appears in a shell-side
-#         file (`*.sh`, `bin/**`, `hooks/**`; `*.bats` excluded), since those
+#         file (`*.sh`, `libexec/**`, `hooks/**`; `*.bats` excluded), since those
 #         call scripts by name and their own bats would not mention it.
 #         Lines starting with `#` (leading whitespace ignored) are left out of
 #         this shell-side match, so a mention only in comments doesn't force
@@ -62,10 +62,6 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# plugin install 時と同じ bin/ 解決環境を再現する（cross-plugin の _lib/common.sh
-# locator が PATH 上の bin/journal をアンカーに解決するため、単体実行でも前置が必要）。
-export PATH="$REPO_ROOT/plugins/playpark-core/bin:$REPO_ROOT/plugins/dev-flow/bin:$PATH"
 
 STRICT=false
 if [[ "${1:-}" == "--strict" ]]; then
@@ -137,7 +133,7 @@ select_by_changed_files() {
             -type d \( -name ".git" -o -name "node_modules" \
                     -o -path "*/.claude/worktrees" \) -prune -o \
             -type f ! -name "*.bats" \
-            \( -name "*.sh" -o -path "*/bin/*" -o -path "*/hooks/*" \) -print | sort
+            \( -name "*.sh" -o -path "*/libexec/*" -o -path "*/hooks/*" \) -print | sort
     )
 
     local base hit f body

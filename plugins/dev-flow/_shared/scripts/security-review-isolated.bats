@@ -8,7 +8,7 @@ bats_require_minimum_version 1.5.0
 # claude の stub は起動時の cwd・argv・stdin（prompt）と、prompt の diff_path が起動時に読めたかを記録し、
 # CLAUDE_STUB_RESPONSE の内容を stdout に出す。
 
-BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/bin/security-review-isolated"
+BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/libexec/security-review-isolated"
 
 setup() {
     ORIGIN="$BATS_TEST_TMPDIR/origin.git"

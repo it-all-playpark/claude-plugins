@@ -42,8 +42,8 @@ for (const fileName of TARGETS) {
   test(`[exec-proxy-argv-contract] ${fileName} enumerates the forbidden argv rewrites`, () => {
     const { source, path } = loadAgent(fileName);
     for (const needle of [
-      'which による絶対パス解決',
-      '絶対パスへの書き換え',
+      'bare 名への短縮',
+      '別のパスへの書き換え',
       '変数代入の前置',
       'cd X &&',
     ]) {

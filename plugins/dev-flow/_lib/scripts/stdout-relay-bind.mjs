@@ -5,7 +5,7 @@
 // 中継が誘導されて件数ごと整った status:'passed' を返しても、workflow の事後の検査では止められないので、workflow が書いた
 // prompt と harness が記録した実行結果を正にする:
 //   - Bash: command が prompt（computed task の枠の後）の最終行（harness の 2 字下げを外したもの）と完全に一致し、
-//     その行の先頭トークンが check-ci のときだけ通す
+//     その行の先頭トークンがこの plugin の `${CLAUDE_PLUGIN_ROOT}/libexec/check-ci` のときだけ通す
 //   - StructuredOutput: 入力がキー stdout だけを持ち、その値が、直前にそのコマンドを実行した Bash の実 stdout の 1 行目と
 //     一字一句一致する文字列か、空文字（中継が stdout を返せないときの固定の値。Bash を実行していなくてよい）のときだけ通す。
 //     正規化・部分一致・JSON としての同値判定をしない（中継に object を組み立て直させると、キーの追加・欠落・型の違いで
@@ -119,7 +119,10 @@ try {
 
 const prompt = promptCommand(entries)
 if (prompt.error) deny(prompt.error)
-if (!prompt.command.startsWith('check-ci ')) deny('workflow の prompt のコマンドが check-ci でない')
+// 先頭トークンはこの plugin の libexec/check-ci の絶対パス（hook の env の CLAUDE_PLUGIN_ROOT）と完全に一致するものだけ
+const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT
+if (typeof pluginRoot !== 'string' || !pluginRoot.startsWith('/')) deny('plugin の場所が分からない')
+if (!prompt.command.startsWith(`${pluginRoot}/libexec/check-ci `)) deny('workflow の prompt のコマンドが check-ci でない')
 
 if (tool === 'Bash') {
   // 一致するコマンドでも sandbox の外では実行させない（PR の指示を受けた中継が sandbox を外せてしまう）

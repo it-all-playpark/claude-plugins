@@ -112,15 +112,15 @@ export function mergeableCheckPrompt({ pr, repo }) {
 
 /**
  * conflict-resolve#i の prompt。fetch と push は agent の bare 単文、merge・判定・解消は conflict-autoresolve が行う。
- * @param {{pr: number|string, wt: string, base: string, pushSteps: string}} p
+ * @param {{pluginRoot: string, pr: number|string, wt: string, base: string, pushSteps: string}} p
  *   wt: PR branch を checkout 済みの worktree の絶対パス / base: base branch 名 / pushSteps: pr-push の start / wait の手順と規約（push_result の返し方を含む）
  * @returns {string}
  */
-export function conflictResolvePrompt({ pr, wt, base, pushSteps }) {
+export function conflictResolvePrompt({ pluginRoot, pr, wt, base, pushSteps }) {
   return `## Objective\nPR #${pr} の branch に base branch（\`${base}\`）を merge し、conflict が機械的に解ける型だけなら決定論スクリプトで解消して push する。\n\n`
-    + `## Steps\n以下を順に bare 単文（先頭トークンが git、conflict-autoresolve または pr-push。cd 前置・bash 前置・環境変数代入前置・&& 連結禁止）で実行せよ:\n`
+    + `## Steps\n以下を順に単文（先頭トークンが git か、手順に書いた conflict-autoresolve・pr-push の絶対パス。cd 前置・bash 前置・環境変数代入前置・&& 連結禁止）で実行せよ:\n`
     + `1. \`git fetch origin ${base}\` を実行する。失敗したら fetched:false, pushed:false として手順 2・3 を実行せずに返す。\n`
-    + `2. \`conflict-autoresolve --worktree ${wt} --base-ref origin/${base}\` を実行し、stdout の JSON 1 行を一字一句そのまま result に入れる（要約・整形・フィールドの追加と削除は禁止）。\n`
+    + `2. \`${pluginRoot}/libexec/conflict-autoresolve --worktree ${wt} --base-ref origin/${base}\` を実行し、stdout の JSON 1 行を一字一句そのまま result に入れる（要約・整形・フィールドの追加と削除は禁止）。\n`
     + `3. result.status が "resolved" のときだけ ${pushSteps}`
     + `push_result の status が "passed" なら pushed:true、それ以外は pushed:false。resolved 以外は push せず pushed:false（push_result はキーごと省く）。\n`
     + `merge・衝突の解消・\`git merge --abort\` を自分で行わない（スクリプトが行う）。ファイルを編集しない。\n\n`
