@@ -128,12 +128,36 @@ test('[D1][AC-3] fix applied:true + commit-ensure dirty:false -> commit-ensure#1
     `commit-ensure#1 の add は新規行のパスだけを stage する ${ADD_NEW_PATHS} だけ: ${gitCmds.join(' | ')}`);
   assert.deepEqual(gitCmds.filter((c) => c.includes(' push')), [], `commit-ensure#1 の push は pr-push だけで行う: ${gitCmds.join(' | ')}`);
   assert.ok(
-    commitEnsurePrompt.includes('`git -C /tmp/wt rev-list "origin/feature/x"..HEAD --count`'),
+    commitEnsurePrompt.includes("`git -C /tmp/wt rev-list 'origin/feature/x..HEAD' --count`"),
     `commit-ensure#1 の push 済み判定は origin/<head_ref> と比べるべき: ${gitCmds.join(' | ')}`,
   );
 
   assert.equal(result?.status, 'lgtm', `result.status は lgtm であるべきだが '${result?.status}' だった`);
   assert.equal(result?.fix_uncommitted_recovered, 0, `fix_uncommitted_recovered は 0 であるべきだが ${result?.fix_uncommitted_recovered} だった`);
+});
+
+test('[D1b] commit-ensure の push 済み判定は、コマンド置換や引用符を含む head_ref をシェルに評価させず 1 つの引数で渡す', async () => {
+  const headRef = `x"$(echo\${IFS}INJECTED)\`echo\${IFS}INJECTED\`'$(echo\${IFS}INJECTED)'`;
+  execFileSync('git', ['check-ref-format', '--branch', headRef], { stdio: 'ignore' });
+  const agentCalls = [];
+  const majorIssue = { severity: 'major', topic: 't1', file: 'a.ts', description: 'd1', suggestion: 's1' };
+  const reviewerStub = (label) => (label === 'review#1'
+    ? { decision: 'request-changes', issues: [majorIssue], summary: 'ng' }
+    : { decision: 'approve', issues: [], summary: 'ok' });
+  const { rounds } = buildAgentStub({ reviewerStub, agentCalls });
+  const { ctx } = makePrIterateSandbox({
+    rounds, calls: agentCalls,
+    args: { pr: 5, nested: { caller: 'dev-flow', cwd: '/tmp/wt', head_ref: headRef, base_ref: 'main', repo: 'acme/skills' } },
+  });
+  const { error } = await runPrIterate(ctx);
+  assertNoCrash(error);
+  if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
+
+  const prompt = agentCalls.find((c) => c.label === 'commit-ensure#1')?.prompt ?? '';
+  const command = stepLine(prompt, 4).match(/^`(git .*)` を実行する。/)?.[1];
+  assert.ok(command, `手順 4 のコマンドを取り出せない: ${stepLine(prompt, 4)}`);
+  const argv = execFileSync('sh', ['-c', `git() { printf '%s\\n' "$@"; }\n${command}`], { encoding: 'utf8' });
+  assert.deepEqual(argv.trimEnd().split('\n'), ['-C', '/tmp/wt', 'rev-list', `origin/${headRef}..HEAD`, '--count']);
 });
 
 // ---- D2 [AC-3 回収]: commit-ensure が dirty:true+committed+pushed -> 継続して lgtm、回収カウンタ加算 ----
