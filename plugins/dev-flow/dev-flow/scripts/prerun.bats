@@ -1227,6 +1227,21 @@ track_symlink() {
     [ "$(cat "$victim/prerun-setup.json")" = "keep" ]
 }
 
+@test "(16j) symlink 検査の前に起点検証で止まる既存 worktree でも、symlink の .devflow-tmp を辿って消さない" {
+    local victim="$BATS_TEST_TMPDIR/victim-dir"
+    mkdir -p "$victim"
+    printf 'keep\n' >"$victim/prerun-setup.json"
+    cd "$ROOT"
+    git worktree add -q --no-track -b feature/issue-1 "$WT" origin/main
+    ln -s "$victim" "$WT/.devflow-tmp"
+    git -C "$WT" add -f .devflow-tmp
+    git -C "$WT" commit -q -m "track a symlink"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "reused" and (.worktree_error | test("origin/main"))'
+    [ "$(cat "$victim/prerun-setup.json")" = "keep" ]
+}
+
 # ---- (17) plugin_commit（issue #785）----
 
 @test "(17a) link mode: plugin_commit は plugin root を含む checkout の HEAD 先頭 12 桁" {

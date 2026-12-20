@@ -13,15 +13,15 @@
 #   1. 入力に `issue-intent-judge` が無い → 無出力 exit 0（他の agent・メイン session の高速経路）
 #   2. JSON として読み、`agent_type` が `dev-flow:issue-intent-judge` でない（無い・他の agent）→ 無出力 exit 0
 #   3. ここから先は判定役。判定できない入力（JSON が読めない・tool_input が無い・path が文字列でない・
-#      realpath が失敗する・存在しないパス）は deny
+#      存在しないパス）は deny
 #   4. Read 以外（Grep / Glob）は deny（判定役の tools にも無い）
-#   5. Read の file_path の realpath が、入力の cwd（dev-flow の worktree）の `.devflow-tmp/issue-intent-state.md` の
-#      realpath と同じファイル（[[ -ef ]]。firmlink・大文字小文字の別表記に依らない）のときだけ通す。
+#   5. Read の file_path が `/.devflow-tmp/issue-intent-state.md` で終わって `..` を含まず、入力の cwd（dev-flow の
+#      worktree）の同じ相対パスと同じファイル（[[ -ef ]]。親ディレクトリの symlink・firmlink に依らない）のときだけ通す。
 #      state file の場所は prerun（dev-flow/scripts/prerun.sh の --state-file）が決める固定の相対パスで、
 #      hook は prompt を読めないので、この場所との一致で「渡した state file」を判定する
 #
 # fail-closed: exit 2 以外の非 0 終了は tool を通すので、判定役の判定中に想定外で終わったら
-# EXIT trap が deny を出して exit 0 にする。外部コマンドは jq / realpath / grep だけに絞る。
+# EXIT trap が deny を出して exit 0 にする。外部コマンドは jq / grep だけに絞る。
 # hook は deny を出力するだけで、ファイルの変更・プロセス操作・外部送信をしない。抜け道（環境変数・フラグ）は作らない。
 # deny の理由に入力のパスを埋め込まない（判定役の session に入力由来の文字列を返さない）。
 
@@ -84,21 +84,13 @@ CWD=$(read_str '.cwd') || emit_deny "cwd を読めない"
 TARGET=$(read_str '.tool_input.file_path') || emit_deny "file_path を読めない"
 [[ -n $TARGET ]] || emit_deny "対象パスが無い"
 
-# 存在するパスの realpath。存在しないパス・realpath の失敗は失敗で返す（GNU realpath は末尾の要素が無くても成功するので先に -e を見る）
-resolve() {
-  local p="$1" r
-  [[ -e $p ]] || return 1
-  r=$(realpath -- "$p" 2>/dev/null) || return 1
-  [[ $r == /* && -e $r ]] || return 1
-  printf '%s' "$r"
-}
-
 [[ $TARGET == /* ]] || TARGET="$CWD/$TARGET"
 
-STATE_REAL=$(resolve "$CWD/$STATE_FILE_REL") || emit_deny "state file が無いか realpath を取れない"
-TARGET_REAL=$(resolve "$TARGET") || emit_deny "対象パスが存在しないか realpath を取れない"
+# 末尾が state file の相対パスで `..` を含まない表記だけを受ける（別名の symlink と、`..` の畳み方が Read と異なる表記を受け取らない）
+[[ $TARGET == */"$STATE_FILE_REL" && $TARGET != */../* ]] || emit_deny "対象パスが state file の表記でない"
 
-[[ -f $TARGET_REAL && $TARGET_REAL -ef $STATE_REAL ]] || emit_deny "対象パスが state file でない"
+# 解決先を文字列に取り出さずに比べる（command substitution は名前の末尾の改行を落とし、別のファイルと取り違える）
+[[ -f $TARGET && $TARGET -ef "$CWD/$STATE_FILE_REL" ]] || emit_deny "対象パスが state file でないか、state file が無い"
 
 DECIDED=1
 exit 0

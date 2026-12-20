@@ -49,8 +49,13 @@ printf 'issue body\n' >"${WT}/.devflow-tmp/issue-body.md"
 printf 'project rules\n' >"${WT}/CLAUDE.md"
 printf 'secret\n' >"${WORKDIR}/outside.txt"
 
-# state file を指す symlink・state file と同じ名前の別ファイル・親を symlink 経由で書いた表記
+# state file を指す symlink・名前の末尾に改行が付いた別ファイルとそれを指す symlink・state file と同じ名前の別ファイル・親を symlink 経由で書いた表記
 ln -s "$STATE" "${WT}/sub/link-to-state"
+printf 'attacker\n' >"${STATE}"$'\n'
+ln -s "${STATE}"$'\n' "${WT}/sub/link-to-newline"
+mkdir -p "${WT}/sub/.devflow-tmp"
+ln -s "${WT}/.claude" "${WT}/sub/dirlink"
+printf 'attacker\n' >"${WT}/sub/${STATE_REL}"
 mkdir -p "${WORKDIR}/other/.devflow-tmp"
 printf 'other state\n' >"${WORKDIR}/other/${STATE_REL}"
 ln -s "$WORKDIR" "${WORKDIR}/alias"
@@ -61,12 +66,10 @@ mkdir -p "${WT_EMPTY}/.devflow-tmp"
 printf 'x\n' >"${WT_EMPTY}/CLAUDE.md"
 
 # 失敗する外部コマンドの stub
-STUB_REALPATH="${WORKDIR}/stub-realpath"
 STUB_JQ="${WORKDIR}/stub-jq"
-mkdir -p "$STUB_REALPATH" "$STUB_JQ"
-printf '#!/bin/sh\nexit 1\n' >"${STUB_REALPATH}/realpath"
+mkdir -p "$STUB_JQ"
 printf '#!/bin/sh\nexit 1\n' >"${STUB_JQ}/jq"
-chmod +x "${STUB_REALPATH}/realpath" "${STUB_JQ}/jq"
+chmod +x "${STUB_JQ}/jq"
 
 PASS=0
 FAIL=0
@@ -131,13 +134,15 @@ run_tool "state file を絶対パスで Read" silent "$AGENT" Read "$(read_input
 run_tool "state file を offset / limit 付きで Read" silent "$AGENT" Read "$(jq -cn --arg p "$STATE" '{file_path:$p, offset:2000, limit:2000}')"
 run_tool "state file を cwd からの相対パスで Read" silent "$AGENT" Read "$(read_input "$STATE_REL")"
 run_tool "親を symlink 経由で書いた state file" silent "$AGENT" Read "$(read_input "${WORKDIR}/alias/wt/${STATE_REL}")"
-run_tool "state file を指す symlink" silent "$AGENT" Read "$(read_input "${WT}/sub/link-to-state")"
 
 echo "[state file 以外 — deny + exit 0]"
 run_tool "worktree の CLAUDE.md" deny "$AGENT" Read "$(read_input "${WT}/CLAUDE.md")"
 run_tool "同じ .devflow-tmp の issue-body.md" deny "$AGENT" Read "$(read_input "${WT}/.devflow-tmp/issue-body.md")"
 run_tool "worktree の外のファイル" deny "$AGENT" Read "$(read_input "${WORKDIR}/outside.txt")"
 run_tool "別の worktree の同じ名前の state file" deny "$AGENT" Read "$(read_input "${WORKDIR}/other/${STATE_REL}")"
+run_tool "state file を指す別名の symlink" deny "$AGENT" Read "$(read_input "${WT}/sub/link-to-state")"
+run_tool "名前の末尾に改行が付いた別ファイルを指す symlink" deny "$AGENT" Read "$(read_input "${WT}/sub/link-to-newline")"
+run_tool "symlink の後の .. で state file に届く表記（字句で畳むと別ファイル）" deny "$AGENT" Read "$(read_input "${WT}/sub/dirlink/../${STATE_REL}")"
 run_tool ".. で外へ出る表記" deny "$AGENT" Read "$(read_input "${WT}/.devflow-tmp/../CLAUDE.md")"
 run_tool ".devflow-tmp ディレクトリ自身" deny "$AGENT" Read "$(read_input "${WT}/.devflow-tmp")"
 run_tool "存在しないパス" deny "$AGENT" Read "$(read_input "${WT}/.devflow-tmp/missing.md")"
@@ -155,7 +160,6 @@ run_tool "Read: file_path が改行を含む" deny "$AGENT" Read "$(jq -cn --arg
 run_tool "対象外の tool 名" deny "$AGENT" Write "$(read_input "$STATE")"
 run_raw "cwd が無い" deny "$(jq -cn --arg a "$AGENT" --arg p "$STATE" '{agent_type:$a, tool_name:"Read", tool_input:{file_path:$p}}')"
 run_tool "cwd が存在しない" deny "$AGENT" Read "$(read_input "$STATE")" "${WORKDIR}/no-such-wt"
-run_raw "realpath コマンドが失敗する" deny "$(jq -cn --arg a "$AGENT" --arg cwd "$WT" --arg p "$STATE" '{agent_type:$a, cwd:$cwd, tool_name:"Read", tool_input:{file_path:$p}}')" "$STUB_REALPATH"
 run_raw "jq が失敗する" deny "$(jq -cn --arg a "$AGENT" --arg cwd "$WT" --arg p "$STATE" '{agent_type:$a, cwd:$cwd, tool_name:"Read", tool_input:{file_path:$p}}')" "$STUB_JQ"
 
 echo ""
