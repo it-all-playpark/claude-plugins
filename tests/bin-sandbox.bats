@@ -12,7 +12,14 @@ setup() {
 
 # <plugin_dir> の libexec/ と bin-sandbox.tsv のずれ・書式の誤りを 1 行ずつ出す。ずれが無ければ 0
 bin_sandbox_errors() {
-    local dir="$1" tsv="$1/bin-sandbox.tsv" errs=0 listed actual
+    local dir="$1" tsv="$1/bin-sandbox.tsv" errs=0 listed actual p
+    # 中身・ファイル名を出力するので、repo の外を指しうる symlink は読まずに落とす
+    for p in "$dir" "$dir/libexec" "$tsv"; do
+        if [ -L "$p" ]; then
+            echo "$p: symlink は使えない"
+            return 1
+        fi
+    done
     if [ ! -f "$tsv" ]; then
         echo "$dir: bin-sandbox.tsv がない"
         return 1
@@ -96,4 +103,25 @@ bin_sandbox_errors() {
     printf 'a\tinside\tok\nb\toutside\tok\n' >"$d/bin-sandbox.tsv"
     run bin_sandbox_errors "$d"
     [ "$status" -eq 0 ]
+}
+
+@test "fixture: plugin・libexec/・bin-sandbox.tsv が symlink なら、リンク先を出力せずに落とす" {
+    outside="$BATS_TEST_TMPDIR/outside"
+    mkdir -p "$outside/libexec"
+    touch "$outside/libexec/SECRET"
+    printf 'SECRET\n' >"$outside/bin-sandbox.tsv"
+
+    mkdir -p "$BATS_TEST_TMPDIR/tsv/libexec" "$BATS_TEST_TMPDIR/libexec"
+    ln -s "$outside/bin-sandbox.tsv" "$BATS_TEST_TMPDIR/tsv/bin-sandbox.tsv"
+    printf 'a\tinside\tok\n' >"$BATS_TEST_TMPDIR/libexec/bin-sandbox.tsv"
+    ln -s "$outside/libexec" "$BATS_TEST_TMPDIR/libexec/libexec"
+    ln -s "$outside" "$BATS_TEST_TMPDIR/plugin"
+
+    for d in tsv libexec plugin; do
+        run bin_sandbox_errors "$BATS_TEST_TMPDIR/$d"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"symlink は使えない"* ]]
+        [[ "$output" != *SECRET* ]]
+    done
 }

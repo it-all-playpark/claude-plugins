@@ -14,10 +14,10 @@
 // 対象外: 人が読む説明（README.md）・dev-flow の pipeline の説明文書（plugins/dev-flow/dev-flow/references/。workflow の
 // 動きを説明する文書で、実行させる文は workflow の prompt が持つ）・テスト（*.test.* / *.bats / test-helpers / tests /
 // fixtures）・実行物そのもの（libexec/）・生成コピー（_lib/core/）・分類表（bin-sandbox.tsv）。引数を伴わない名前だけの
-// 言及は実行させる文とみなさない。symlink は辿らない（一致した行を出力するので、リンク先が repo の外だとその中身が
-// ログに流れる。repo の中を指すリンクの先は、実体の場所で走査される）。
+// 言及は実行させる文とみなさない。symlink は辿らない（repo の中を指すリンクの先は、実体の場所で走査される）。
 //
-// stdout に `<path>:<line>: <行>` を 1 件 1 行で出し、1 件でもあれば exit 1。
+// stdout に `<path>:<line>` を 1 件 1 行で出し、1 件でもあれば exit 1。行の中身は出さない（PR が置いたリンク等で repo の外の
+// ファイルを読んでも、その中身がテストのログに流れない）。
 
 import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
@@ -89,9 +89,7 @@ export function scan(root) {
   const names = libexecNames(root);
   return walk(join(root, 'plugins')).flatMap((file) => {
     if (!/\.(md|js|mjs|sh)$/.test(file) || relative(root, file).startsWith(DESCRIPTIVE_DOCS)) return [];
-    const text = readFileSync(file, 'utf8');
-    const lines = text.split('\n');
-    return bareExecLines(file, text, names).map((n) => `${relative(root, file)}:${n}: ${lines[n - 1].trim().slice(0, 200)}`);
+    return bareExecLines(file, readFileSync(file, 'utf8'), names).map((n) => `${relative(root, file)}:${n}`);
   });
 }
 

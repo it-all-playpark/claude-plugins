@@ -63,7 +63,7 @@ EOF
     [ -z "$output" ]
 }
 
-@test "fixture: SKILL.md・agent・references・workflow の prompt・script の bare 名の実行を、場所を出して落とす" {
+@test "fixture: SKILL.md・agent・references・workflow の prompt・script の bare 名の実行を、行の中身を出さず場所だけ出して落とす" {
     make_fixture
     cat > "$F/plugins/p/skill/SKILL.md" <<'EOF'
 ---
@@ -89,15 +89,14 @@ EOF
     run --separate-stderr node "$SCAN" --root "$F"
     echo "$output"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"plugins/p/skill/SKILL.md:5:"* ]]
-    [[ "$output" == *"plugins/p/skill/SKILL.md:8:"* ]]
-    [[ "$output" == *"plugins/p/agents/runner.md:1:"* ]]
-    [[ "$output" == *"plugins/p/skill/references/flow.md:1:"* ]]
-    [[ "$output" == *"plugins/p/_lib/prompt.mjs:1:"* ]]
-    [[ "$output" == *"plugins/p/.claude/workflows/flow.js:1:"* ]]
-    [[ "$output" == *"plugins/p/scripts/my-tool.sh:2:"* ]]
-    [[ "$output" == *"plugins/p/scripts/my-tool.sh:3:"* ]]
-    [ "$(printf '%s\n' "$output" | wc -l | tr -d ' ')" = "8" ]
+    [ "$(printf '%s\n' "$output" | LC_ALL=C sort)" = "plugins/p/.claude/workflows/flow.js:1
+plugins/p/_lib/prompt.mjs:1
+plugins/p/agents/runner.md:1
+plugins/p/scripts/my-tool.sh:2
+plugins/p/scripts/my-tool.sh:3
+plugins/p/skill/SKILL.md:5
+plugins/p/skill/SKILL.md:8
+plugins/p/skill/references/flow.md:1" ]
 }
 
 @test "fixture: symlink のファイル・ディレクトリは辿らず、リンク先の行を出力しない" {
