@@ -12,7 +12,6 @@
 #   GH_STUB_STDERR  あれば中身を stderr に出す
 #   GH_STUB_EXIT    終了コード（既定 0）
 #   GH_STUB_FAIL_PATH  あれば、この正規表現に当たる path の GET だけを失敗（exit 1・stderr に HTTP 500）にする
-# issue の bodyText / bodyHTML（GitHub の描画結果）は、無ければ body と同じ（すべて画面に見える本文）とみなす。
 # view の値の逆写像: mergeable MERGEABLE / CONFLICTING / それ以外 → true / false / null、statusCheckRollup が配列でなければ
 # check_runs にそのまま載せる（gh-rest.sh が形の不正として失敗する）。2 page 目以降は空を返す。
 
@@ -74,7 +73,6 @@ jq -c --arg path "$2" '
       elif $path | test("/issues/[0-9]+$") then
         {number: ($path | capture("/issues/(?<n>[0-9]+)$").n | tonumber),
          html_url: (.url // null), title: (.title // null), body: (if has("body") then .body else "" end),
-         body_text: (.bodyText // .body // ""), body_html: (.bodyHTML // .body // ""),
          state: ((.state // "OPEN") | lower), labels: (.labels // []), assignees: (.assignees // []),
          milestone: (.milestone // null), user: (.author // null), updated_at: (.updatedAt // null)}
       else error("gh-rest-stub: unexpected path " + $path) end' <<<"$view"

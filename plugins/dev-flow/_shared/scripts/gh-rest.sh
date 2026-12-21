@@ -13,10 +13,9 @@
 #
 # pr-view の field: url, title, body, state, mergedAt, headRefName, baseRefName, headRefOid, baseRefOid, mergeable,
 #   mergeStateStatus, statusCheckRollup, comments, commits, files, additions, deletions
-# issue-view の field: url, title, body, bodyText, bodyHTML, state, labels, comments, assignees, milestone, author, updatedAt
+# issue-view の field: url, title, body, state, labels, comments, assignees, milestone, author, updatedAt
 #
 # 写像:
-#   bodyText / bodyHTML issue の本文を GitHub が描画した文と HTML（media type full+json の body_text / body_html。指定したときだけ読む）
 #   state            REST state + merged_at → OPEN / CLOSED / MERGED（issue は OPEN / CLOSED）
 #   mergeable        true / false / null → MERGEABLE / CONFLICTING / UNKNOWN
 #   mergeStateStatus mergeable_state を大文字に（dirty → DIRTY。null は UNKNOWN）
@@ -50,7 +49,7 @@ fail() {
 command -v jq >/dev/null 2>&1 || { echo "gh-rest: jq is required" >&2; exit 127; }
 
 PR_FIELDS=" url title body state mergedAt headRefName baseRefName headRefOid baseRefOid mergeable mergeStateStatus statusCheckRollup comments commits files additions deletions "
-ISSUE_FIELDS=" url title body bodyText bodyHTML state labels comments assignees milestone author updatedAt "
+ISSUE_FIELDS=" url title body state labels comments assignees milestone author updatedAt "
 # 1 つの配列を読む page 数の上限（100 件 × 50）。超えたら切らずに失敗にする
 MAX_PAGES=50
 
@@ -93,10 +92,10 @@ for name in main base_ref check_runs statuses workflow_runs comments commits fil
     printf 'null\n' >"$TMP/$name.json"
 done
 
-# get <path> <出力ファイル> [<Accept の media type>]: GET を 1 回。失敗は gh の stderr を理由に exit 1
+# get <path> <出力ファイル>: GET を 1 回。失敗は gh の stderr を理由に exit 1
 get() {
     local out
-    if ! out="$(gh_stdout api "$1" ${3:+-H "Accept: $3"})"; then
+    if ! out="$(gh_stdout api "$1")"; then
         fail "gh api $1 failed: $(printf '%s' "$out" | head -3 | tr '\n' ' ')"
     fi
     printf '%s\n' "$out" >"$2"
@@ -123,9 +122,7 @@ get_pages() {
 }
 
 if [[ "$MODE" == "issue-view" ]]; then
-    accept=""
-    if want bodyText || want bodyHTML; then accept="application/vnd.github.full+json"; fi
-    get "${API_REPO}/issues/${NUMBER}" "$TMP/main.json" "$accept"
+    get "${API_REPO}/issues/${NUMBER}" "$TMP/main.json"
     jq -e 'type == "object" and (.number | type) == "number"' "$TMP/main.json" >/dev/null 2>&1 \
         || fail "gh api ${API_REPO}/issues/${NUMBER} returned an unexpected shape"
     if want comments; then
@@ -133,7 +130,7 @@ if [[ "$MODE" == "issue-view" ]]; then
     fi
     jq -c --arg fields "$FIELDS" --slurpfile comments "$TMP/comments.json" '
         def user: if type == "object" then {login: (.login // "")} else null end;
-        {url: .html_url, title, body: (.body // ""), bodyText: .body_text, bodyHTML: .body_html,
+        {url: .html_url, title, body: (.body // ""),
          state: ((.state // "") | ascii_upcase),
          labels: [(.labels // [])[] | if type == "string" then {name: .} else {name, description: (.description // ""), color: (.color // "")} end],
          assignees: [(.assignees // [])[] | user],

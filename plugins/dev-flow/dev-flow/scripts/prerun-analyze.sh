@@ -10,7 +10,7 @@
 #
 # Usage: prerun-analyze.sh --issue <N> [--repo <owner/name>] [--body-file <path>] [--comments-file <path>]
 #
-# --body-file: issue 本文の全文（analyze-issue が GitHub の画面に出ない部分を除いたもの）をこのパスに書く（書けなければ ok:false）。本文は stdout の JSON に載せない —
+# --body-file: issue 本文の全文を byte 一致でこのパスに書く（書けなければ ok:false）。本文は stdout の JSON に載せない —
 # stdout は wrapper の LLM が Workflow の args へ書き写す setup に入るので、載せると LLM に issue を転写させることになる。
 # --comments-file: 実装役が読む comment の書き先。実装役に渡す comment がある issue でだけ書く（指定が無い・書けなければ
 # ok:false）。中身は権限のある投稿者の comment（dev-flow の目印付きを除く）の author・author_association・created_at・

@@ -214,7 +214,7 @@ BODY-ONLY-MARKER" "[$(comment mallory NONE 'COMMENT-ONLY-MARKER')]"
     fixture "$WORK/i.json" "feat: x" "$AC_BODY"
     run_analyze "$WORK/i.json" --repo acme/skills
     [ "$status" -eq 0 ]
-    grep -qx -- 'api repos/acme/skills/issues/7 -H Accept: application/vnd.github.full+json' "$GH_LOG"
+    grep -qx -- 'api repos/acme/skills/issues/7' "$GH_LOG"
 }
 
 @test "gh 到達不能 -> ok:false + reason（exit 0）" {
@@ -594,14 +594,6 @@ path_without_node() {
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == true and .acceptance_criteria == ["AC one", "AC two"]'
     echo "$output" | jq -e '.uncertain == []'
-}
-
-@test "HTML コメントのある本文は、除くための node が無ければ本文を書かずに ok:false" {
-    fixture "$WORK/i.json" "feat: add button" "$AC_BODY"$'\n''<!-- HIDDEN -->'
-    PATH="$(path_without_node)" run_analyze "$WORK/i.json" --body-file "$WORK/issue-body.md"
-    [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.ok == false and (.reason | test("node not installed"))'
-    [ ! -e "$WORK/issue-body.md" ]
 }
 
 # ---- 引数 ----

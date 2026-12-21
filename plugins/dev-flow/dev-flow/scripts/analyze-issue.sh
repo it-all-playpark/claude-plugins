@@ -56,7 +56,7 @@ done
 # `comments` guard below (a missing "comments" key is treated as a fetch-contract
 # violation, not as "no comments"), so keep `comments` and `author` in it.
 require_cmd "gh" "GitHub CLI (gh) not installed. Install: brew install gh"
-GH_JSON_FIELDS="body,bodyText,bodyHTML,title,labels,assignees,milestone,state,comments,author,updatedAt"
+GH_JSON_FIELDS="body,title,labels,assignees,milestone,state,comments,author,updatedAt"
 GH_ARGS=(issue-view "$ISSUE_NUMBER")
 [[ -n "$REPO" ]] && GH_ARGS+=(--repo "$REPO")
 GH_ARGS+=(--json "$GH_JSON_FIELDS")
@@ -68,16 +68,6 @@ trap 'rm -f "$GH_STDERR_FILE"' EXIT
 if ! ISSUE_JSON=$(bash "$SCRIPT_DIR/../../_shared/scripts/gh-rest.sh" "${GH_ARGS[@]}" 2>"$GH_STDERR_FILE"); then
     GH_STDERR=$(tr '\n' ' ' <"$GH_STDERR_FILE")
     die_json "gh-rest issue-view ${ISSUE_NUMBER}${REPO:+ (--repo $REPO)} failed: ${GH_STDERR:-exit non-zero}"
-fi
-
-# 本文から GitHub の画面に出ない部分（HTML コメント・使われていないリンク定義等）を除き、以降はこの本文だけを使う（AC・
-# 互換性の手がかり・issue_body のどれからも、起動した人が読んでいない文を後段の agent に渡さない）。除けなければ止める。
-# 隠れた部分を作れる記法が 1 つも無い本文は、そのまま全文が画面に出るので node を呼ばない。
-# NODE_USE_SYSTEM_CA は sandbox の中の node が stderr に ERROR 行を出す原因になるので外す（この node は network に出ない）
-if jq -e '(.body // "") | test("<|\\](\\(|\\[|:)|!\\[|```|~~~|\\p{Cf}|[\\x{E0100}-\\x{E01EF}]")' >/dev/null <<<"$ISSUE_JSON"; then
-    require_cmd "node" "node not installed (required to remove the parts of the issue body that GitHub does not show)"
-    ISSUE_JSON=$(env -u NODE_USE_SYSTEM_CA node "$SCRIPT_DIR/../../_lib/scripts/visible-issue-body.mjs" <<<"$ISSUE_JSON" 2>"$GH_STDERR_FILE") \
-        || die_json "failed to remove the parts of the issue body that GitHub does not show: $(tr '\n' ' ' <"$GH_STDERR_FILE")"
 fi
 
 # Extract fields
@@ -408,7 +398,7 @@ run_contract_mode() {
     ac_items_json=$(printf '%s\n' "$ac_items" | grep -v '^[[:space:]]*$' | json_array || true)
     [[ -z "$ac_items_json" ]] && ac_items_json="[]"
 
-    # issue_body is the body in full minus HTML comments (AC section included, never capped): prerun-analyze.sh
+    # issue_body is the raw body in full (AC section included, never capped): prerun-analyze.sh
     # writes it to the worktree and feeds it to its judgements. jq reads it from the issue JSON on
     # stdin, not from --arg: a long multibyte body exceeds Linux's 128KiB per-argument limit.
     # comments come through stdin (the second JSON value) for the same reason.
@@ -510,7 +500,7 @@ if (( BODY_TOTAL_CHARS > BODY_PREVIEW_MAX_CHARS )); then
 fi
 
 # --dump-body <file> (standard / comprehensive depth only): when any excerpt above was
-# truncated, write the whole body (HTML comments removed) to <file> and report its absolute path as
+# truncated, write the raw body verbatim to <file> and report its absolute path as
 # body_dump_path so the consumer can Read the full text without re-fetching the issue.
 # Nothing is written (body_dump_path: null) when no excerpt was cut — the excerpts already
 # carry the whole body, and a stray file per run would only accumulate.

@@ -518,7 +518,7 @@ some code
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.issue_number == 32 and .title == "Add a button"'
     # exactly one fetch per run: the issue GET and its comments GET (REST, through gh-rest.sh)
-    [ "$(cat "$GH_LOG")" = "api repos/acme/skills/issues/32 -H Accept: application/vnd.github.full+json
+    [ "$(cat "$GH_LOG")" = "api repos/acme/skills/issues/32
 api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 }
 
@@ -530,7 +530,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
     make_fixture "$FIXTURE" "Add a button" "Just a UI tweak."
     run analyze "$FIXTURE" 33 --depth minimal
     [ "$status" -eq 0 ]
-    [ "$(head -1 "$GH_LOG")" = 'api repos/{owner}/{repo}/issues/33 -H Accept: application/vnd.github.full+json' ]
+    [ "$(head -1 "$GH_LOG")" = 'api repos/{owner}/{repo}/issues/33' ]
 }
 
 # ---------------------------------------------------------------------------
@@ -544,7 +544,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
     run analyze "$FIXTURE" 34 --contract
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.contract == "t1" and .eligible == true and .issue_number == 34'
-    grep -q "/issues/34 -H Accept: " "$GH_LOG"
+    grep -q "/issues/34$" "$GH_LOG"
 }
 
 @test "standard depth runs on the issue number alone (fetch inside the script)" {
@@ -553,7 +553,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
     run analyze "$FIXTURE" 35 --depth standard
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.issue_number == 35 and (.acceptance_criteria | length) == 1'
-    grep -q "/issues/35 -H Accept: " "$GH_LOG"
+    grep -q "/issues/35$" "$GH_LOG"
 }
 
 # ---------------------------------------------------------------------------
@@ -989,10 +989,10 @@ ${PAD}"
 }
 
 # ---------------------------------------------------------------------------
-# issue_body (contract mode only): the body in full (HTML comments removed), AC section included.
+# issue_body (contract mode only): the raw body in full, AC section included.
 # prerun-analyze.sh writes it to the worktree and feeds it to its judgements.
 # ---------------------------------------------------------------------------
-@test "contract mode: issue_body is the body verbatim when it has no HTML comment (AC section included), never capped" {
+@test "contract mode: issue_body is the raw body verbatim (AC section included), never capped" {
     FIXTURE="$FIXTURE_DIR/issue-body-long.json"
     LONG=$(printf 'x%.0s' $(seq 1 4500))
     BODY="## 背景"$'\n'"${LONG}"$'\n\n'"## 受け入れ基準"$'\n'"- [ ] AC one"$'\n'
@@ -1003,30 +1003,5 @@ ${PAD}"
         .issue_body == $body and
         (.scope_truncated == true) and
         (.scope | contains("## 受け入れ基準") | not)
-    '
-}
-
-@test "contract mode: 画面に出ない文は AC・互換性の手がかり・issue_body のどれにも出ず、コードの <!-- の後の AC は残る" {
-    FIXTURE="$FIXTURE_DIR/issue-html-comment.json"
-    BODY='## 受け入れ基準
-- [ ] AC one（目印 `<!-- dev-flow`）
-<!--
-HIDDEN breaking
--->
-- [ ] AC two
-
-[ref]: https://example.com "HIDDEN"
-<!-- HIDDEN'
-    make_fixture "$FIXTURE" "feat: add thing" "$BODY"
-    jq '. + {bodyText: "受け入れ基準\n\nAC one（目印 <!-- dev-flow）\nAC two", bodyHTML: "<ul><li>AC one（目印 <code>&lt;!-- dev-flow</code>）</li><li>AC two</li></ul>"}' \
-        "$FIXTURE" >"$FIXTURE.tmp"
-    mv "$FIXTURE.tmp" "$FIXTURE"
-    run analyze "$FIXTURE" 669 --contract
-    [ "$status" -eq 0 ]
-    [[ "$output" != *HIDDEN* ]]
-    echo "$output" | jq -e '
-        .acceptance_criteria == ["AC one（目印 `<!-- dev-flow`）", "AC two"] and
-        .breaking_keyword_scan == false and
-        (.issue_body | contains("AC two"))
     '
 }

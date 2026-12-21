@@ -20,7 +20,7 @@ setup() {
     cat >"$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
-[[ "$1" == api && ( $# -eq 2 || ( $# -eq 4 && "$3" == -H ) ) ]] || { echo "unexpected gh argv: $*" >&2; exit 9; }
+[[ "$1" == api && $# -eq 2 ]] || { echo "unexpected gh argv: $*" >&2; exit 9; }
 f="$GH_FIX/$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')"
 [[ -f "$f" ]] || { echo "gh: Not Found (HTTP 404): $2" >&2; exit 1; }
 cat "$f"
@@ -224,14 +224,6 @@ api $R/actions/runs?head_sha=$SHA&per_page=100&page=1" ]
     [ "$(jq -c '.comments' <<<"$output")" = '[{"author":{"login":"bob"},"authorAssociation":"OWNER","body":"c","createdAt":"2026-01-02T00:00:00Z","url":"https://github.com/acme/skills/issues/3#issuecomment-9"}]' ]
     [ "$(cat "$GH_LOG")" = "api $R/issues/3
 api $R/issues/3/comments?per_page=100&page=1" ]
-}
-
-@test "issue-view: bodyText / bodyHTML ask for the rendered media type" {
-    rest "$R/issues/3" '{"number":3,"title":"I","body":"a <!-- x -->","body_text":"a","body_html":"<p>a </p>","state":"open","labels":[]}'
-    run bash "$SCRIPT" issue-view 3 --repo acme/skills --json body,bodyText,bodyHTML
-    [ "$status" -eq 0 ]
-    [ "$output" = '{"body":"a <!-- x -->","bodyText":"a","bodyHTML":"<p>a </p>"}' ]
-    [ "$(cat "$GH_LOG")" = "api $R/issues/3 -H Accept: application/vnd.github.full+json" ]
 }
 
 @test "issue-view: a failed comments GET fails the whole read" {
