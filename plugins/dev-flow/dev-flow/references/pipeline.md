@@ -46,14 +46,13 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
 ## Setup
 
 - **判定**: wrapper（`dev-flow/SKILL.md`）が `dev-flow-prerun --issue <N> --worktree <path>` で base 解決・worktree の作成/再利用・
-  起点検証・書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の決定論 parse + Jev 有界判定）・
+  起点検証・書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の決定論 parse）・
   framework 検出を済ませ、別の Bash 呼び出しの `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` で deps を入れる
   （install は repo の任意コードを走らせるので prerun の子にしない）。`EnterWorktree` → `Workflow({ args: {issue, plugin_root, setup} })` の順で起動し、
   Setup は `args.setup` を検証して REQ を組み、次を順に行う:
   - blocked_by ゲート — `args.setup.analyze.blockers` に open な issue が 1 つでもあれば止める
-  - analyze ゲート — AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC。引いたときだけ missing_context を書く
-    agent を 1 spawn する。repo 内外の混在は `classifyAcScope` が決定論で判定し、
-    `mixed` で、repo 外の作業を `human-task` ラベルの別 issue に切り出し、実装 issue の AC を repo 内で検証できるものだけにするよう求める
+  - analyze ゲート — AC 空 / AC が上限超え / uncertain 非空 / repo 内外が混ざった AC。引いたら missing_context を書く agent を 1 spawn。
+    repo 内外の混在（`classifyAcScope` が決定論で `mixed`）は、repo 外の作業を `human-task` ラベルの別 issue に切り出し、実装 issue の AC を repo 内で検証できるものだけにするよう求める
     （1 issue = 1 PR・単一 worktree では repo 外を満たせず、判定で agent AC の取りこぼしと誤分類されるため）。`Blocked by` の
     向きは `mixedScopeAcReasons` の文言が示す。
     `（人手）` と明記した AC は混在していても human
@@ -65,9 +64,8 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - テストコマンドの解決 — `dev-flow-test-commands.js` を 1 回起動
 - **失敗の扱い**:
   - `args.setup` の欠落・`ok:false`・型不正、analyze の whitelist 不合格は throw（fail-closed。workflow 内に fallback を置かない）
-  - analyze 段の失敗・open な blocker・analyze ゲートは needs_clarification で終端（fail-closed。REQ を推測で組まない。決定論は意味的矛盾の
-    要否を判定できず、LLM に黙って片方を採らせると訂正が実装に反映されない）。missing_context を書く agent の失敗は fail-open
-    （ゲート理由をそのまま返す）
+  - analyze 段の失敗・open な blocker・analyze ゲートは needs_clarification で終端（fail-closed。REQ を推測で組まない。理由は `analyze-issue.md`）。
+    missing_context を書く agent の失敗は fail-open（ゲート理由をそのまま返す）
   - 分類 agent の null・応答に無い AC・agent の失敗は観測型にする（fail-safe。コード読みで達成扱いにしない側）
   - isolation probe の `written:false` は throw（fail-closed）。回避手順（別の worktree を作る → `EnterWorktree` → prerun からやり直す）は
     `isolationFailureMessage` が throw メッセージに載せる。probe 自体の失敗（null）は fail-open
@@ -130,7 +128,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - 実効 shape — `classifyShape` が realized diff の file 数・行数と issue 由来の決定論特徴量（AC 数・`issue_type`・構造化 `breaking_change`）で
     1 回で決める。数える file は ephemeral・宣言外・基準画像を除いたもの。安全 floor（count 欠損・AC 欠落・out-of-enum の
     `issue_type`・`breaking_change === true` → complex）を通った run だけ、行数で下げ方向にだけ補正する。LLM の事前見積もりは使わない
-  - フル経路の強制条件（`evalForced`）— danger-grep / testsurf の hit・green-fix・drop・宣言外変更。micro が lite route に入れるかを決める
+  - フル経路の強制条件（`evalForced`）— danger-grep / testsurf の hit・green-fix・drop・宣言外変更・互換性が本文で決まらない（`breaking_undecided`）。micro が lite route に入れるかを決める
   - 宣言外変更 — implementer が申告しなかった変更を concern に積む
   - security review 対象か: lite の入口。pr-iterate は引数で受けず reviewer 不問で hook が縛る `security-codex-relay` が取る
 - この phase は判定しない。判定役が確かめる項目（SEC / TESTSURF seed と、implementer の concern・green-fix の監査・宣言外変更・未解消の

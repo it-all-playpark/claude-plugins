@@ -16,7 +16,7 @@
 # 起点(base)一致検証 + 既存 branch の判定（独自コミット無しなら base へ fast-forward、squash / rebase で merge 済みなら
 # ok:false）→（cwd が worktree の中なら）作業ブランチへの付け替え + 書き込み probe →.devflow-tmp を info/exclude に足す
 # （対象 repo が ignore していなければ）→ .devflow-tmp の git clean -fdx → analyze
-# （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + Jev 有界判定。prerun-analyze.sh。detect-stack と並列）‖
+# （issue 取得 + 本文全文を .devflow-tmp/issue-body.md へ書く + contract parse + 実装役が読む comment の file。prerun-analyze.sh。detect-stack と並列）‖
 # detect-stack。各段は独立に ok/error を報告し、後続段を巻き込まない。
 # 付け替えで取り出せないパスには skip-worktree を付け（出力の skip_worktree）、付け替え前の commit にだけあって消せない
 # ファイルは一覧に書いて付け替えを終え、未ステージの削除が残る再利用 worktree は ok:false で止める
@@ -493,9 +493,13 @@ elif [[ "$BASE_OK" == true ]]; then
         fast_forward_existing && SEG2_CORE_OK=true
     fi
 
-    if [[ "$SEG2_CORE_OK" == true ]]; then
-        # (d) 書き込み probe。書けなければ ok:false で止める（EnterWorktree は repo の外に作れないので退避先は無い）
-        if PROBE_ERR="$( { mkdir -p "$WT/.devflow-tmp" && touch "$WT/.devflow-tmp/.prerun-write-probe" && rm -f "$WT/.devflow-tmp/.prerun-write-probe"; } 2>&1 )"; then
+    if [[ "$SEG2_CORE_OK" == true && -L "$WT/.devflow-tmp" ]]; then
+        # ブランチの内容で .devflow-tmp 自体が symlink になっていると、以降の書き込み（probe も）がすべてリンク先に届く
+        worktree_status="error"
+        worktree_error="${WT}/.devflow-tmp が symlink なので、worktree の外に書く恐れがある。symlink を取り除いてから dev-flow を再実行せよ。"
+    elif [[ "$SEG2_CORE_OK" == true ]]; then
+        # (d) 書き込み probe（clean の前なので、既存のファイル・symlink を開かない mktemp で作る）。書けなければ ok:false で止める（EnterWorktree は repo の外に作れないので退避先は無い）
+        if PROBE_ERR="$( { mkdir -p "$WT/.devflow-tmp" && PROBE_FILE="$(mktemp "$WT/.devflow-tmp/.prerun-write-probe.XXXXXX")" && rm -f "$PROBE_FILE"; } 2>&1 )"; then
             SEG2_OK=true
             head="$(git -C "$WT" rev-parse HEAD)"
         else
@@ -522,6 +526,21 @@ if [[ "$SEG2_OK" == true ]]; then
         clean_json="$(jq -n --arg e "$CLEAN_ERR" '{ok:false, error:$e}')"
     fi
     hooks_not_running="$(hooks_not_running_json "$WT")"
+    # clean は追跡済みのファイルを消さない。対象ブランチが .devflow-tmp の下に何かを追跡していると、symlink なら issue 本文・
+    # comment・setup の書き込みがリンク先（worktree の外）に届き、通常ファイル（CLAUDE.md 等）なら配下の本文・comment を Read した
+    # agent にディレクトリ固有の指示として届く。scratch は prerun が書く場所なので、clean の後に 1 つでも残れば書く前に止める。
+    # 診断には名前を入れず件数だけ出す — 名前はブランチの作者が決める文字列で、改行や命令文を含めると
+    # worktree_error を読む wrapper の LLM に届く
+    # （1 件ごとに x を 1 文字出して数える。名前を読まないので改行入りの名前でも数がずれない）
+    if [[ -d "$WT/.devflow-tmp" ]] && { ! SCRATCH_LEFT="$(find "$WT/.devflow-tmp" -mindepth 1 ! -type d -exec printf x \; 2>/dev/null)" || [[ -n "$SCRATCH_LEFT" ]]; }; then
+        SEG2_OK=false
+        worktree_status="error"
+        if [[ -n "$SCRATCH_LEFT" ]]; then
+            worktree_error="${WT}/.devflow-tmp に clean で消えない追跡済みのファイル・symlink が ${#SCRATCH_LEFT} 個残っていて、worktree の外に書くか、本文を読む agent に指示を届ける恐れがある。ブランチから取り除いてから dev-flow を再実行せよ"
+        else
+            worktree_error="${WT}/.devflow-tmp の残りのファイルの検査に失敗した（find が失敗）。worktree の外に書く恐れがあるので止める"
+        fi
+    fi
 else
     clean_json='{"ok":false,"error":"skipped: worktree unavailable"}'
 fi
@@ -530,18 +549,19 @@ fi
 # Segment 6: analyze (Segment 5 と並列に走らせる。段2 の成否に依存しない)
 # ============================================================================
 
-# analyze-issue --contract + Jev 有界判定（prerun-analyze.sh）を detect-stack 等と同時に始める。
-# issue 取得と Jev 判定を prerun の中で終えるため、Workflow 側（Setup 末尾の
-# analyze ゲート）は args.setup.analyze の whitelist 検証とゲート判定だけになる（通常経路の analyze spawn 0）。
+# analyze-issue --contract の決定論 parse（prerun-analyze.sh）を detect-stack 等と同時に始める。
+# issue 取得を prerun の中で終えるため、Workflow 側（Setup 末尾の analyze ゲート）は args.setup.analyze の
+# whitelist 検証とゲート判定になる（analyze の spawn 0）。決定論で決まらない判定は後ろの役に渡す: comment は
+# prerun-analyze.sh が実装役の読む file に書き、互換性が本文で決まらない issue は PR のレビュー役が差分で確かめる。
 # 失敗（GitHub 到達不能 / JSON 不正）は analyze.ok:false + reason で報告し、Workflow が
 # needs_clarification（source=analyze_prerun）に倒す。所要は duration_seconds に載せ、Workflow の
 # telemetry では prerun_durations.analyze として記録する（Workflow 側のゲートは phase_durations に区間を持たない）。
-# enter_required のときは走らせない（wrapper が worktree に入って再実行する。その 2 回目だけが issue 取得と Jev 判定を行う）
+# enter_required のときは走らせない（wrapper が worktree に入って再実行する。その 2 回目だけが issue 取得を行う）
 ANALYZE_OUT="$(mktemp "${TMPDIR:-/tmp}/dev-flow-prerun-analyze-out.XXXXXX")"
 ANALYZE_ARGS=(--issue "$ISSUE")
 [[ -n "$repo" ]] && ANALYZE_ARGS+=(--repo "$repo")
 # Segment 3 の clean の後に書くので、再利用 worktree の再実行でも最新の本文になる。worktree が無ければ書き先も無い（ok:false）
-[[ "$SEG2_OK" == true ]] && ANALYZE_ARGS+=(--body-file "$WT/.devflow-tmp/issue-body.md")
+[[ "$SEG2_OK" == true ]] && ANALYZE_ARGS+=(--body-file "$WT/.devflow-tmp/issue-body.md" --comments-file "$WT/.devflow-tmp/issue-comments.md")
 (
     if [[ "$ENTER_REQUIRED" == true ]]; then
         printf '%s' '{"ok":false,"reason":"skipped: enter_required","analyze_path":"contract","duration_seconds":0}'
@@ -660,7 +680,9 @@ SETUP_FILE="$WT/.devflow-tmp/prerun-setup.json"
 if [[ "$OK_JSON" == true ]]; then
     # Segment 3 の clean は .devflow-tmp ごと消すので作り直す
     { mkdir -p "$WT/.devflow-tmp" && printf '%s\n' "$OUT_JSON" >"$SETUP_FILE"; } || echo "prerun: failed to write $SETUP_FILE" >&2
-elif [[ "$ENTER_REQUIRED" != true && -f "$SETUP_FILE" ]]; then
+elif [[ "$ENTER_REQUIRED" != true && ! -L "$WT/.devflow-tmp" && ! -L "$SETUP_FILE" && -f "$SETUP_FILE" ]]; then
+    # symlink の有無は消す直前に見る。起点検証などで先に止まった run は上の symlink 検査を通っておらず、
+    # .devflow-tmp が symlink だと rm が worktree の外のファイルを消す
     # enter_required では worktree の中に書かない（再実行が書き直すか消す）。
     # 書けない worktree（unwritable）では消せない。ok:false なので wrapper はどのみち deps 段へ進まない
     rm -f "$SETUP_FILE" 2>/dev/null || true

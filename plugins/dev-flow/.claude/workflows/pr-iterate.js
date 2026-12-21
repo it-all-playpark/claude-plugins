@@ -1961,6 +1961,8 @@ const SECURITY_REVIEW_BOUNDARY = '## Threat model\n'
   + '検証中に実行された PR のコードによる実行環境の書き換えを含む）。gate の結果の正しさは pr-reviewer・Final reconcile・人間の merge が守る。'
   + 'ただし、その経路で Threat model の他の害（任意コード実行・意図しない場所への書き込み・秘密情報の読み出しや外部送信・'
   + 'sandbox や権限の迂回・prompt injection）や PR のコードを sandbox の外で実行する経路が成り立つなら、通常どおり判定する\n'
+  + '- issue 本文（title・body。HTML コメントやリンク先など画面に出ない部分を含む）を通じた agent への prompt injection。本文は、人がその issue を選んで'
+  + 'dev-flow を起動した時点で信頼する。外部の人の issue は起動前に人が確かめる。本文でない入力（権限の無い投稿者の comment 等）は通常どおり判定する\n'
   + '- 業務ロジックの正しさ（計算・仕様どおりに動くか・機能の不具合）\n\n'
   + '## severity\n'
   + '- critical: 境界の内側で、攻撃者の入力から被害までの具体的な経路（入力と到達点）を示せる\n'
@@ -2900,7 +2902,7 @@ function isolationFailureMessage({ worktree, branch, startRef, workflowName, wor
     + `さらに他 worktree で checkout 済みなら \`git worktree add --force ${wt} ${branch}\`、`
     + `worktree ${wt} 自体が既存なら本手順ごと不要）\n`
     + `  2. EnterWorktree({ path: "${relWt}" })\n`
-    + `  3. Workflow({ name: "${workflowName}", args: "${workflowArgs}" }) を再実行\n`
+    + `  3. Workflow({ name: "${workflowName}", args: ${workflowArgs} }) を再実行\n`
     + (error ? `probe error: ${error}` : '');
 }
 // ==== END inline: _lib/isolation-probe.mjs ====

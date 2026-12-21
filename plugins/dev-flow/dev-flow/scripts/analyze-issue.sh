@@ -77,19 +77,18 @@ BODY=$(echo "$ISSUE_JSON" | jq -r '.body // ""')
 LABELS=$(echo "$ISSUE_JSON" | jq -c '[.labels[].name] // []')
 MILESTONE=$(echo "$ISSUE_JSON" | jq -r '.milestone.title // null')
 # Issue reporter login (fixture / gh output missing "author" -> "" 扱い, plain jq
-# null-safety, not a legacy fallback branch). Used downstream (dev-flow prerun-analyze.sh)
-# as one of the trust signals for comment_overrides adoption alongside author_association
-# (issue #573 review on PR #578): an issue's own reporter may correct their own request
-# in a follow-up comment even without elevated repo permissions.
+# null-safety, not a legacy fallback branch). prerun-analyze.sh does not use it to trust
+# commenters: anyone can open an issue on a public repo, so being the reporter does not
+# prove write permission.
 # Emitted with json_escape (NOT json_str): json_str maps an empty string to JSON
 # `null` (correct for milestone, where "absent" is the meaning), but issue_author
-# must stay a string so the consumer compares login-to-login and never conflates
+# must stay a string so a consumer never conflates
 # "unknown reporter" with a JSON null of some other origin.
 ISSUE_AUTHOR=$(echo "$ISSUE_JSON" | jq -r '.author.login // ""')
 # Issue updatedAt (body edit / comment / label change のいずれかの最終時刻。gh の issue
-# JSON に本文だけの編集時刻は無い)。prerun-analyze.sh が comment 判定の state に
+# JSON に本文だけの編集時刻は無い)。prerun-analyze.sh が実装役の読む comment のファイルに
 # 最新 comment の createdAt と並べて載せ、「comment の後に issue が更新された」前後関係を
-# Jev に渡す (issue #728)。
+# 渡す (issue #728)。
 ISSUE_UPDATED_AT=$(echo "$ISSUE_JSON" | jq -r '.updatedAt // ""')
 
 # Fail closed when the fetched issue JSON has no well-typed "comments" array. This is
@@ -107,16 +106,18 @@ echo "$ISSUE_JSON" | jq -e 'has("comments") and (.comments | type == "array")' >
     || die_json "issue JSON missing required \"comments\" array field (fetch must include --json ...,comments)"
 
 # issue comments. Comments are part of the requirement-extraction input alongside body
-# (issue #573); capped at 50 items, body kept in full for downstream (Jev per-comment
-# choice in dev-flow's prerun-analyze.sh). author_association is passed through verbatim
+# (issue #573); every comment is passed on, body kept in full (dev-flow's
+# prerun-analyze.sh writes the trusted ones to the file the implementer reads). author_association is passed through verbatim
 # (gh's authorAssociation, e.g. OWNER/MEMBER/COLLABORATOR/NONE) so the consumer can
-# restrict comment_overrides adoption to trusted posters instead of any commenter
+# stop on comments from posters without repo permission instead of trusting any commenter
 # (issue #573 review on PR #578: without this, an arbitrary external comment on this
 # PUBLIC repo could silently override requirements extracted from the issue body).
 # `.comments` (not `.comments // []`) is safe here: the guard above already proved the
 # key exists and is an array (possibly empty).
 COMMENT_COUNT=$(echo "$ISSUE_JSON" | jq -r '.comments | length')
-COMMENTS_JSON=$(echo "$ISSUE_JSON" | jq -c '[.comments[:50][] | {author: (.author.login // ""), author_association: (.authorAssociation // ""), created_at: (.createdAt // ""), body: (.body // "")}]')
+# Dropping a comment would hide a correction or an unauthorized poster, so there is no cap. The total size
+# is unbounded: hand COMMENTS_JSON on through stdin / here-doc, never argv (ARG_MAX).
+COMMENTS_JSON=$(echo "$ISSUE_JSON" | jq -c '[.comments[] | {author: (.author.login // ""), author_association: (.authorAssociation // ""), created_at: (.createdAt // ""), body: (.body // "")}]')
 
 # Detect type from labels
 detect_type() {
@@ -149,8 +150,8 @@ grep -qiE 'breaking|incompatible|migration|破壊的|非互換' <<<"${TITLE}"$'\
 # single first-failing verdict; the raw signals behind it (acceptance_criteria /
 # breaking_keyword_scan / title_breaking_marker / comment_count / comments / issue_author) are
 # always emitted so dev-flow's prerun (prerun-analyze.sh) can route the two non-deterministic
-# reasons (breaking keyword hit / comments present) to a bounded Jev judgement instead of an
-# LLM transcription pass (issue #690).
+# reasons without an LLM transcription pass (issue #690): comments go to the implementer through a file and an
+# undecided breaking keyword hit goes to the PR reviewer as a concern.
 
 # Line-anchored regex matching a markdown heading whose text CONTAINS one of the
 # accepted AC-heading forms (case-insensitive), mirroring _lib/scripts/ac-lint.sh's
@@ -345,8 +346,8 @@ run_contract_mode() {
     fi
 
     # Comments present -> the decision-tree light path cannot judge body/comment
-    # semantic reconciliation on its own (issue #573). dev-flow's prerun routes each
-    # comment to a bounded Jev choice instead of an LLM transcription pass.
+    # semantic reconciliation on its own (issue #573). dev-flow's prerun hands the
+    # comments to the implementer through a file instead of an LLM transcription pass.
     if [[ "$eligible" == true && "$COMMENT_COUNT" -gt 0 ]]; then
         eligible=false
         ineligible_reason="comments present ($COMMENT_COUNT) — body/comment reconciliation is not decidable by the light path"
@@ -400,7 +401,8 @@ run_contract_mode() {
     # issue_body is the raw body in full (AC section included, never capped): prerun-analyze.sh
     # writes it to the worktree and feeds it to its judgements. jq reads it from the issue JSON on
     # stdin, not from --arg: a long multibyte body exceeds Linux's 128KiB per-argument limit.
-    printf '%s' "$ISSUE_JSON" | jq \
+    # comments come through stdin (the second JSON value) for the same reason.
+    printf '%s\n' "$ISSUE_JSON" "$COMMENTS_JSON" | jq -n \
         --arg contract "$contract" \
         --argjson eligible "$eligible" \
         --arg ineligible_reason "$ineligible_reason" \
@@ -417,9 +419,9 @@ run_contract_mode() {
         --argjson title_breaking_marker "$title_bang" \
         --arg issue_author "$ISSUE_AUTHOR" \
         --arg issue_updated_at "$ISSUE_UPDATED_AT" \
-        --argjson comments "$COMMENTS_JSON" \
         '
-        {
+        input as $issue | input as $comments
+        | {
           contract: $contract,
           eligible: $eligible,
           issue_number: $issue_number,
@@ -429,7 +431,7 @@ run_contract_mode() {
           scope: $scope,
           scope_truncated: $scope_truncated,
           scope_total_chars: $scope_total_chars,
-          issue_body: (.body // ""),
+          issue_body: ($issue.body // ""),
           breaking_keyword_scan: $breaking_keyword_scan,
           title_breaking_marker: $title_breaking_marker,
           comment_count: $comment_count,

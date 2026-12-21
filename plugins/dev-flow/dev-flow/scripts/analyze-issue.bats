@@ -637,12 +637,12 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 }
 
 # ---------------------------------------------------------------------------
-# (aa1b) contract mode always carries the raw signals prerun-analyze.sh routes to Jev
+# (aa1b) contract mode always carries the raw signals prerun-analyze.sh reads (comments for the implementer, compat signals)
 #        (issue #690): comments[] (author / author_association / created_at / body),
 #        issue_author, title_breaking_marker — independent of `eligible`.
 # ---------------------------------------------------------------------------
 @test "contract mode: comments[] / issue_author / title_breaking_marker are emitted (issue #690)" {
-    FIXTURE="$FIXTURE_DIR/contract-jev-signals.json"
+    FIXTURE="$FIXTURE_DIR/contract-judge-signals.json"
     make_fixture "$FIXTURE" "feat!: add button" "## Acceptance Criteria
 
 - [ ] item one" '[]' '[{"author":{"login":"alice"},"authorAssociation":"OWNER","createdAt":"2026-01-01T00:00:00Z","body":"訂正: 30 箇所"}]' "reporter"
@@ -651,7 +651,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
     echo "$output" | jq -e '.title_breaking_marker == true and .issue_author == "reporter"'
     echo "$output" | jq -e '.comments == [{"author":"alice","author_association":"OWNER","created_at":"2026-01-01T00:00:00Z","body":"訂正: 30 箇所"}]'
     # no bang / no comments / no author -> false / [] / ""
-    FIXTURE2="$FIXTURE_DIR/contract-jev-signals-empty.json"
+    FIXTURE2="$FIXTURE_DIR/contract-judge-signals-empty.json"
     make_fixture "$FIXTURE2" "feat: add button" "## Acceptance Criteria
 
 - [ ] item one"
@@ -662,7 +662,7 @@ api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 
 # ---------------------------------------------------------------------------
 # (aa1c) contract mode carries the issue updatedAt as issue_updated_at (issue #728):
-#        prerun-analyze.sh compares it with the latest comment createdAt so Jev can
+#        prerun-analyze.sh compares it with the latest comment createdAt so the implementer can
 #        tell "issue was updated after the comment". Missing key -> "".
 # ---------------------------------------------------------------------------
 @test "contract mode: issue_updated_at mirrors gh updatedAt (missing -> \"\") (issue #728)" {
@@ -751,17 +751,16 @@ Just prose, no checkbox or numbered items here."
 }
 
 # ===========================================================================
-# author_association / issue_author passthrough for comment_overrides trust
-# gating (PR #578 review round 2 of #573's contract)
+# author_association / issue_author passthrough. prerun-analyze.sh decides
+# which commenters to trust; this script only passes the values on.
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
 # (ac1) standard depth: comments[].author_association is passed through
 #       verbatim from gh's authorAssociation (transparent passthrough, not a
-#       decision made by this script — the adoption decision itself lives in
-#       dev-flow.js's analyzePrompt). Mixed trust levels in one issue must
-#       each retain their own association so the consuming LLM can restrict
-#       comment_overrides adoption per-comment.
+#       decision made by this script). Mixed trust levels in one issue must
+#       each retain their own association so prerun-analyze.sh can judge
+#       each comment on its own.
 # ---------------------------------------------------------------------------
 @test "standard depth: comments[].author_association passed through verbatim" {
     FIXTURE="$FIXTURE_DIR/standard-comments-association.json"
@@ -787,8 +786,7 @@ Just prose, no checkbox or numbered items here."
 
 # ---------------------------------------------------------------------------
 # (ac3) minimal depth: issue_author reflects the issue reporter's login
-#       (gh's author.login), used downstream to scope comment_overrides
-#       adoption to the issue reporter or OWNER/MEMBER/COLLABORATOR.
+#       (gh's author.login).
 # ---------------------------------------------------------------------------
 @test "minimal depth: issue_author reflects issue reporter login" {
     FIXTURE="$FIXTURE_DIR/minimal-issue-author.json"

@@ -4,8 +4,8 @@ description: |
   Runs dev-flow steps that wrap existing scripts or gh commands
   (analyze-clarify questions), classifies observational ACs from AC
   text only (ac-observational), and returns a structured result.
-  Use when: the dev-flow analyze gate needs missing_context questions by
-  running analyze-issue directly or an observational verdict for ACs prerun left null.
+  Use when: the dev-flow analyze gate needs missing_context questions from
+  the issue body file or an observational verdict for ACs prerun left null.
 model: sonnet
 effort: high
 tools:
@@ -21,7 +21,7 @@ maxTurns: 50
 # dev-runner
 
 dev-flow workflow の「決定論寄りステップ」を実行する汎用 runner。
-analyze ゲートが引いたときの質問文起こし（exec-proxy `analyze-issue` を直接実行して issue を読む）・
+analyze ゲートが引いたときの質問文起こし（prerun が書いた issue 本文のファイルだけを Read する。comment は読まない）・
 観測型 AC の分類を担い、結果を呼び出し側 schema に合わせた
 JSON で返す。通常経路の issue 分析は prerun の決定論スクリプト（`${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue --contract`）、
 テスト実行と PR phase の commit + PR 作成は dev-runner-haiku（verbatim 転写）が担う。
@@ -46,7 +46,7 @@ spawn prompt に「実行するコマンド」「作業 worktree の絶対パス
 
 | 指示 | 実行 | 返す |
 |------|------|------|
-| analyze-clarify（dev-flow Setup） | `${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue <n> [--repo R] --depth comprehensive --dump-body <path>` を直接実行して issue を読み（`body_dump_path` が null でなければそのファイルを Read）、ゲート理由ごとに質問文を起こす | `{missing_context}` |
+| analyze-clarify（dev-flow Setup） | `<worktree>/.devflow-tmp/issue-body.md` を Read して本文を読み（comment は読まない・取得しない）、ゲート理由ごとに質問文を起こす | `{missing_context}` |
 | ac-observational（dev-flow Setup） | ツールを使わず、prompt の issue タイトルと AC の文面だけで観測型かを判定する（判定できない AC は null） | `{results}` |
 
 ## Boundary

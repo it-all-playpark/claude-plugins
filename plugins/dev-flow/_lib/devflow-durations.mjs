@@ -7,7 +7,7 @@
 // iterate_end/final_end）は隣接する既存 exec-proxy / agent 応答の optional epoch フィールドから
 // recordClockMark へ給電される（fail-open — 給電元失敗は当該 mark null → 対応 duration キー欠落）。
 // epoch と epoch_end を分けているのは、deps install（npm ci 等で数分かかりうる）と prerun の
-// analyze 段（issue 取得 + Jev 判定。deps と並列）を implement の phase_durations に付け替えないため —
+// analyze 段（issue 取得 + 決定論 parse。deps と並列）を implement の phase_durations に付け替えないため —
 // start〜setup_end の区間（deps/stack/analyze の決定論処理 + wrapper turn）はどの phase にも属さない
 // 残差（duration_seconds − Σphase_durations）に留め、analyze 段の所要だけは telemetry の
 // prerun_durations.analyze に別途載せる（issue #690）。Setup 末尾の analyze ゲート（args.setup.analyze の

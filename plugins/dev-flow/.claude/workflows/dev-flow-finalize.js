@@ -1116,6 +1116,19 @@ function reconcileTestsurf(ledger, risk) {
 function isStringArray(v) {
   return Array.isArray(v) && v.every((s) => typeof s === 'string')
 }
+
+const COMPAT_CONCERN_ID = 'CONCERN-COMPAT'
+function compatEscalationItem(ledger, req) {
+  if (req?.breaking_undecided !== true) return null
+  const item = (ledger?.items ?? []).find((it) => it.id === COMPAT_CONCERN_ID)
+  if (item?.checked === true) return null
+  return {
+    id: 'ESC-COMPAT', text: '互換性の確認', dimension: 'review', severity: 'major', source: 'reviewer',
+    check: { kind: 'inspection' }, escalate: true, escalate_reason: 'accountability',
+    escalate_description: 'issue に breaking 系の語があり本文の明記行で互換性が決まらず、レビュー役が「後方互換を保たない変更も既存データの変換も無い」と差分で確かめられなかった。'
+      + '互換性への影響と告知の要否を人が確かめる（本文に「後方互換を保たない API / 形式の変更: あり|なし」「既存データの変換: 要|不要」を書けば次の run から決定論で決まる）',
+  }
+}
 // ==== END inline: _lib/analyze-contract.mjs ====
 // ==== BEGIN inline: _lib/declared-paths.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 function normalizePath(s) {
@@ -3780,7 +3793,6 @@ if (JUDGEMENT != null) {
 } else {
   log(`review の判定が無い（${route === 'lite' ? 'lite route' : `pr-iterate status=${iterate?.status ?? 'null'}`}）— SEC / TESTSURF seed・concern は未解消のまま、受入条件は final-ac-reconcile が判定する`)
 }
-
 if (treeChanged) {
   // Step1 sync（fail-safe）。cwd が共有 checkout のままだと無関係な worktree を書き換えるので、手順 0 で branch を照合する。
   const sync = await trackedAgent(
@@ -4081,6 +4093,16 @@ if (finalRecheckTargets.length) {
   for (const r of rp.reconfirm) state.ledger = checkItem(state.ledger, r.id, r.evidence)
   for (const r of rp.reopen) state.ledger = reopenItem(state.ledger, r.id, r.evidence)
   log(`Final reconcile: 解消済み item の再検証 — reconfirm ${rp.reconfirm.length} 件 / 取り下げ ${rp.reopen.length} 件${rp.reopen.length ? `（${rp.reopen.map((r) => r.id).join(', ')}）` : ''}`)
+}
+// 互換性が本文で決まらない issue: レビュー役が「壊さない」と確かめた（CONCERN-COMPAT が checked）ときだけ通し、それ以外
+// （壊す・答えが無い・判定できない・review が走らなかった・fix 後の最終 tree の再検証で取り下げた）は escalate を積んで
+// Merge tier を HOLD にする（fail-closed）。再検証の反映の後に判定する — 前に置くと fix 後に reopen された CONCERN-COMPAT を見逃す。
+{
+  const compatEsc = compatEscalationItem(state.ledger, req)
+  if (compatEsc) {
+    state.ledger = appendItem(state.ledger, compatEsc).ledger
+    log('互換性: レビュー役が差分で「壊さない」と確かめられなかった — ESC-COMPAT を積む（Merge tier で HOLD）')
+  }
 }
 
 // PR 本文の作り直し: PR 作成時の本文は受入条件が全件「未検証」・図が未照合なので、判定の結果で作り直して更新する（gh api の PATCH pulls）

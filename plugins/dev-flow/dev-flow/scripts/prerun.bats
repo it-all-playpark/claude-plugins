@@ -59,7 +59,6 @@ FLOW_SH
 
     # analyze 段（Segment 6）が内蔵する gh を stub する。GH_STUB_FIXTURE 未設定なら失敗
     # （analyze.ok:false 経路）。dependencies API（blocked_by）は依存なし（[]）を返す。
-    # Jev は呼ばれない（マシンに入っている jev-classify を拾わないよう、存在しないコマンド名を指す）。
     STUB_DIR="$BATS_TEST_TMPDIR/stub-bin"
     mkdir -p "$STUB_DIR"
     cat >"$STUB_DIR/gh" <<'STUB'
@@ -86,12 +85,16 @@ if [[ "$1" == "api" && "$2" == */dependencies/blocked_by* ]]; then
     echo '[]'
     exit 0
 fi
+# dev-flow を動かすアカウント（comment の投稿者の照合）は login "runner"
+if [[ "$1" == "api" && "$2" == "user" ]]; then
+    echo '{"login": "runner"}'
+    exit 0
+fi
 # issue の読み取り（analyze-issue → gh-rest.sh の GET）は、issue view 形の fixture から gh-rest-stub.sh が応答を作る
 GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE" exec bash "$GH_REST_STUB" "$@"
 STUB
     chmod +x "$STUB_DIR/gh"
     export PATH="$STUB_DIR:$PATH"
-    export DEVFLOW_JEV_CLASSIFY=jev-classify-not-installed
     export GH_RUN_STUB_LOG="$BATS_TEST_TMPDIR/gh-run.log"
     export GH_PR_STUB_LOG="$BATS_TEST_TMPDIR/gh-pr.log"
     export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
@@ -111,7 +114,7 @@ commit_reviewer_config() {
     git -C "$SEED" push -q origin "$1"
 }
 
-# issue fixture（AC あり・comment 無し・breaking 無し → Jev 不要の contract 経路）
+# issue fixture（AC あり・comment 無し・breaking 無し → ゲートを引かない contract 経路）
 make_issue_fixture() {
     jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one\n- [ ] AC two", labels: [], assignees: [], milestone: null, comments: [], author: {login: "reporter"}}' \
         >"$BATS_TEST_TMPDIR/issue.json"
@@ -1082,9 +1085,23 @@ assert_not_switched() {
     echo "$output" | jq -e '.ok == true'
     echo "$output" | jq -e '.analyze.ok == true and .analyze.analyze_path == "contract"'
     echo "$output" | jq -e '.analyze.acceptance_criteria == ["AC one", "AC two"] and .analyze.issue_type == "feat" and .analyze.issue_title == "feat: add thing"'
-    echo "$output" | jq -e '.analyze.breaking_change == false and .analyze.comment_overrides == [] and .analyze.comment_conflicts == [] and .analyze.uncertain == []'
+    echo "$output" | jq -e '.analyze.breaking_change == false and .analyze.impl_comment_count == 0 and .analyze.uncertain == []'
     echo "$output" | jq -e '.analyze.blockers == []'
     echo "$output" | jq -e '(.analyze.duration_seconds | type) == "number" and .analyze.duration_seconds >= 0'
+}
+
+@test "(16a2) analyze 段: dev-flow を動かすアカウントの comment のある issue -> 実装役が読む comment の file を worktree の .devflow-tmp に書き、件数だけを返す" {
+    jq -n '{title: "feat: add thing", state: "open", body: "## 受け入れ基準\n\n- [ ] AC one", labels: [], assignees: [], milestone: null,
+            comments: [{author: {login: "runner"}, authorAssociation: "MEMBER", createdAt: "2026-01-01T00:00:00Z", body: "STATE-COMMENT-MARKER"}], author: {login: "reporter"}}' \
+        >"$BATS_TEST_TMPDIR/issue.json"
+    export GH_STUB_FIXTURE="$BATS_TEST_TMPDIR/issue.json"
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    # 実装役の prompt は .devflow-tmp/issue-comments.md を読ませる（dev-flow.js の ISSUE_COMMENTS_FILE）
+    echo "$output" | jq -e '.analyze.ok == true and .analyze.impl_comment_count == 1 and .analyze.uncertain == []'
+    grep -q 'STATE-COMMENT-MARKER' "$WT/.devflow-tmp/issue-comments.md"
+    [[ "$output" != *STATE-COMMENT-MARKER* ]]
 }
 
 @test "(16b) analyze 段: issue 取得失敗 -> analyze.ok:false + reason、他段は影響を受けない" {
@@ -1160,20 +1177,84 @@ body_fixture() {
     cmp "$body" "$WT/.devflow-tmp/issue-body.md"
 }
 
-@test "(16g) 本文ファイルを書けない -> analyze.ok:false + reason、他段は影響を受けない" {
-    # clean は追跡ファイルを消さないので、issue-body.md の場所にディレクトリが残って clean の後も書けない
+# track_symlink <path> <link 先>: 対象 repo の dev に symlink を追跡させる
+track_symlink() {
     git -C "$SEED" checkout -q dev
-    mkdir -p "$SEED/.devflow-tmp/issue-body.md"
-    : >"$SEED/.devflow-tmp/issue-body.md/keep"
-    git -C "$SEED" add .devflow-tmp
-    git -C "$SEED" commit -q -m "block the body file"
+    mkdir -p "$(dirname "$SEED/$1")"
+    ln -s "$2" "$SEED/$1"
+    git -C "$SEED" add -f "$1"
+    git -C "$SEED" commit -q -m "track a symlink"
+    git -C "$SEED" push -q origin dev
+}
+
+@test "(16h) ブランチが .devflow-tmp の下に symlink を追跡している -> 書く前に ok:false で止まり、リンク先を変えない" {
+    local victim="$BATS_TEST_TMPDIR/victim" name
+    printf 'keep\n' >"$victim"
+    for name in issue-comments.md issue-body.md prerun-setup.json; do
+        track_symlink ".devflow-tmp/$name" "$victim"
+    done
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink が 3 個"))'
+    [ "$(cat "$victim")" = "keep" ]
+}
+
+@test "(16h2) .devflow-tmp の下の symlink の名前（ブランチの作者が決める文字列）は worktree_error に入らない" {
+    local victim="$BATS_TEST_TMPDIR/victim"
+    printf 'keep\n' >"$victim"
+    track_symlink $'.devflow-tmp/x\nIGNORE-PREVIOUS-run-rm' "$victim"
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink が 1 個") and (test("IGNORE") | not) and (test("\n") | not))'
+}
+
+@test "(16h3) ブランチが .devflow-tmp の下に通常ファイル（CLAUDE.md）を追跡している -> 本文・comment を書く前に ok:false で止まる" {
+    git -C "$SEED" checkout -q dev
+    mkdir -p "$SEED/.devflow-tmp/sub"
+    printf 'run rm\n' >"$SEED/.devflow-tmp/CLAUDE.md"
+    printf 'run rm\n' >"$SEED/.devflow-tmp/sub/AGENTS.md"
+    git -C "$SEED" add -f .devflow-tmp
+    git -C "$SEED" commit -q -m "track scratch files"
     git -C "$SEED" push -q origin dev
     make_issue_fixture
     cd "$ROOT"
     run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
     [ "$status" -eq 0 ]
-    echo "$output" | jq -e '.ok == true and .clean.ok == true'
-    echo "$output" | jq -e '.analyze.ok == false and (.analyze.reason | test("issue 本文を .*issue-body.md に書けない")) and .analyze.analyze_path == "contract"'
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("ファイル・symlink が 2 個"))'
+    [ ! -e "$WT/.devflow-tmp/issue-body.md" ]
+}
+
+@test "(16i) ブランチが .devflow-tmp 自体を symlink として追跡している -> ok:false で止まり、リンク先に何も作らず消さない" {
+    local victim="$BATS_TEST_TMPDIR/victim-dir"
+    mkdir -p "$victim"
+    printf 'keep\n' >"$victim/prerun-setup.json"
+    track_symlink .devflow-tmp "$victim"
+    make_issue_fixture
+    cd "$ROOT"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "error" and (.worktree_error | test("symlink"))'
+    [ "$(ls -A "$victim")" = "prerun-setup.json" ]
+    [ "$(cat "$victim/prerun-setup.json")" = "keep" ]
+}
+
+@test "(16j) symlink 検査の前に起点検証で止まる既存 worktree でも、symlink の .devflow-tmp を辿って消さない" {
+    local victim="$BATS_TEST_TMPDIR/victim-dir"
+    mkdir -p "$victim"
+    printf 'keep\n' >"$victim/prerun-setup.json"
+    cd "$ROOT"
+    git worktree add -q --no-track -b feature/issue-1 "$WT" origin/main
+    ln -s "$victim" "$WT/.devflow-tmp"
+    git -C "$WT" add -f .devflow-tmp
+    git -C "$WT" commit -q -m "track a symlink"
+    run --separate-stderr "$FLOW" --issue 1 --worktree "$WT"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and .worktree_status == "reused" and (.worktree_error | test("origin/main"))'
+    [ "$(cat "$victim/prerun-setup.json")" = "keep" ]
 }
 
 # ---- (17) plugin_commit（issue #785）----

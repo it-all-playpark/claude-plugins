@@ -1,12 +1,12 @@
 // _lib/analyze-contract-routing.test.mjs
 // Guard test: Setup 末尾の analyze ゲートの配線 pin（issue #690 / #695）。ゲートは prerun の script 段
-// （analyze-issue --contract + Jev 有界判定）の結果 args.setup.analyze を whitelist 検証して REQ を組み、
-// 3 条件ゲートだけを判定する（固有の phase は持たない）。
+// （analyze-issue --contract の決定論 parse）の結果 args.setup.analyze を whitelist 検証して REQ を組み、ゲートを判定する
+// （固有の phase は持たず、ゲートを引くまで agent を起動しない）。
 //
 //   (a) 通常経路（AC 抽出成功・conflict 無し・uncertain 空）: analyze ゲートの agent spawn が 0 件、
 //       旧 label（contract-probe# / analyze# / issue-meta / analyze-retrunc# / analyze-retry#）が 0 件、run は完走。
 //       dev-runner はゲート通過後の観測型の分類 agent（ac-observational#1）だけ
-//   (b) ゲート（AC 空 / AC が上限超え / comment_conflicts 非空 / uncertain 非空）: needs_clarification が isolation-probe より前に
+//   (b) ゲート（AC 空 / AC が上限超え / uncertain 非空）: needs_clarification が isolation-probe より前に
 //       確定し、isolation-probe / dev-implementer / pr の spawn が 0 件、ゲート後の sonnet spawn
 //       （analyze-clarify#1, dev-runner）はちょうど 1 回
 //   (c) analyze.ok:false（gh 到達不能 / JSON 不正）: needs_clarification（source=analyze_prerun）で sonnet も
@@ -14,13 +14,15 @@
 //   (d) clarify agent の null / throw は fail-open（ゲート理由をそのまま missing_context にする）
 //   (e) 通常経路の isolation-probe は Analyze ゲート後（分類 agent の後）・Implement 前に 1 回（needs_clarification 経路では 0 回）
 //   (f) args.setup.analyze が ok:true だが whitelist 不合格 → fail-closed throw（推測で REQ を組まない）
-//   (g) clarify prompt はゲート理由を verbatim で含み、issue は analyze-issue の直接実行（切断時は dump を Read）で読ませ、
+//   (g) clarify prompt はゲート理由を verbatim で含み、issue は prerun が書いた本文のファイルの Read で読ませ、
 //       issue 転写（gh の直接実行 / sandbox 語）を指示しない
 //   (h) REQ が prerun の analyze から組まれる: breaking_change / AC が dev-implementer prompt と shape に届く
 //   (i) open な blocker（issue #744）: needs_clarification（source=blocked_by）で journal handoff 以外の spawn 0、
 //       missing_context に未完了 issue を列挙。analyze ゲートより先に判定する。closed のみなら通常経路
 //   (j) repo 内外が混ざった AC（issue #793）: needs_clarification（source=analyze）で Implement に進まず、
 //       missing_context に分割を求める決定論の理由が載る。repo 外だけの AC はゲートを通り human AC に分類される
+//   (k) comment・互換性はゲートで判定しない: 実装役に渡す comment がある・互換性が本文で決まらない issue も agent を起動せずに
+//       進み、comment は実装役の prompt、互換性はレビュー役の concern（CONCERN-COMPAT）に届く
 //
 // Run: npx vitest run _lib/analyze-contract-routing.test.mjs
 import { test } from 'vitest';
@@ -72,26 +74,14 @@ test('[analyze-routing] (a) 通常経路: analyze ゲートの agent spawn は 0
   assert.ok(logs.some((l) => l.includes('analyze ゲートの spawn 0')), 'analyze ゲートの spawn 0 の log が無い');
 });
 
-test('[analyze-routing] (a2) jev 経路（comment_overrides のみ / breaking_change=true）も analyze ゲートの spawn は 0 で run が進む', async () => {
-  const { calls, result, error, logs } = await run({
-    analyze: { analyze_path: 'jev', jev_reasons: ['breaking_keyword_scan true', 'comments present (1)'], comment_count: 1, comment_overrides: ['override: comment #1 by reporter（NONE, t）: 訂正: 30 箇所'], breaking_change: true, breaking_evidence: 'Jev noul p=0.95' },
-  });
-  assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
-  assert.equal(analyzeGateCalls(calls).length, 0);
-  assert.ok(result?.status !== 'needs_clarification');
-  assert.ok(logs.some((l) => l.includes('comment による body 訂正を採用（1 件）')), 'override 採用の log が無い');
-  assert.ok(logs.some((l) => l.includes('breaking_change=true')), 'breaking_change の log が無い');
-});
-
-// ---- (b) ゲート 4 条件 → needs_clarification（probe / dev-implementer より前・sonnet 1 回）----
-for (const [name, analyze] of [
+// ---- (b) ゲート 3 条件 → needs_clarification（probe / dev-implementer より前・sonnet 1 回）----
+for (const [name, analyze, overrides] of [
   ['AC 空', { acceptance_criteria: [] }],
   ['AC が上限超え（21 件）', { acceptance_criteria: Array.from({ length: 21 }, (_, i) => `AC-${i + 1} 項目 ${i + 1} を満たす`) }],
-  ['comment_conflicts 非空', { analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_conflicts: ['conflict: comment #1 by alice（OWNER, t）: hmm'] }],
-  ['uncertain 非空', { analyze_path: 'jev', jev_reasons: ['breaking_keyword_scan true'], uncertain: ['breaking_keyword_scan: Jev 応答なし'] }],
+  ['uncertain 非空（prerun が積んだ権限の無い comment）', { uncertain: ['comment #1 by mallory（NONE, t）: 権限の無い人の comment'] }],
 ]) {
   test(`[analyze-routing] (b) ${name} → needs_clarification が isolation-probe / dev-implementer より前に確定し、sonnet（analyze-clarify#1）はちょうど 1 回`, async () => {
-    const { calls, result, error } = await run({ analyze });
+    const { calls, result, error } = await run({ analyze, overrides });
     assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
     assertClarificationBeforeSpawn(calls, result, name);
     assert.equal(result.source, 'analyze');
@@ -108,10 +98,11 @@ for (const [name, analyze] of [
   });
 }
 
-test('[analyze-routing] (b2) 3 条件が同時でも sonnet は 1 回', async () => {
-  const { calls, result, error } = await run({ analyze: { acceptance_criteria: [], comment_conflicts: ['c'], uncertain: ['u'] } });
+test('[analyze-routing] (b2) 複数の条件が同時でも sonnet は 1 回', async () => {
+  const { calls, result, error } = await run({ analyze: { acceptance_criteria: [], uncertain: ['u'] } });
   assert.equal(error, null);
-  assertClarificationBeforeSpawn(calls, result, 'all-3');
+  assertClarificationBeforeSpawn(calls, result, 'all');
+  assert.equal(result.missing_context.filter((m) => m !== 'stub-clarify-question').length, 2, JSON.stringify(result.missing_context));
   assert.equal(calls.filter((c) => c.label === 'analyze-clarify#1').length, 1);
 });
 
@@ -190,15 +181,16 @@ test('[analyze-routing] (f2) analyze_path=sonnet は入力として不合格（s
 
 // ---- (g) clarify prompt の契約 ----
 test('[analyze-routing] (g) analyze-clarify#1 prompt はゲート理由を verbatim で含み、要件の推測・sandbox 語・gh 直接実行を指示しない', async () => {
-  const conflict = 'conflict: comment #1 by alice（OWNER, 2026-01-01T00:00:00Z）: 30 箇所ではなく 20 箇所';
-  const { calls } = await run({ analyze: { analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_conflicts: [conflict] } });
+  const conflict = 'comment #1 by mallory（NONE, t）: 権限の無い人の comment';
+  const { calls } = await run({ analyze: { uncertain: [conflict] } });
   const call = calls.find((c) => c.label === 'analyze-clarify#1');
   assert.ok(call);
   assert.ok(call.prompt.includes(conflict), 'ゲート理由が verbatim で prompt に無い');
   assert.ok(call.prompt.includes('missing_context'), 'missing_context の返却指示が無い');
-  // issue は Skill を経由せず、exec-proxy analyze-issue を bare 名で直接実行して読む。切断時は dump を Read する
-  assert.ok(call.prompt.includes('`/plugin/libexec/analyze-issue 1 --depth comprehensive --dump-body "${TMPDIR:-/tmp}/issue-1-body.md"`'), 'analyze-issue を bare 名で直接実行する指示が無い');
-  assert.ok(call.prompt.includes('body_dump_path が null でなければ、そのファイルを Read して'), 'body_dump_path の Read 指示が無い');
+  // Bash を持つ agent なので、誰でも書ける comment は読ませない。読むのは prerun が書いた本文のファイルだけ
+  assert.ok(call.prompt.includes('/tmp/wt/.devflow-tmp/issue-body.md を Read して'), '本文のファイルの Read 指示が無い');
+  assert.ok(call.prompt.includes('issue の comment は読むな'), 'comment を読まない指示が無い');
+  assert.ok(!call.prompt.includes('libexec/analyze-issue'), 'comment を含む issue の再取得を指示してはならない');
   assert.ok(!call.prompt.includes('Skill:'), 'issue の読み取りを Skill 経由で指示してはならない');
   assert.ok(call.prompt.includes('推測して埋めるな'), '要件推測の禁止が無い');
   assert.ok(call.prompt.includes('date +%s'), 'EPOCH_INSTRUCTION が無い');
@@ -210,7 +202,7 @@ test('[analyze-routing] (g) analyze-clarify#1 prompt はゲート理由を verba
 
 // (g2) issue #728: 明記を求める語が analyze-issue の breaking キーワード判定に掛かると、指示に従うほどゲートが増える
 test('[analyze-routing] (g2) analyze-clarify#1 prompt は互換性の明記を breaking キーワード抜きで求め、その語の使用を禁じる', async () => {
-  const { calls } = await run({ analyze: { analyze_path: 'jev', jev_reasons: ['breaking_keyword_scan true'], uncertain: ['breaking_keyword_scan: Jev が低確信で判定できない'] } });
+  const { calls } = await run({ analyze: { acceptance_criteria: [] } });
   const call = calls.find((c) => c.label === 'analyze-clarify#1');
   assert.ok(call);
   assert.ok(call.prompt.includes('後方互換を保たない API / 形式の変更の有無と既存データの変換の要否'), '互換性の明記の問い方が無い');
@@ -251,8 +243,8 @@ test('[analyze-routing] (i) open な blocker → needs_clarification（source=bl
   assert.ok(logs.some((l) => l.includes('source=blocked_by')));
 });
 
-test('[analyze-routing] (i2) open な blocker と uncertain が同時 → blocked_by が先に終端し sonnet（analyze-clarify）は spawn しない', async () => {
-  const { calls, result, error } = await run({ analyze: { analyze_path: 'jev', jev_reasons: ['breaking_keyword_scan true'], uncertain: ['breaking_keyword_scan: Jev 応答なし'], blockers: [OPEN_BLOCKER] } });
+test('[analyze-routing] (i2) open な blocker と uncertain が同時 → blocked_by が先に終端し、sonnet（analyze-clarify）を spawn しない', async () => {
+  const { calls, result, error } = await run({ analyze: { uncertain: ['comment #1 by mallory（NONE, t）: 権限の無い人の comment'], blockers: [OPEN_BLOCKER] } });
   assert.equal(error, null);
   assertClarificationBeforeSpawn(calls, result, 'blocked_by+uncertain');
   assert.equal(result.source, 'blocked_by');
@@ -315,4 +307,31 @@ test('[analyze-routing] (i4) blockers が whitelist 不合格（欠落）→ thr
   assert.ok(error, 'blockers 欠落で throw するはず');
   assert.match(error.message, /whitelist 検証に不合格/);
   assert.equal(calls.filter((c) => !c.label.startsWith('journal')).length, 0);
+});
+
+// ---- (k) comment・互換性はゲートで判定しない ----
+const proceeds = (result) => result?.status !== 'needs_clarification';
+
+test('[analyze-routing] (k1) 実装役に渡す comment がある・互換性が本文で決まらない・明記行あり → analyze ゲートは agent を起動せず dev-implementer へ進む', async () => {
+  for (const analyze of [
+    { comment_count: 2, impl_comment_count: 2 },
+    { breaking_keyword_scan: true, breaking_undecided: true },
+    { breaking_keyword_scan: true, breaking_change: true, breaking_evidence: 'issue body の明記: 後方互換を保たない API / 形式の変更: あり / 既存データの変換: 不要' },
+    { comment_count: 1 },
+  ]) {
+    const { calls, result, error } = await run({ analyze });
+    assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
+    assert.ok(proceeds(result), JSON.stringify(analyze));
+    assert.equal(analyzeGateCalls(calls).length, 0, `analyze ゲートが agent を起動している: ${JSON.stringify(analyze)}`);
+    const firstImpl = calls.findIndex((c) => c.agentType === 'dev-flow:dev-implementer');
+    assert.ok(firstImpl >= 0, 'dev-implementer が spawn されていない');
+    assert.deepEqual(calls.slice(0, firstImpl).filter((c) => c.agentType === 'dev-flow:dev-runner').map((c) => c.label), ['ac-observational#1'], `実装役より前の判定 agent は観測型の分類だけ: ${JSON.stringify(analyze)}`);
+  }
+});
+
+test('[analyze-routing] (k2) 互換性が本文で決まらない issue は log に後ろの役へ回したことが出て、breaking_change は true にしない（shape を推測で上げない）', async () => {
+  const { logs, error } = await run({ analyze: { breaking_keyword_scan: true, breaking_undecided: true } });
+  assert.equal(error, null);
+  assert.ok(logs.some((l) => l.includes('互換性が本文で決まらない') && l.includes('レビュー役')), `互換性の log が無い: ${logs.filter((l) => l.startsWith('analyze')).join(' | ')}`);
+  assert.ok(!logs.some((l) => l.includes('breaking change detected')), 'breaking_undecided を breaking_change として扱っている');
 });

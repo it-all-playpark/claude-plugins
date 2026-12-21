@@ -186,7 +186,7 @@ export function recordPrIterate(stub = prIterateStub()) {
 
 /**
  * dev-flow-prerun の analyze 段の出力（args.setup.analyze）を返す。
- * 既定は contract 経路（AC ['a','b'] / issue_type 'fix' / breaking なし / comment なし / uncertain 空）で、
+ * 既定は contract 経路（AC ['a','b'] / issue_type 'fix' / breaking なし / comment なし / uncertain 空 / 互換性は決まっている）で、
  * dev-flow.js の analyze ゲートは analyze-clarify を spawn せずに通過する（観測型の判定は通過後の分類 agent
  * ac-observational#N が行う。既定 responder は全 AC false を返す — devFlowResponder 参照）。
  *
@@ -194,10 +194,10 @@ export function recordPrIterate(stub = prIterateStub()) {
  */
 export function prerunAnalyze(overrides = {}) {
   return {
-    ok: true, analyze_path: 'contract', jev_reasons: [],
+    ok: true, analyze_path: 'contract',
     issue_title: 'stub-issue-title', issue_type: 'fix', acceptance_criteria: ['a', 'b'],
-    breaking_keyword_scan: false, breaking_change: false, breaking_evidence: '',
-    comment_count: 0, comment_overrides: [], comment_conflicts: [], uncertain: [], blockers: [],
+    breaking_keyword_scan: false, breaking_change: false, breaking_evidence: '', breaking_undecided: false,
+    comment_count: 0, impl_comment_count: 0, uncertain: [], blockers: [],
     contract: 't1', ac_heading_near_miss: [], duration_seconds: 5,
     ...overrides,
   };
@@ -570,8 +570,7 @@ export function devFlowResponder(overrides = {}, { issue = 1 } = {}) {
     if (label === 'resolve-test-commands') return testCommandsPrepareResponse();
     if (label === 'rg-state-dir') return { state_dir: '/tmp/rg-state' };
     // Analyze phase は args.setup.analyze（prerunAnalyze）から REQ を組み、通常経路では spawn しない。
-    // ゲート（AC 空 / comment_conflicts / uncertain）が引いたときだけ analyze-clarify#N（dev-runner）が
-    // 人間向け missing_context を返す（issue #690）。
+    // ゲート（AC 空 / uncertain）が引いたときだけ analyze-clarify#N（dev-runner）が人間向け missing_context を返す（issue #690）。
     if (label.startsWith('analyze-clarify')) return { missing_context: ['stub-clarify-question'] };
     // ゲート通過後の観測型の分類 agent（ac-observational#N。全 AC を 1 回で渡す。issue #1259）。既定は prompt に載った
     // 全 AC を観測型でない（false）・検証コマンドなしと返す。観測型の経路を見る test は acObservationalResponse で上書きする。

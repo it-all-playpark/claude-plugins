@@ -187,7 +187,7 @@ test('[isolation-wiring] written:false の throw メッセージは pr-iterate-r
   assert.match(message, /EnterWorktree/, 'throw メッセージに回避手順（EnterWorktree）の一部が含まれるべき');
   assert.match(
     message,
-    /Workflow\(\{ name: "dev-flow:pr-iterate-run", args: "\{ pr: 5, plugin_root: '\/plugin' \}" \}\)/,
+    /Workflow\(\{ name: "dev-flow:pr-iterate-run", args: \{ pr: 5, plugin_root: '\/plugin' \} \}\)/,
     'throw メッセージの再実行手順は namespaced workflow 名 dev-flow:pr-iterate-run・PR 番号と plugin_root の args を指すべき（issue #455 / #828: 旧名・dev-flow 誤 workflow 名の再発防止）',
   );
   assert.doesNotMatch(message, /name: "dev-flow"/, 'throw メッセージが誤って dev-flow を再起動先として指示してはいけない');

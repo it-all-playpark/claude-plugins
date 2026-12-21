@@ -1101,5 +1101,7 @@ export function prPhaseFailureComment({ worktree, branch, facts, commands }) {
     + `\n### 理由\n\n${reasonFence}\n${facts.failure_reason}\n${reasonFence}\n\n`
     + `### 回収手順（worktree で上から順に実行）\n\n${cmdFence}\n${cmdText}\n${cmdFence}\n\n`
     + (facts.pr_number ? 'PR は作成済みなので作り直さない。\n' : `commit message と PR body は \`.devflow-tmp/commit-msg.txt\` / \`.devflow-tmp/pr-body.md\` に保存済みのものを使う（再生成しない）。`
-    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`);
+    + `\`<N>\` は PR 作成（\`gh api -X POST …/pulls\`）の応答の \`number\`。\n`)
+    // prerun-analyze.sh が dev-flow 自身の comment として外す marker（無いと再実行のたびに実装役の読む comment のファイルに入る）
+    + `\n<!-- dev-flow:pr_phase_failed -->\n`;
 }
