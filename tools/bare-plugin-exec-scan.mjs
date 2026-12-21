@@ -11,6 +11,7 @@
 //   - *.md（frontmatter を除く）: コードフェンスの中の行頭、インラインコードの先頭（`<name> <引数>`）
 //   - *.js / *.mjs（コメント行を除く）: 文字列の中の改行（\n）の直後とバッククォートの直後（`<name> <引数>`）
 //   - *.sh（コメント行を除く）: 行頭、`$(`・`&&`・`||`・`|`・`;` の直後、`exec` / `bash` の直後
+//     `if`・`elif`・`while`・`until`・`then`・`do`・`else`・`!` の直後（空白を挟む）
 // 対象外: 人が読む説明（README.md）・dev-flow の pipeline の説明文書（plugins/dev-flow/dev-flow/references/。workflow の
 // 動きを説明する文書で、実行させる文は workflow の prompt が持つ）・テスト（*.test.* / *.bats / test-helpers / tests /
 // fixtures）・実行物そのもの（libexec/）・生成コピー（_lib/core/）・分類表（bin-sandbox.tsv）。引数を伴わない名前だけの
@@ -76,7 +77,9 @@ export function bareExecLines(file, text, names) {
       if (inString.test(line)) hits.push(i + 1);
     });
   } else if (file.endsWith('.sh')) {
-    const command = new RegExp(`(?:^[ \\t]*(?:(?:exec|bash)[ \\t]+)?|\\$\\([ \\t]*|&&[ \\t]*|\\|\\|?[ \\t]*|;[ \\t]*)${alt}(?:[ \\t]|$)`);
+    // キーワードは単語として立っているもの（直前が行頭・空白・`;`・`&`・`|`・`(`）だけを見る（`if_x`・`doctor` は当たらない）
+    const keyword = '(?:^|[ \\t;&|(])(?:if|elif|while|until|then|do|else|!)[ \\t]+';
+    const command = new RegExp(`(?:^[ \\t]*(?:(?:exec|bash)[ \\t]+)?|\\$\\([ \\t]*|&&[ \\t]*|\\|\\|?[ \\t]*|;[ \\t]*|${keyword})${alt}(?:[ \\t]|$)`);
     lines.forEach((line, i) => {
       if (/^[ \t]*#/.test(line)) return;
       if (command.test(line)) hits.push(i + 1);
