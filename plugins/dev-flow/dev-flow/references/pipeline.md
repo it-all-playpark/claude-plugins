@@ -128,7 +128,7 @@ label の一覧は書き写さず定数名かファイルで指す（値の正�
   - 実効 shape — `classifyShape` が realized diff の file 数・行数と issue 由来の決定論特徴量（AC 数・`issue_type`・構造化 `breaking_change`）で
     1 回で決める。数える file は ephemeral・宣言外・基準画像を除いたもの。安全 floor（count 欠損・AC 欠落・out-of-enum の
     `issue_type`・`breaking_change === true` → complex）を通った run だけ、行数で下げ方向にだけ補正する。LLM の事前見積もりは使わない
-  - フル経路の強制条件（`evalForced`）— danger-grep / testsurf の hit・green-fix・drop・宣言外変更。micro が lite route に入れるかを決める
+  - フル経路の強制条件（`evalForced`）— danger-grep / testsurf の hit・green-fix・drop・宣言外変更・互換性が本文で決まらない（`breaking_undecided`）。micro が lite route に入れるかを決める
   - 宣言外変更 — implementer が申告しなかった変更を concern に積む
   - security review 対象か: lite の入口。pr-iterate は引数で受けず reviewer 不問で hook が縛る `security-codex-relay` が取る
 - この phase は判定しない。判定役が確かめる項目（SEC / TESTSURF seed と、implementer の concern・green-fix の監査・宣言外変更・未解消の

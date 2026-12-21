@@ -210,6 +210,7 @@ fail-closed** で SEC seed を全 unchecked にして merge tier を HOLD へ倒
 
 - danger-grep hit / test-weakening 検出 / plan 宣言外の変更
 - green-fix が発生した / dev-implementer が null を返して task を落とした
+- 互換性が issue 本文で決まらない（`breaking_undecided`）
 
 この phase は判定をしない。判定役（PR の後の review）が確かめる項目を ledger に積むだけで、積んだ項目は nested pr-iterate の
 引数 `judgement`（AC ごとの actor・観測型・危険クラス・test-weakening の検出・concern）で review に渡る。危険クラスと
@@ -300,7 +301,7 @@ realized diff のファイル数（ephemeral・宣言外を除外した数）・
 した場合は例外なく complex へ落ちる安全弁が効く。floor を通過した run だけ、行数が全ファイル分取れていれば
 差分の中身で下げ方向に補正する（docs と対応本番ありのテストを数えない / 削除主体なら 1 段下げ / complex は
 追加 100 行超のときだけ。テストだけの run は補正しない）。micro の LITE 経路に対する意味的リスクの安全網は
-フル経路の強制条件（danger-grep / testsurf / green-fix / dropped task / 宣言外変更）が担う。
+フル経路の強制条件（danger-grep / testsurf / green-fix / dropped task / 宣言外変更 / `breaking_undecided`）が担う。
 
 ```mermaid
 flowchart TD

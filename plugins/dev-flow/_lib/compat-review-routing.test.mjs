@@ -5,7 +5,8 @@
 // Final reconcile が escalate（ESC-COMPAT）を積んで merge tier を HOLD にする（fail-closed）。
 //
 //   (a) breaking_undecided でない run: CONCERN-COMPAT は review に届かず、HOLD にしない
-//   (b) breaking_undecided: micro でも lite 経路に入らず、CONCERN-COMPAT が review の判定依頼（judgement.concerns）に届く
+//   (b) breaking_undecided: 他の条件がすべて lite に入る micro でも lite 経路に入らず（対照: breaking_undecided でなければ lite）、
+//       CONCERN-COMPAT が review の判定依頼（judgement.concerns）に届く
 //   (c) review が CONCERN-COMPAT を resolved（evidence 付き）→ 互換性の理由で HOLD にしない
 //   (d) review が unresolved を返す・答えを返さない → merge tier は HOLD（ESCALATE-TO-HUMAN）
 //   (e) review が resolved の後に fix が入り、最終 tree の再検証が unresolved を返す → merge tier は HOLD
@@ -23,9 +24,9 @@ import { COMPAT_CONCERN_ID } from './analyze-contract.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude', 'workflows', 'dev-flow.js'), 'utf8');
 
-async function run({ analyze = {}, resolutions = [] } = {}) {
+async function run({ analyze = {}, resolutions = [], overrides = {} } = {}) {
   const rec = recordPrIterate(prIterateStub({ judgement: { concern_resolutions: resolutions } }));
-  const { ctx, calls, logs } = makeDevFlowSandbox({ workflow: rec.workflow, extra: { args: analyzeArgs(1, analyze) } });
+  const { ctx, calls, logs } = makeDevFlowSandbox({ overrides, workflow: rec.workflow, extra: { args: analyzeArgs(1, analyze) } });
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, 'compat-review-routing');
   assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
@@ -42,12 +43,19 @@ test('[compat-review] (a) breaking_undecided でない run は CONCERN-COMPAT �
 });
 
 test('[compat-review] (b) breaking_undecided の run は lite 経路に入らず、CONCERN-COMPAT が review の判定依頼に届く', async () => {
-  const { rec, logs } = await run({ analyze: UNDECIDED });
+  const { overrides } = DEV_FLOW_SCENARIOS.lite;
+  const control = await run({ overrides });
+  assert.equal(control.result.route, 'lite', `対照の run が lite 経路に入っていない: ${control.result.route}`);
+
+  const { rec, calls, logs, result } = await run({ analyze: UNDECIDED, overrides });
+  assert.equal(result.shape, 'micro');
+  assert.equal(result.route, 'full');
+  assert.equal(calls.filter((c) => c.label === 'pr-review-lite').length, 0, 'lite の review が起動している');
   assert.ok(rec.args(), 'nested pr-iterate が起動していない（lite 経路に入った）');
   const items = compatConcerns(rec);
   assert.equal(items.length, 1, `CONCERN-COMPAT が review に届いていない: ${JSON.stringify(rec.args()?.judgement?.concerns)}`);
   assert.match(String(items[0].text), /差分/);
-  assert.ok(logs.some((l) => l.includes('互換性が本文で決まらない')), '強制理由の log が無い');
+  assert.ok(logs.some((l) => l.includes('micro だが') && l.includes('互換性が本文で決まらない')), '強制理由の log が無い');
 });
 
 test('[compat-review] (c) review が CONCERN-COMPAT を resolved（evidence 付き）→ 互換性の理由で HOLD にしない', async () => {
