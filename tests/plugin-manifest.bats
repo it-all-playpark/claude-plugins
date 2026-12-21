@@ -33,7 +33,7 @@ MARKETPLACE_JSON="$REPO_ROOT/.claude-plugin/marketplace.json"
 ROOT_PLUGIN_JSON="$REPO_ROOT/.claude-plugin/plugin.json"
 
 PLUGIN_NAMES=(playpark-core dev-flow playpark-skills host-exec meeting bg-sessions mosh-paste)
-SKILL_PLUGIN_NAMES=(playpark-core dev-flow playpark-skills meeting)
+SKILL_PLUGIN_NAMES=(dev-flow playpark-skills meeting)
 
 plugin_json_path() {
     echo "$REPO_ROOT/plugins/$1/.claude-plugin/plugin.json"
@@ -258,4 +258,13 @@ plugin_json_path() {
     run claude --plugin-dir "$REPO_ROOT/plugins/dev-flow" plugin details dev-flow
     [ "$status" -eq 0 ]
     [[ "$output" == *"Agents ($actual)"* ]]
+}
+
+@test "playpark-core は skill を持たず、plugin.json に skills キーが無い（空の skills 宣言は claude.ai の同期で警告になる）" {
+    run jq -r 'has("skills")' "$(plugin_json_path playpark-core)"
+    [ "$status" -eq 0 ]
+    [ "$output" = "false" ]
+    run find "$REPO_ROOT/plugins/playpark-core" -name SKILL.md
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
 }
