@@ -1,25 +1,25 @@
 # Journal Entry Format
 
-Skills log via helper script:
+Skills log via helper script (`<plugin_root>` is the absolute location of a plugin that ships `libexec/journal`: playpark-core, or dev-flow, which carries a generated copy):
 
 ```bash
 # Log success
-journal log <skill> success \
+<plugin_root>/libexec/journal log <skill> success \
   [--issue N] [--duration-turns N] [--context "key=value"]
 
 # Log failure
-journal log <skill> failure \
+<plugin_root>/libexec/journal log <skill> failure \
   --error-category <cat> --error-msg "message" \
   [--error-phase "phase_name"] \
   [--recovery "what was done"] [--recovery-turns N]
 
 # Log partial (completed with issues)
-journal log <skill> partial \
+<plugin_root>/libexec/journal log <skill> partial \
   --error-category <cat> --error-msg "message" \
   --recovery "workaround applied" --recovery-turns N
 
 # Telemetry (any JSON object, stored as-is under .telemetry)
-journal log <skill> success \
+<plugin_root>/libexec/journal log <skill> success \
   --telemetry-json '{"merge_tier":"REVIEW","shape":"standard"}'
 ```
 
@@ -72,7 +72,7 @@ The `YYYY-MM-DD` prefix is the UTC date of `timestamp`. `query --since` and `pru
 
 ## Retention
 
-`journal prune [--days 30] [--keep a,b] [--dry-run]` deletes entries older than `--days` unless their `skill` is in the keep list. The default keep list is the dev-flow family (`PRUNE_KEEP_DEFAULT` in `journal.sh`); dev-flow-health judges first_seen / resolved from the full dev-flow / pr-iterate history, so those entries are never pruned by age. Files whose name does not start with a date, or whose JSON cannot be parsed, are kept.
+`<plugin_root>/libexec/journal prune [--days 30] [--keep a,b] [--dry-run]` deletes entries older than `--days` unless their `skill` is in the keep list. The default keep list is the dev-flow family (`PRUNE_KEEP_DEFAULT` in `journal.sh`); dev-flow-health judges first_seen / resolved from the full dev-flow / pr-iterate history, so those entries are never pruned by age. Files whose name does not start with a date, or whose JSON cannot be parsed, are kept.
 
 `track-skill` (the PreToolUse `Skill` hook) runs `prune` in the background at most once a day, using `$JOURNAL_DIR/.last-prune` as the stamp. `JOURNAL_PRUNE_DAYS` sets the retention days; `JOURNAL_PRUNE_DAYS=0` disables the automatic run.
 

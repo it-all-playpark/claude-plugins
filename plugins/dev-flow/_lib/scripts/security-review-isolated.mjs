@@ -1,9 +1,9 @@
 // security-review-isolated.mjs - 指示ファイルを変える PR（pr-iterate の security_review.stop_reason = reviewer_context_changed）の
 // 敵対的 security review を、PR の worktree に一度も入らない別の `claude -p` プロセスで人が回す CLI（issue #1083）。
-// bin/security-review-isolated（_shared/scripts/security-review-isolated.sh 経由）から呼ぶ。
+// libexec/security-review-isolated（_shared/scripts/security-review-isolated.sh 経由）から呼ぶ。
 //
 // Usage: security-review-isolated <PR番号> [--repo owner/repo]   （repo の checkout の中で実行する）
-//   1. gh pr view で PR の head sha と base を取る（git fetch origin で head を checkout に取り込む）。checkout の HEAD が
+//   1. gh-rest.sh の pr-view（REST の GET）で PR の head sha と base を取る（git fetch origin で head を checkout に取り込む）。checkout の HEAD が
 //      PR の commit を含む（PR の worktree・branch で実行した）ときは exit 2
 //   2. security-review-scope <checkout> origin/<base> <head> --save-diff で diff を checkout の外に保存する
 //   3. 新しく作った空のディレクトリ（checkout の外・保存先の祖先でない）を cwd にする
@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url'
 import { headBoundSecurityReviewSchemas, securityReviewPrompt, securityReviewVerdict } from '../security-review.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const SCOPE_BIN = join(here, '..', '..', 'bin', 'security-review-scope')
+const SCOPE_BIN = join(here, '..', '..', 'libexec', 'security-review-scope')
 const AGENT = 'dev-flow:security-reviewer'
 const NOTE = '注意: この結果は pr-iterate / dev-flow の gate に戻らない（Merge tier は HOLD のまま）。merge 判断の材料にする'
 
@@ -97,11 +97,11 @@ try {
 let headSha
 let base
 try {
-  const view = JSON.parse(run('gh', ['pr', 'view', pr, ...(repo ? ['--repo', repo] : []), '--json', 'headRefOid,baseRefName']))
+  const view = JSON.parse(run('bash', [join(here, '..', '..', '_shared', 'scripts', 'gh-rest.sh'), 'pr-view', pr, ...(repo ? ['--repo', repo] : []), '--json', 'headRefOid,baseRefName']))
   headSha = String(view.headRefOid ?? '').toLowerCase()
   base = String(view.baseRefName ?? '')
 } catch {
-  undetermined(`gh pr view ${pr} が失敗した`)
+  undetermined(`PR ${pr} の読み取り（gh-rest pr-view）が失敗した`)
 }
 if (!/^[0-9a-f]{40}$/.test(headSha)) undetermined('PR の head sha が 40 桁の hex でない')
 try {

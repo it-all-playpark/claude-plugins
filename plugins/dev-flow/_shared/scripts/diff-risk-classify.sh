@@ -23,9 +23,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# _lib/common.sh は playpark-core plugin にある。core の bin/journal（PATH）を起点に解決する（plugin 境界を ../ で跨がない）
-_CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
-source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
+# common.sh は playpark-core の正本の生成コピー（_lib/core/。tools/sync-core-copies.mjs）を自分の場所から読む
+source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"
 
 # Print $1 (a complete JSON line) to stdout.
 emit_json() {
@@ -131,7 +130,7 @@ if [[ "$MODE" == "working-tree" ]]; then
     # The snapshot commit carries staged, unstaged and untracked changes. A failed snapshot is an
     # error, never an empty diff (unknown input must not read as clean -- fail-closed).
     set +e
-    SNAPSHOT="$(verify-snapshot commit "$GIT_ROOT" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)"
+    SNAPSHOT="$("${DEVFLOW_VERIFY_SNAPSHOT:-$SCRIPT_DIR/../../libexec/verify-snapshot}" commit "$GIT_ROOT" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)"
     set -e
     if [[ -z "$SNAPSHOT" ]]; then
         die_json "verify-snapshot failed" 1

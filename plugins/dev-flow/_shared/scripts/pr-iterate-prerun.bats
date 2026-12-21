@@ -3,7 +3,7 @@ bats_require_minimum_version 1.5.0
 
 # Tests for _shared/scripts/pr-iterate-prerun.sh (issue #828)
 #
-# pr-iterate-prerun は /pr-iterate 単体起動の isolation preflight（gh pr view → fetch → PR head 一致検証 →
+# pr-iterate-prerun は /pr-iterate 単体起動の isolation preflight（PR の読み取り → fetch → PR head 一致検証 →
 # 使う worktree の決定 → head branch への付け替え → 書き込み probe → HEAD 合わせ）を 1 コマンドで行う。
 # worktree は作らず、cwd が使う worktree の中でなければ enter_required を返す（issue #1423）。
 # fixture は bare origin（main + PR head の feature/x）+ clone した ROOT。gh は stub する。
@@ -62,7 +62,7 @@ FLOW_SH
     cat >"$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_STUB_LOG"
-# GH_STUB_HINT: gh 2.105.0 がエージェント環境で成功した gh pr view にも stderr へ出す案内を真似る
+# GH_STUB_HINT: gh 2.105.0 がエージェント環境で成功した PR の読み取りにも stderr へ出す案内を真似る
 if [[ -n "${GH_STUB_HINT:-}" ]]; then
     echo "hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:" >&2
 fi
@@ -76,12 +76,14 @@ if [[ "$1" == "run" ]]; then
     cat "$GH_RUN_STUB_FIXTURE"
     exit 0
 fi
-cat "$GH_STUB_FIXTURE"
+# PR の読み取り（gh-rest.sh の gh api GET）は、pr view 形の fixture から gh-rest-stub.sh が応答を作る
+GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE" exec bash "$GH_REST_STUB" "$@"
 STUB
     chmod +x "$STUB_DIR/gh"
     export PATH="$STUB_DIR:$PATH"
     export GH_STUB_LOG="$BATS_TEST_TMPDIR/gh.log"
     export GH_STUB_FIXTURE="$BATS_TEST_TMPDIR/pr.json"
+    export GH_REST_STUB="$(dirname "$SCRIPT")/../../_lib/test-helpers/gh-rest-stub.sh"
     unset GH_STUB_FAIL GH_RUN_STUB_FIXTURE GH_STUB_HINT
     write_pr_fixture "$HEAD_SHA"
     # user 設定（"dev-flow".security_reviewer の読み先）を実行者の環境から切り離す
@@ -110,7 +112,7 @@ write_user_reviewer_config() {
     jq -n --arg r "$2" '{"dev-flow": {security_reviewer: $r}}' > "$HOME/$1"
 }
 
-# 第 2 引数: PR コメント（gh pr view --json comments の配列）。省略時は []
+# 第 2 引数: PR コメント（pr view 形の comments の配列）。省略時は []
 write_pr_fixture() {
     jq -n --arg oid "$1" --argjson comments "${2:-[]}" \
         '{url: "https://github.com/acme/skills/pull/5", headRefName: "feature/x", baseRefName: "main", headRefOid: $oid, comments: $comments}' \
@@ -150,7 +152,7 @@ advance_origin_head() {
     [ -z "$(git -C "$wt" status --porcelain)" ]
     # Claude Code が作った branch は消さない
     git -C "$ROOT" show-ref --verify --quiet refs/heads/worktree-pr-5
-    grep -qx "pr view 5 --json url,headRefName,baseRefName,headRefOid,comments,title,body" "$GH_STUB_LOG"
+    grep -qx 'api repos/{owner}/{repo}/pulls/5' "$GH_STUB_LOG"
     # 書けないパスが無ければ git switch が通り、skip-worktree を付けない
     echo "$output" | jq -e '.skip_worktree == []'
     [ -z "$(git -C "$wt" ls-files -v | grep '^S' || true)" ]
@@ -280,12 +282,12 @@ advance_origin_head() {
     [ "$(git -C "$ROOT" worktree list --porcelain)" = "$before" ]
 }
 
-@test "(1b) --repo を gh pr view に渡し、出力の repo はその値" {
+@test "(1b) --repo を PR の読み取りに渡し、出力の repo はその値" {
     cd "$ROOT"
     run bash "$FLOW" 5 --repo other/name
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.ok == true and .repo == "other/name"'
-    grep -qx "pr view 5 --repo other/name --json url,headRefName,baseRefName,headRefOid,comments,title,body" "$GH_STUB_LOG"
+    grep -qx "api repos/other/name/pulls/5" "$GH_STUB_LOG"
 }
 
 # ---- (2) 再利用 ----
@@ -540,7 +542,7 @@ advance_origin_head() {
 
 # ---- (5) その他の fail-closed ----
 
-@test "(5a) gh pr view が失敗 -> ok:false、error に gh の出力" {
+@test "(5a) PR の読み取りが失敗 -> ok:false、error に gh の出力" {
     export GH_STUB_FAIL=1
     cd "$ROOT"
     run bash "$FLOW" 5
@@ -549,7 +551,7 @@ advance_origin_head() {
     echo "$output" | jq -e '.error | test("HTTP 404")'
 }
 
-@test "(5a2) gh pr view が成功して stderr に案内を出しても ok:true（JSON は stdout だけから読む）" {
+@test "(5a2) PR の読み取りが成功して stderr に案内を出しても ok:true（JSON は stdout だけから読む）" {
     export GH_STUB_HINT=1
     cd "$ROOT"
     run --separate-stderr bash "$FLOW" 5
@@ -646,7 +648,7 @@ comment_json() {
     jq -n --arg body "$1" --arg url "$2" '{author: {login: "bot"}, body: $body, url: $url}'
 }
 
-@test "(5f) dev-flow marker を持つ最後のコメントから prior_devflow {tier, codes, url, head_sha} を出し、gh pr view は prerun 1 回につき 1 回だけ" {
+@test "(5f) dev-flow marker を持つ最後のコメントから prior_devflow {tier, codes, url, head_sha} を出し、PR の snapshot は prerun 1 回につき 1 枚だけ" {
     local hold_old hold_new iterate comments
     hold_old="$(comment_json $'## dev-flow\n<!-- gate_policy: llm-major-advisory -->\n<!-- dev-flow:HOLD codes=escalate -->' "https://github.com/acme/skills/pull/5#issuecomment-1")"
     # AC の引用で本文中に marker と同じ形の文字列があっても、末尾の marker を採る
@@ -660,8 +662,8 @@ comment_json() {
     echo "$output" | jq -e '.ok == true'
     echo "$output" | jq -e '.prior_devflow == {tier: "HOLD", codes: ["iterate_non_lgtm", "ci_checks_failed"], url: "https://github.com/acme/skills/pull/5#issuecomment-2", head_sha: null}'
     # enter_required を返す 1 回目と、worktree に入った後の 2 回目
-    [ "$(grep -c '^pr ' "$GH_STUB_LOG")" -eq 2 ]
-    grep -qx "pr view 5 --json url,headRefName,baseRefName,headRefOid,comments,title,body" "$GH_STUB_LOG"
+    [ "$(grep -c '/pulls/5$' "$GH_STUB_LOG")" -eq 2 ]
+    [ "$(grep -c '/issues/5/comments' "$GH_STUB_LOG")" -eq 2 ]
 }
 
 @test "(5g) HOLD 以外の marker は codes:[]、後に載った dev-flow サマリーを採る" {
@@ -1079,7 +1081,7 @@ write_pr_fixture_with_intent() {
         >"$GH_STUB_FIXTURE"
 }
 
-@test "(11a) gh pr view の title・body を加工せずに pr_intent に載せる（4000 字ちょうどの body も載せる。ok:false では載せない）" {
+@test "(11a) PR の title・body を加工せずに pr_intent に載せる（4000 字ちょうどの body も載せる。ok:false では載せない）" {
     cd "$ROOT"
     printf '.husky の denyWrite を深さ固定にする\n\n- node_modules 内の `.husky` を展開できるようにする\n' > "$BATS_TEST_TMPDIR/body.md"
     write_pr_fixture_with_intent 'fix(sandbox): .husky の deny を深さ固定にする' "$BATS_TEST_TMPDIR/body.md"
@@ -1164,7 +1166,7 @@ write_pr_fixture_with_intent() {
 
 # ---- (6) 静的 pin ----
 
-@test "(6a) 静的pin: push しない・gh は読み取り（pr view / run list）のみ" {
+@test "(6a) 静的pin: push しない・gh を直接呼ぶのは読み取りの run list のみ（PR は gh-rest.sh の GET）" {
     run grep -E 'git (-C [^ ]+ )?push' "$SCRIPT"
     [ "$status" -ne 0 ]
     run grep -E '(^|[^A-Za-z0-9_-])gh (issue|api|pr (comment|edit|merge|create|close))' "$SCRIPT"

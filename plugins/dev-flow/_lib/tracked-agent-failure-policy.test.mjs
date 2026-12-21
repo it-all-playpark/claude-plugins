@@ -520,14 +520,14 @@ const PR_B8 = {
 };
 
 async function runPrIterateBaseline(config) {
-  const { ctx, calls } = makePrIterateSandbox({ args: '5', overrides: config.overrides });
+  const { ctx, calls } = makePrIterateSandbox({ args: { pr: 5 }, overrides: config.overrides });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   return { result, error, calls };
 }
 
 async function runPrIterateThrow(config, label) {
   const overrides = { ...(config.overrides ?? {}), [label]: THROW };
-  const { ctx, calls } = makePrIterateSandbox({ args: '5', overrides });
+  const { ctx, calls } = makePrIterateSandbox({ args: { pr: 5 }, overrides });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   return { result, error, calls };
 }
@@ -565,11 +565,14 @@ const EXPECTED_PR_ITERATE = {
   // ── issue #1063: LGTM 前の敵対的 security review（対象判定 + security-reviewer）──
   // round 1 の前の判定（#0）と各 round の判定は security-codex-relay で GitHub の PR の sha を取り、fetch して scope を取る（issue #1307）
   'security-pr-head#0': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullはGitHubのPR headを取れないとして対象・reviewer_context_changedに倒すfail-closed' },
+  'security-pr-base#0': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullはbaseのtipを取れないとして対象・reviewer_context_changedに倒すfail-closed' },
   'security-pr-fetch#0': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。返り値は使わず、fetchの失敗はscopeがshaのobjectを読めないことで対象に倒れる' },
   'security-scope#0': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象・reviewer_context_changedとして扱いLGTMにしない（fail-closed）' },
   'security-pr-head#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
+  'security-pr-base#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
   'security-pr-fetch#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。返り値は使わず、fetchの失敗はscopeがshaのobjectを読めないことで対象に倒れる' },
   'security-pr-head#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
+  'security-pr-base#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
   'security-pr-fetch#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。返り値は使わず、fetchの失敗はscopeがshaのobjectを読めないことで対象に倒れる' },
   'security-scope#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱い、diffが無いのでreviewできずsecurity_unresolvedで終端（LGTMにしない）' },
   'security-scope#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱い、diffが無いのでreviewできずsecurity_unresolvedで終端（LGTMにしない）' },
@@ -686,7 +689,7 @@ test("pr-iterate.js baseline に 'pr-meta' / 'isolation-probe' が含まれる�
 
 // ── fail-closed（throw ではない）行: isolation-probe が written:false を返す ──
 test("pr-iterate.js: isolation-probe が {written:false} を返すと throw し message に isoWt（pr-meta の cwd）を含む", async () => {
-  const { ctx } = makePrIterateSandbox({ args: '5', overrides: { 'isolation-probe': { written: false, error: 'x' } } });
+  const { ctx } = makePrIterateSandbox({ args: { pr: 5 }, overrides: { 'isolation-probe': { written: false, error: 'x' } } });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assert.equal(result, null, 'isolation-probe written:false は run を abort させるべき');
   assert.ok(error, 'isolation-probe written:false は throw するべき');

@@ -7,15 +7,15 @@
 # 既存スクリプト (worktree-diff-hash.sh / diff-risk-classify.sh) とローカル read-only git を順に
 # 呼び出して集約するのみで、各スクリプトの判定ロジックは複製しない。
 #
-# 認証付き network I/O は読み取り専用の gh を 1 回だけ持つ (.claude/rules/dev-flow.md の exec-proxy 節。
-# check-ci と同じ形): argv 配列で
+# 認証付き network I/O は読み取り専用の snapshot を 1 枚だけ持つ (.claude/rules/dev-flow.md の exec-proxy 節。
+# check-ci と同じ形): argv 配列で gh-rest.sh (`gh api` の GET だけ。最初に読んだ head sha に固定して check を読む) の
 #
-#   gh pr view <N> [--repo <owner/repo>] --json mergeable,mergeStateStatus,headRefOid,statusCheckRollup,body
+#   gh-rest pr-view <N> [--repo <owner/repo>] --json mergeable,mergeStateStatus,headRefOid,statusCheckRollup,body
 #
 # を実行し、pr / checks / closes を同じ応答から作る。呼び出し側 subagent は本スクリプトを
 # bare 単文で 1 回実行して stdout を返すだけで、gh の stdout を argv に転写しない (入力側の転写の破損で
 # 判定が変わらない)。PR body は pr-closes.jq で true / false に畳み、本文そのものは stdout に出さない。
-# 書き込み系コマンド (fetch / pull / comment / commit / gh pr edit) は一切発行しない。
+# 書き込み系コマンド (fetch / pull / comment / commit / PR の本文の更新) は一切発行しない。
 #
 # Usage: merge-tier-facts.sh --worktree <abs-path> --base <ref> --pr <N> [--repo <owner/repo>] --issue <N>
 #   --base は完全修飾 ref (例: origin/main)。呼び出し側 (dev-flow-finalize.js) が origin/ を付けて渡す。
@@ -48,9 +48,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# _lib/common.sh は playpark-core plugin にある。core の bin/journal（PATH）を起点に解決する（plugin 境界を ../ で跨がない）
-_CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
-source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
+# common.sh は playpark-core の正本の生成コピー（_lib/core/。tools/sync-core-copies.mjs）を自分の場所から読む
+source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"
 
 SUB_KEYS=(diffhash risk changed pr checks closes)
 
@@ -183,25 +182,25 @@ else
 fi
 
 # ============================================================================
-# 4. gh pr view を 1 回 (読み取り専用・argv 配列)。pr / checks / closes は全てこの応答から作る
+# 4. gh-rest pr-view を 1 回 (読み取り専用・argv 配列)。pr / checks / closes は全てこの応答から作る
 # ============================================================================
 
-GH_ARGS=(pr view "$PR")
+GH_ARGS=(pr-view "$PR")
 if [[ "$HAVE_REPO" == true ]]; then
     GH_ARGS+=(--repo "$REPO")
 fi
 GH_ARGS+=(--json mergeable,mergeStateStatus,headRefOid,statusCheckRollup,body)
 
 set +e
-gh_out="$(gh "${GH_ARGS[@]}" 2>"$stderr_tmp")"
+gh_out="$(bash "$SCRIPT_DIR/gh-rest.sh" "${GH_ARGS[@]}" 2>"$stderr_tmp")"
 gh_rc=$?
 set -e
 # gh_error が空でなければ gh 由来の 3 サブ結果 (pr / checks / closes) を同じ error で ok:false にする
 gh_error=""
 if [[ $gh_rc -ne 0 ]]; then
-    gh_error="$(with_stderr "gh pr view failed (exit ${gh_rc})")"
+    gh_error="$(with_stderr "gh-rest pr-view failed (exit ${gh_rc})")"
 elif ! is_json_object "$gh_out"; then
-    gh_error="$(with_stderr "gh pr view stdout is not a JSON object")"
+    gh_error="$(with_stderr "gh-rest pr-view stdout is not a JSON object")"
 fi
 
 # ============================================================================
@@ -225,7 +224,7 @@ elif checks_rollup="$(printf '%s' "$gh_out" | jq -c 'if has("statusCheckRollup")
         | jq -ce -f "$SCRIPT_DIR/ci-rollup.jq" 2>/dev/null)"; then
     checks_json="$(ok_result "$(jq -nc --argjson c "$checks_rollup" '{checks: ($c | map({name, bucket}))}')")"
 else
-    checks_json="$(err_result "gh pr view statusCheckRollup is not an array of checks or null")"
+    checks_json="$(err_result "gh-rest pr-view statusCheckRollup is not an array of checks or null")"
 fi
 
 # ============================================================================
@@ -238,7 +237,7 @@ elif closes_present="$(printf '%s' "$gh_out" | jq -c --arg issue "$ISSUE" -f "$S
     && [[ "$closes_present" == "true" || "$closes_present" == "false" ]]; then
     closes_json="$(ok_result "$(jq -nc --argjson p "$closes_present" '{present: $p}')")"
 else
-    closes_json="$(err_result "gh pr view body is not a string")"
+    closes_json="$(err_result "gh-rest pr-view body is not a string")"
 fi
 
 # ============================================================================

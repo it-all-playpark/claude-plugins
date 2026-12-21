@@ -10,7 +10,7 @@
 //
 //   (1) dispatch pin: label==='merge-tier-facts' の呼び出しが agentType:'dev-runner-haiku-ro'・
 //       phase:'Merge tier'・schema（MERGE_FACTS: properties.pr は required [ok, value]）・prompt が
-//       `merge-tier-facts ... --pr <pr番号> --issue <N>` の bare 単文で gh の単文を持たないことを検証する
+//       `/plugin/libexec/merge-tier-facts ... --pr <pr番号> --issue <N>` の bare 単文で gh の単文を持たないことを検証する
 //       （PR の読み取りはスクリプトが gh pr view を 1 回実行して取る。issue #1311）。
 //   (2) conflicting(mergeable=CONFLICTING) → merge_tier HOLD、reasons に conflict 文言。
 //   (3) conflicting(mergeStateStatus=DIRTY, mergeable 未設定) → merge_tier HOLD。
@@ -102,7 +102,7 @@ test('[gh-pr-view][1] dispatch: merge-tier-facts が agentType=dev-runner-haiku-
   // PR の読み取り（mergeable・mergeStateStatus・headRefOid 等）はスクリプトが gh pr view を 1 回実行して取る。
   // subagent に渡すのは --pr / --issue 付きの bare 単文だけで、gh の stdout を argv に写す段を持たない（issue #1311）。
   assert.ok(
-    c.prompt.includes('`merge-tier-facts --worktree /tmp/wt --base origin/main --pr 405 --issue 405`'),
+    c.prompt.includes('`/plugin/libexec/merge-tier-facts --worktree /tmp/wt --base origin/main --pr 405 --issue 405`'),
     `merge-tier-facts の prompt に --pr / --issue の bare 単文が含まれていない:\n${c.prompt}`,
   );
   for (const banned of ['gh pr view', '--pr-view-data', '--jq']) {

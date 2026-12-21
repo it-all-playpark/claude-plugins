@@ -148,7 +148,7 @@ test('[ci-checks][AC-1][a] merge-tier-facts 呼び出しが 1 回発生し、rol
     `label === 'merge-tier-facts' の call は 1 件のはず (全 labels: ${calls.map((c) => c.label).join(', ')})`,
   );
   assert.ok(
-    factCalls[0].prompt.includes('`merge-tier-facts --worktree /tmp/wt --base origin/main --pr 1 --issue 1`'),
+    factCalls[0].prompt.includes('`/plugin/libexec/merge-tier-facts --worktree /tmp/wt --base origin/main --pr 1 --issue 1`'),
     `merge-tier-facts の prompt に --pr / --issue の bare 単文が含まれていない:\n${factCalls[0].prompt}`,
   );
   assert.ok(!factCalls[0].prompt.includes('statusCheckRollup'), 'rollup の gh コマンドを prompt に書かない');

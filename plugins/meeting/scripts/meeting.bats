@@ -46,8 +46,8 @@ PY
     [[ "$output" == *"meeting skip"* ]]
 }
 
-@test "bin/meeting wrapper から起動できる" {
-    run bash "$BATS_TEST_DIRNAME/../bin/meeting" help
+@test "libexec/meeting wrapper から起動できる" {
+    run bash "$BATS_TEST_DIRNAME/../libexec/meeting" help
     [ "$status" -eq 0 ]
     [[ "$output" == *"meeting rec"* ]]
 }
@@ -1317,12 +1317,6 @@ add_transcript_path() {
     [[ "$output" == *"notes_dir がありません"* ]]
     cmp "$cwd/meetings/2026-01-01-a.md" "$BATS_TEST_TMPDIR/cwd-note.orig"
     diff -r "$evil" "$BATS_TEST_TMPDIR/evil.orig"
-}
-
-@test "/meeting-notes の名前の後入れは meeting set-names で反映し、README は set-names だけを sandbox の外で動かす例を載せる" {
-    skill="$BATS_TEST_DIRNAME/../meeting-notes/SKILL.md"
-    sed -n '/^## 名前の後入れ/,$p' "$skill" | grep -qF 'meeting set-names <DIR> "話者A=田中,話者B=佐藤"'
-    grep -qF '"excludedCommands": ["meeting set-names *"]' "$BATS_TEST_DIRNAME/../README.md"
 }
 
 # doctor の全項目が ✅ になる環境を作る。PATH は stub (swift / ffmpeg / uv / launchctl / security) と、

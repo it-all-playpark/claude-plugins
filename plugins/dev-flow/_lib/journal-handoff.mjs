@@ -19,7 +19,6 @@ export function buildJournalHandoffPayload({
   issue,
   repo,
   pr_number,
-  journal_sh,
   telemetry,
   error_category,
   error_msg,
@@ -33,7 +32,6 @@ export function buildJournalHandoffPayload({
   if (issue != null && issue !== '') payload.issue = Number(issue);
   if (repo != null && repo !== '') payload.repo = String(repo);
   if (pr_number != null && pr_number !== '') payload.pr_number = Number(pr_number);
-  if (journal_sh) payload.journal_sh = journal_sh;
   if (telemetry != null) payload.telemetry = telemetry;
   if (error_category) payload.error_category = error_category;
   if (error_msg) payload.error_msg = error_msg;
@@ -197,12 +195,12 @@ export function buildAbortErrorMsg({ phase, label, error }) {
   return `abort@${phase || '?'}/${label || '?'}: ${msg}`.slice(0, ABORT_ERROR_MSG_MAX);
 }
 
-// buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, journal_sh, phase, label,
+// buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, phase, label,
 // error, telemetry }): abort entry の唯一の組み立て口（dev-flow.js / pr-iterate.js の
 // top-level catch が使う）。outcome:'failure' + error_category:'abort' + error_phase に固定する
 // （legacy fallback / version 分岐なし）。phase/label は error_phase と error_msg に載せ、
 // telemetry には呼び出し側が渡したキーだけを入れる。
-export function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, journal_sh, phase, label, error, telemetry }) {
+export function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, phase, label, error, telemetry }) {
   return buildJournalHandoffPayload({
     skill,
     outcome: 'failure',
@@ -210,7 +208,6 @@ export function buildAbortHandoffPayload({ skill, args, issue, repo, pr_number, 
     issue,
     repo,
     pr_number,
-    journal_sh,
     error_category: ABORT_ERROR_CATEGORY,
     error_msg: buildAbortErrorMsg({ phase, label, error }),
     error_phase: phase || undefined,

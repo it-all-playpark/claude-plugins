@@ -3,7 +3,7 @@ name: dev-flow
 description: |
   Runs the issue-to-LGTM dev-flow pipeline for a GitHub issue: performs isolation
   preflight (dev-flow-prerun: base resolution, worktree selection, the deterministic issue
-  analyze (analyze-issue --contract + bounded Jev judgement); EnterWorktree when prerun returns
+  analyze (analyze-issue --contract); EnterWorktree when prerun returns
   enter_required, then prerun again to switch to the work branch; then deps install via
   ensure-worktree-deps --setup as a separate Bash call) then launches the dev-flow-run dynamic workflow
   (analyze gate (no LLM spawn on the normal path) → implement → validate → diff
@@ -40,14 +40,14 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    repo の外に作れない。repo 外候補は以前の run が残したものを再利用するときだけ使う）。
 
 2. **prerun 実行**: まず作業ブランチ名の `{slug}`（下の `branch_format`）に入れる slug を作る。
-   `gh issue view <N> --json title --jq .title` で issue タイトルを読み、作業の中身を表す 2〜5 語の英語を小文字・
+   `gh api repos/{owner}/{repo}/issues/<N> --jq .title` で issue タイトルを読み、作業の中身を表す 2〜5 語の英語を小文字・
    ハイフン区切りにした slug（`^[a-z0-9]+(-[a-z0-9]+)*$`・40 文字以内。例: 「ログインのタイムアウトを直す」→
    `fix-login-timeout`）を自分で作る（subagent は起動しない。タイトルが日本語でも訳して作る）。
    次に今の cwd（launch dir。リポジトリルートか、その worktree）で Bash 1 コマンドとして
-   `dev-flow-prerun --issue <N> --worktree <手順1で決めた絶対パス> --slug <slug>` を実行する（`args.base` を
+   `${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-prerun --issue <N> --worktree <手順1で決めた絶対パス> --slug <slug>` を実行する（`args.base` を
    明示する場合のみ `--base <ref>` を付ける）。`--slug` は書式に `{slug}` があり新しいブランチ名を作るときだけ使われ、
    書式に `{slug}` が無い・書式に合う既存ブランチを使うときは無視される。前置形（`cd X && ...` / `VAR=x ...` /
-   `bash <path>` 等）は使わず、bare 名を先頭トークンにする。stdout の JSON 1 行で分岐する
+   `bash <path>` 等）は使わず、上の絶対パス（`${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-prerun`）を先頭トークンにする。stdout の JSON 1 行で分岐する
    （`{ok, issue, base, worktree, worktree_status, worktree_registered?, stack, analyze, epoch, ...}`）。
    `dev-flow-prerun` は base 解決・使う worktree と作業ブランチの判定・起点一致検証を行い、worktree は作らない
    （worktree を作る・消す・prune する git コマンドを呼ばない）。cwd が使う worktree の中でなければ、worktree の中には何も書かず
@@ -56,8 +56,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `worktree-<ディレクトリ名>`（未コミットの変更が無いもの）を作業ブランチへ `git switch` で付け替え（新しい branch は
    `origin/<base>` から track なしで作り、local の既存 branch はそのまま switch する。`worktree-<ディレクトリ名>` の branch は
    消さずに残る）、独自コミット・未コミット変更の無い再利用 worktree は base へ fast-forward し、worktree 直下への
-   書き込み probe・`.devflow-tmp` の clean・issue analyze（`analyze-issue --contract` の
-   決定論 parse + Jev 有界判定）・framework 検出まで 1 コマンドで行い、`ok:true` なら同じ JSON を
+   書き込み probe・`.devflow-tmp` の clean・issue analyze（`${CLAUDE_PLUGIN_ROOT}/libexec/analyze-issue --contract` の
+   決定論 parse。権限のある投稿者の comment は実装役が読むファイルに書く）・framework 検出まで 1 コマンドで行い、`ok:true` なら同じ JSON を
    `<worktree>/.devflow-tmp/prerun-setup.json` にも書く。deps install はしない（手順4）。
    repo 設定（`"dev-flow"` の `ci_verify` / `local_verify` / `visual_snapshots` / `pr_title_format` / `security_reviewer` / `branch_format`）は、すべて
    `pr-iterate-prerun` と共通の `_shared/scripts/devflow-config.sh` で、キーごとに (1) user 設定の repo 別の節
@@ -107,14 +107,9 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    run を止めず、merge tier にも使わず、終端サマリーの「参考」に載るだけ。
    `analyze` 段が失敗（GitHub 到達不能 / JSON 不正）しても prerun は `ok:true` のまま
    `analyze.ok:false` + `reason` を返し、`dev-flow-run` が needs_clarification（source=analyze_prerun）で
-   人間へ返す。private repo 等で issue 本文を Jev（外部 API）に送りたくない場合は
-   `DEVFLOW_JEV_DISABLE=1` を prerun の環境に置く（Jev 判定が要る issue は uncertain として
-   needs_clarification に倒れる）。Jev の要否・`jev-classify` のインターフェース・設定方法は `references/jev.md`。
-   Jev 判定が行われないと該当判定は uncertain になり、その文言には原因（jev-broker に接続できない /
-   jev-broker 経由の失敗 / Keychain に届かない / Keychain から API 鍵を読めない / API 鍵が無い /
-   タイムアウト / 通信失敗 / 応答不正）と exit code が載る。wrapper は鍵の取得経路を探さず、
-   needs_clarification をそのまま人間へ返す（鍵の設定や実行環境の調整は人間が判断する。
-   「Keychain に届かない」を見て Keychain のロック解除を試しても直らない）。
+   人間へ返す。権限のある投稿者の comment は prerun が `<worktree>/.devflow-tmp/issue-comments.md` に書き（JSON には件数
+   `analyze.impl_comment_count` だけ）、実装役が書き始める前に読む。権限の無い投稿者の comment は `uncertain` に積まれて止まる。
+   wrapper は comment のファイルを読まず、中身を Workflow の `args` に写さない（`args.setup` には prerun の JSON だけを渡す）。
 
    結果に応じて分岐する:
 
@@ -138,8 +133,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    入ったら、手順2 の `dev-flow-prerun` を**同じ引数で**もう一度実行し、その出力で手順2 の分岐をやり直す
    （2 回目は cwd が worktree の中なので `enter_required` は返らない。返ったら出力を人間に報告して停止する）。
 
-4. **deps install**: 手順2 とは**別の** Bash 呼び出しで、bare 名を先頭トークンにして
-   `ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json` を 1 回実行する
+4. **deps install**: 手順2 とは**別の** Bash 呼び出しで、次の絶対パスを先頭トークンにして
+   `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json` を 1 回実行する
    （前置形は使わない。手順2 のコマンドに `&&` / `;` / パイプで繋がない）。stdout の JSON 1 行が prerun の出力に
    `deps`（`{ok, note}`）と `epoch_end`（install 完了後の時刻）を足し、`hooks_not_running` を install 後の状態で
    上書きした **setup** で、手順5 にこれを渡す。
@@ -148,8 +143,9 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    （run 内で implementer への警告になる）。exit 2（stdout 空）は setup ファイルが読めない場合で、
    stderr を verbatim で人間に報告して停止する。
 
-5. **Workflow 起動**: `Workflow({ name: 'dev-flow:dev-flow-run', args: { issue: <N>, setup: <手順4の
-   stdout JSON を parse した object> } })`。`setup` は加工・要約・キー削除をせずそのまま渡す（手順2 の
+5. **Workflow 起動**: `Workflow({ name: 'dev-flow:dev-flow-run', args: { issue: <N>, plugin_root: '${CLAUDE_PLUGIN_ROOT}', setup: <手順4の
+   stdout JSON を parse した object> } })`。`plugin_root` は dev-flow plugin の場所の絶対パスで、上の値をそのまま渡す
+   （workflow は実行物を `<plugin_root>/libexec/<name>` で呼ぶ。無い・相対パスなら `dev-flow-run` が即 throw する）。`setup` は加工・要約・キー削除をせずそのまま渡す（手順2 の
    prerun 出力は `deps` / `epoch_end` を持たないので、渡すと `dev-flow-run` が即 throw する）。
    `args.base` は渡さない（base は `dev-flow-prerun` が解決済みで、渡すと `dev-flow-run` が
    即 throw する）。
@@ -180,36 +176,37 @@ workflow・スクリプトで動き、PR 自身が書き換えられるため、
 
 ## PR phase 失敗の扱い（`error_category: "pr_phase_failed"`）
 
-PR phase（commit / push / `gh pr create`）が失敗した run は throw せず、`status` / `error_category` が
-`"pr_phase_failed"` の返り値で終わる（PR は無く、pr-iterate・Merge tier・終端サマリは走っていない）。push は
-`pr-push start <log>` で切り離して `pr-push wait <log> --wait-sec <n>` で待ち（lock の待ち上限 1800 秒）、待機の累計が 3600 秒に
-達したら `pr-push stop <log>` で止めて同じ終端になる。返り値には
+PR phase（commit / push / PR の作成）が失敗した run は throw せず、`status` / `error_category` が
+`"pr_phase_failed"` の返り値で終わる（PR は無いか label の付与に失敗したままで、pr-iterate・Merge tier・終端サマリは走っていない）。push は
+`${CLAUDE_PLUGIN_ROOT}/libexec/pr-push start <log>` で切り離して `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait <log> --wait-sec <n>` で待ち（lock の待ち上限 1800 秒）、待機の累計が 3600 秒に
+達したら `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop <log>` で止めて同じ終端になる。返り値には
 `failed_step`（`commit` / `push` / `pr-create` / `unknown`）・`failure_reason`（失敗コマンドの stderr 末尾 verbatim。push は pr-push が
 返した末尾行の verbatim か固定文言）・
 `committed`・`head_sha`（取れた場合）・`push_log`（push 失敗時。pr-push が出力全文を残したファイル。proxy が
-pr-push を経ずに push した場合は載らず、`failure_reason` が `pr-push not invoked` で始まる固定文言になる）・`branch`・
-`worktree`・`shape`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。
+pr-push を経ずに push した場合は載らず、`failure_reason` が「pr-push not invoked」で始まる固定文言になる）・`branch`・
+`worktree`・`shape`・`phase_durations`・`recovery_commands`・`issue_comment` が載る。PR を作成した後の label の付与の失敗も
+`pr-create` の失敗で、作成済みの PR の `pr_url`・`pr_number` が載る。
 
-push が pr-push の `failed` で終わった run だけ、workflow が `pre-push-hook start <worktree>` → `wait` で対象 repo の pre-push hook を
+push が pr-push の `failed` で終わった run だけ、workflow が `${CLAUDE_PLUGIN_ROOT}/libexec/pre-push-hook start <worktree>` → `wait` で対象 repo の pre-push hook を
 push せずに単体実行する。結果が `failed`（hook が exit 非 0）なら exit code とログのパスを渡して dev-implementer に 1 回だけ差し戻し、
-Validate をやり直してから stage → commit → push → `gh pr create` をもう 1 回行う。2 回目の push が通った run は PR を作って
+Validate をやり直してから stage → commit → push → PR の作成をもう 1 回行う。2 回目の push が通った run は PR を作って
 pr-iterate に進み、`pr_phase_failed` にならない（lite route には入らず、Final reconcile が最終 tree の全件テストと AC の再判定を行う）。
 単体実行の結果が `passed` / `none` / `error` / 待機上限の run、差し戻しても未コミットの変更が無い run、2 回目の push も失敗した run は
 今までどおり `failed_step: "push"` の `pr_phase_failed` で終わる。push の失敗が待機上限・lock_timeout・pr-push を経ない応答の run と、
-commit・`gh pr create` の失敗は単体実行もしない。単体実行した run の返り値には `push_hook`（`result`: `failed` / `passed` / `none` /
+commit・PR の作成の失敗は単体実行もしない。単体実行した run の返り値には `push_hook`（`result`: `failed` / `passed` / `none` /
 `error` / `wait_capped`、`exit_code`、`log`: hook の出力全文のパス、`reimpl`: 差し戻したか）が載り、`issue_comment` にも同じ内容が載る。
 
 呼び出し元セッションは次の 2 手順で失敗段・理由と回収コマンドを issue に残す:
 
 1. 返り値の `issue_comment` を **Write tool** で `<worktree>/.devflow-tmp/pr-phase-failure-comment.md` へ
    一字一句そのまま保存する（要約・追記・書き換えをしない）
-2. top-level の Bash で bare 単文 `gh issue comment <issue> --repo <repo> --body-file <worktree>/.devflow-tmp/pr-phase-failure-comment.md`
-   を実行する（`repo` が null なら `--repo` を省く。`cd X &&` / env 前置 / `bash` 前置は付けない）
+2. top-level の Bash で bare 単文 `gh api -X POST repos/<repo>/issues/<issue>/comments -F body=@<worktree>/.devflow-tmp/pr-phase-failure-comment.md --jq .html_url`
+   を実行する（`repo` が null なら `repos/<repo>` を `repos/{owner}/{repo}` と書く — gh が cwd の repo で埋める。`cd X &&` / env 前置 / `bash` 前置は付けない）
 
 `issue_comment` の回収コマンドは `committed` と `failed_step` から決まる。commit 未了なら `devflow-stage`（作業ツリーの変更を stage し、
 `.devflow-tmp` とブランチの付け替えで消せなかった残骸を外す）→ `git commit -F .devflow-tmp/commit-msg.txt` から、push で止まった run は `git push origin HEAD` から、
-pr-create で止まった run は `gh pr create --draft --body-file .devflow-tmp/pr-body.md ...` から始まり、最後は
-`/pr-iterate <N>`。commit message と PR body は run が `.devflow-tmp/` に保存済みのものを使い、再生成しない
+pr-create で止まった run は `gh api -X POST repos/<repo>/pulls ... -F draft=true -F body=@.devflow-tmp/pr-body.md ...` から（PR を作成済みなら作成を省き、
+その番号への label の付与から）始まり、最後は `/pr-iterate <N>`。commit message と PR body は run が `.devflow-tmp/` に保存済みのものを使い、再生成しない
 （run が決定論で組んだ Closes 行・AC・設計判断と食い違うため）。wrapper は回収コマンドを自分で実行しない —
 push / PR 作成を wrapper は再試行せず、run 内の再試行も上の pre-push hook の失敗の差し戻し 1 回だけ（それ以外の失敗は原因を人間が判断する）で、
 コメント投稿の後に失敗段・理由と issue コメントの URL を人間に報告して終える。
@@ -217,8 +214,9 @@ push / PR 作成を wrapper は再試行せず、run 内の再試行も上の pr
 ## Implement 経路（全 shape で dev-implementer 一本）
 
 Setup 末尾の analyze ゲート（固有の phase は持たない）は `args.setup.analyze`（prerun の決定論 analyze）を
-whitelist 検証してゲート（AC 空 / comment_conflicts 非空 / uncertain 非空 / repo 内外が混ざった AC）を判定する
-（ゲートが引いたときだけ sonnet を 1 spawn（`analyze-clarify#N`）し、人間向けの missing_context を作って
+whitelist 検証し、ゲート（AC 空 / AC が上限超え / uncertain 非空 / repo 内外が混ざった AC）を判定する
+（権限の無い人の comment がある issue はここで止まる。comment の訂正・食い違い・確認待ちは実装役が書き始める前に読んで
+NEEDS_CONTEXT で止まり、互換性が本文で決まらない issue は PR のレビュー役が差分で確かめる（確かめられなければ HOLD）。ゲートが引いたときだけ sonnet を 1 spawn（`analyze-clarify#N`）し、人間向けの missing_context を作って
 needs_clarification で終端する）。ゲートを通過したら、全 AC を AC の文面と issue タイトルだけを読む分類 agent
 （`ac-observational#N`）に 1 回で渡し、観測型の判定と AC が指定した検証コマンドを受け取る（判定できない AC・agent の
 失敗は観測型として扱う）。ゲート直後に issue から単一 task の plan を合成するだけ（Plan phase は
@@ -245,10 +243,10 @@ issue ごとに別セッションで `/dev-flow <N>` を起動すれば、各 ru
 作業ブランチ（既定 `feature/issue-<N>`。`branch_format` を設定した repo ではその書式の名前）を持つので並列になる。どれを同時に流してよいかは `dev-flow-ready-set` が決める:
 
 ```
-dev-flow-ready-set [--repo owner/repo] [--label <label>] [--with-in-flight] [<issue>...]
+${CLAUDE_PLUGIN_ROOT}/libexec/dev-flow-ready-set [--repo owner/repo] [--label <label>] [--with-in-flight] [<issue>...]
 ```
 
-リポジトリルートで bare 名を先頭トークンにして実行する（read-only。issue / PR / label・push・ファイルに
+リポジトリルートで上の絶対パスを先頭トークンにして実行する（read-only。issue / PR / label・push・ファイルに
 書き込まない）。stdout の 1 行 JSON `{ok, launch, in_flight, waiting}` を次の波で回す:
 
 1. 人間が流すよう指示した issue を、agent が **issue ごとに別セッション**で自分で起動する（人間に起動を頼まない）。
@@ -306,7 +304,7 @@ local branch・worktree → in_flight / それ以外 → ready。作業ブラン
 
 それ以外の `needs_clarification` は、AskUserQuestion で人間に確認したうえで、
 **同じ worktree を保持したまま手順2 から**やり直す（`dev-flow-prerun` を同じ `--worktree` で
-再実行 → 手順4 の `ensure-worktree-deps --setup` を再実行 → その新しい stdout JSON を `setup` として
+再実行 → 手順4 の `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup` を再実行 → その新しい stdout JSON を `setup` として
 手順5 を起動。その worktree に入ったままなので prerun は `enter_required` を返さず、手順3 は不要）。
 
 `source: "analyze"` の返り値には `missing_context` と並んで `clarify_questions`

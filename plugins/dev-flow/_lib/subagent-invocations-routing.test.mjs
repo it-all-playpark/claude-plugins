@@ -55,7 +55,7 @@ for (const [name, rawSrc] of [['dev-flow.js', devFlowSrc], ['pr-iterate.js', prI
 // (c) pr-iterate.js 単体起動
 // ============================================================
 test('pr-iterate.js: 単体起動時の result.subagent_invocations.total は calls.length と完全一致する（journal-log 完了後に再計算されるため）', async () => {
-  const { ctx, calls } = makePrIterateSandbox({ args: '5' });
+  const { ctx, calls } = makePrIterateSandbox({ args: { pr: 5 } });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assert.equal(error, null, `既定 run はエラーなく完走するべき: ${error?.message}`);
   assert.ok(result.subagent_invocations, 'result.subagent_invocations が無い');

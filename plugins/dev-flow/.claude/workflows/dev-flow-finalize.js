@@ -14,6 +14,7 @@ const TEST_COMMANDS_RESULT_SPEC = {
 }
 
 const FINALIZE_ARGS_SPEC = {
+  plugin_root: 'string',
   issue: 'string',
   repo: 'string|null',
   base: 'string',
@@ -63,6 +64,14 @@ function validateStageArgs(stage, args, spec) {
   const errors = stageShapeErrors(args, spec)
   if (errors.length) throw new Error(`${stage}: 引数の形が不正 — ${errors.join(' / ')}`)
   return args
+}
+
+function requirePluginRoot(stage, args) {
+  const root = args?.plugin_root
+  if (typeof root !== 'string' || !root.startsWith('/')) {
+    throw new Error(`${stage}: args.plugin_root が無い・絶対パスでない（受信: ${JSON.stringify(root ?? null)}）— SKILL.md wrapper が \${CLAUDE_PLUGIN_ROOT} を Workflow の args.plugin_root に渡す`)
+  }
+  return root
 }
 // ==== END inline: _lib/stage-contract.mjs ====
 // ==== BEGIN inline: _lib/agent-namespace.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
@@ -1106,6 +1115,19 @@ function reconcileTestsurf(ledger, risk) {
 // ==== BEGIN inline: _lib/analyze-contract.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
 function isStringArray(v) {
   return Array.isArray(v) && v.every((s) => typeof s === 'string')
+}
+
+const COMPAT_CONCERN_ID = 'CONCERN-COMPAT'
+function compatEscalationItem(ledger, req) {
+  if (req?.breaking_undecided !== true) return null
+  const item = (ledger?.items ?? []).find((it) => it.id === COMPAT_CONCERN_ID)
+  if (item?.checked === true) return null
+  return {
+    id: 'ESC-COMPAT', text: '互換性の確認', dimension: 'review', severity: 'major', source: 'reviewer',
+    check: { kind: 'inspection' }, escalate: true, escalate_reason: 'accountability',
+    escalate_description: 'issue に breaking 系の語があり本文の明記行で互換性が決まらず、レビュー役が「後方互換を保たない変更も既存データの変換も無い」と差分で確かめられなかった。'
+      + '互換性への影響と告知の要否を人が確かめる（本文に「後方互換を保たない API / 形式の変更: あり|なし」「既存データの変換: 要|不要」を書けば次の run から決定論で決まる）',
+  }
 }
 // ==== END inline: _lib/analyze-contract.mjs ====
 // ==== BEGIN inline: _lib/declared-paths.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
@@ -2389,7 +2411,7 @@ function holdReasonDisplay(code, ctx) {
     case 'pr_closes_missing':
       return {
         current: 'PR body に Closes 行が無い（merge しても issue が自動 close されない）',
-        action: `\`gh pr edit ${ctx.pr} --body-file <本文ファイル>\` で Closes 行を含む本文を再投入する`,
+        action: `\`gh api -X PATCH repos/{owner}/{repo}/pulls/${ctx.pr} -F body=@<本文ファイル>\` で Closes 行を含む本文を再投入する`,
         remedy: HOLD_REMEDY_FIX_PR,
       };
     case 'ci_checks_failed':
@@ -2404,7 +2426,7 @@ function holdReasonDisplay(code, ctx) {
         return {
           current: `指示ファイルを変える PR なので自動 review をしていない（review ${Number.isFinite(s.rounds) ? s.rounds : 0} 回）`,
           action: `\`gh pr diff ${ctx.pr} --name-only \\| grep -iE '(^\\|/)(claude(\\.local)?\\|agents)\\.md$\\|^\\.claude/'\` で変わった指示ファイルを一覧し、人が中身と diff を確認する（\`@\` import 先も確かめる）。`
-            + `Anthropic API に通信できるシェル（plugin の bin/ が PATH に載る Claude Code のセッション等）で \`security-review-isolated ${ctx.pr}\` を実行すると、PR の worktree に入らない別プロセスで security review を回せる（結果は gate に戻らない — merge 判断の材料）`,
+            + `Anthropic API に通信できるシェルで、dev-flow plugin を置いた場所の \`libexec/security-review-isolated ${ctx.pr}\` を絶対パスで実行すると、PR の worktree に入らない別プロセスで security review を回せる（結果は gate に戻らない — merge 判断の材料）`,
           remedy: HOLD_REMEDY_HUMAN,
         };
       }
@@ -2862,7 +2884,6 @@ const PR_BODY_EDIT = {
 
 function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
   const bodyFile = `${wt}/.devflow-tmp/${fileName}`;
-  const repoArg = repo ? ` --repo ${repo}` : '';
   return `## Objective\n`
     + `PR #${pr} の本文を渡された内容で上書きし、成否を返す。\n\n`
     + `## 本文の保存\n`
@@ -2871,13 +2892,17 @@ function prBodyEditPrompt({ wt, pr, repo, prBody, fileName }) {
     + `<<<PR_BODY_BEGIN>>>\n${prBody}<<<PR_BODY_END>>>\n\n`
     + `## Steps\n以下を bare 単文で 1 回だけ実行せよ`
     + `（cd 前置・bash 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止）:\n`
-    + `1. \`gh pr edit ${pr}${repoArg} --body-file ${bodyFile}\`\n`
+    + `1. \`gh api -X PATCH ${ghApiRepo(repo)}/pulls/${pr} -F body=@${bodyFile} --silent\`\n`
     + `2. 成功したら \`{"edited": true}\` を返せ。失敗しても throw せず `
     + `\`{"edited": false, "error": "<stderr の要約>"}\` を返せ。\n\n`
     + `## Output format\n{"edited": boolean, "error"?: string}\nprose 禁止。JSON のみ 1 行で返せ。\n\n`
     + `## Tools\n使用可: Bash, Write\n\n`
     + `## Boundary\n${bodyFile} 以外を書かない。git 操作禁止。本文の書き換え禁止。\n\n`
     + `## Token cap\nJSON のみ。1 行以内。`;
+}
+
+function ghApiRepo(repo) {
+  return repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
 }
 
 function fenceFor(text) {
@@ -2890,30 +2915,30 @@ function fenceFor(text) {
 const RUN_TESTS_WAIT_SEC = 450
 const RUN_TESTS_MAX_WAIT_SEC = 3600
 
-function runTestsStartCommand(wt, base, commandsFile) {
-  return `run-tests start ${wt} --base ${base}${commandsFile ? ` --commands ${commandsFile}` : ''}`;
+function runTestsStartCommand(pluginRoot, wt, base, commandsFile) {
+  return `${pluginRoot}/libexec/run-tests start ${wt} --base ${base}${commandsFile ? ` --commands ${commandsFile}` : ''}`;
 }
 
-function runTestsPrompt(wt, base, commandsFile) {
-  return runTestsCommandPrompt(runTestsStartCommand(wt, base, commandsFile));
+function runTestsPrompt(pluginRoot, wt, base, commandsFile) {
+  return runTestsCommandPrompt(pluginRoot, runTestsStartCommand(pluginRoot, wt, base, commandsFile));
 }
 
-function runTestFilesPrompt(wt, base, commandsFile, files) {
-  return runTestsCommandPrompt(`${runTestsStartCommand(wt, base, commandsFile)} --files ${files.join(' ')}`);
+function runTestFilesPrompt(pluginRoot, wt, base, commandsFile, files) {
+  return runTestsCommandPrompt(pluginRoot, `${runTestsStartCommand(pluginRoot, wt, base, commandsFile)} --files ${files.join(' ')}`);
 }
 
-function runTestsWaitPrompt(wt) {
-  return runTestsCommandPrompt(`run-tests wait ${wt} --wait-sec ${RUN_TESTS_WAIT_SEC}`);
+function runTestsWaitPrompt(pluginRoot, wt) {
+  return runTestsCommandPrompt(pluginRoot, `${pluginRoot}/libexec/run-tests wait ${wt} --wait-sec ${RUN_TESTS_WAIT_SEC}`);
 }
 
-function runTestsStopPrompt(wt) {
-  return runTestsCommandPrompt(`run-tests stop ${wt}`, '{"ok":false,"error":"run-tests did not return JSON"}');
+function runTestsStopPrompt(pluginRoot, wt) {
+  return runTestsCommandPrompt(pluginRoot, `${pluginRoot}/libexec/run-tests stop ${wt}`, '{"ok":false,"error":"run-tests did not return JSON"}');
 }
 
-function runTestsCommandPrompt(command, noJson = '{"tests":"error","green":false,"summary":"run-tests did not return JSON"}') {
-  return `次のコマンドを **先頭トークンが run-tests の bare 単文** で 1 回だけ実行し、`
+function runTestsCommandPrompt(pluginRoot, command, noJson = '{"tests":"error","green":false,"summary":"run-tests did not return JSON"}') {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/run-tests の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。`
     + `Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない（常駐化はコマンド自身が行う）。再実行しない（timeout に達した場合も含む）。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、`
     + `${noJson} を一字一句そのまま返せ:\n`
@@ -2925,8 +2950,8 @@ const RUN_TESTS_STOP_SCHEMA = {
   properties: { ok: { type: 'boolean' }, stopped: { type: 'boolean' }, was_running: { type: 'boolean' }, error: { type: 'string' } },
 }
 
-async function runTestsJob({ wt, startPrompt, label, schema, waitJob, spawn, spawnStop }) {
-  const stop = () => spawnStop(runTestsStopPrompt(wt), { schema: RUN_TESTS_STOP_SCHEMA, label: `${label}.stop` });
+async function runTestsJob({ pluginRoot, wt, startPrompt, label, schema, waitJob, spawn, spawnStop }) {
+  const stop = () => spawnStop(runTestsStopPrompt(pluginRoot, wt), { schema: RUN_TESTS_STOP_SCHEMA, label: `${label}.stop` });
   const stoppedError = async (why) => {
     const stopped = await stop();
     return { tests: 'error', green: false, summary: `${why}${stopped?.ok === true ? '' : '（テストの停止を確認できない）'}` };
@@ -2935,7 +2960,7 @@ async function runTestsJob({ wt, startPrompt, label, schema, waitJob, spawn, spa
   try {
     res = await waitJob({
       start: await spawn(startPrompt, { schema, label }),
-      wait: (k) => spawn(runTestsWaitPrompt(wt), { schema, label: `${label}.wait-${k}` }),
+      wait: (k) => spawn(runTestsWaitPrompt(pluginRoot, wt), { schema, label: `${label}.wait-${k}` }),
       maxPolls: Math.ceil(RUN_TESTS_MAX_WAIT_SEC / RUN_TESTS_WAIT_SEC),
       schema,
     });
@@ -3019,8 +3044,8 @@ function redgreenProxyPrompt(cmd, fallback) {
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、${fallback} を一字一句そのまま返せ:\n${cmd}`;
 }
 
-function redgreenStateDirPrompt(wt) {
-  return redgreenProxyPrompt('redgreen-verify state-dir', '{"state_dir":""}');
+function redgreenStateDirPrompt(pluginRoot) {
+  return redgreenProxyPrompt(`${pluginRoot}/libexec/redgreen-verify state-dir`, '{"state_dir":""}');
 }
 
 function redgreenStateDirFrom(res) {
@@ -3028,25 +3053,26 @@ function redgreenStateDirFrom(res) {
   return typeof dir === 'string' && /^\/[\w./-]+$/.test(dir) ? dir : null;
 }
 
-function redgreenStartPrompt(wt, stateDir, pairs, base = null, commandsFile = null) {
+function redgreenStartPrompt(pluginRoot, wt, stateDir, pairs, base = null, commandsFile = null) {
   return redgreenProxyPrompt(
-    `redgreen-verify start --state-dir ${stateDir} ${base ? `--base ${base} ` : ''}${commandsFile ? `--commands ${commandsFile} ` : ''}${wt} `
+    `${pluginRoot}/libexec/redgreen-verify start --state-dir ${stateDir} ${base ? `--base ${base} ` : ''}${commandsFile ? `--commands ${commandsFile} ` : ''}${wt} `
       + pairs.map((p) => `'${p.test_files.join(',')}' '${p.impl_files.join(',')}'`).join(' '),
     '{"results":[]}');
 }
 
-function redgreenWaitPrompt(wt, stateDir) {
-  return redgreenProxyPrompt(`redgreen-verify wait --state-dir ${stateDir} --wait-sec ${REDGREEN_WAIT_SEC}`, '{"results":[]}');
+function redgreenWaitPrompt(pluginRoot, stateDir) {
+  return redgreenProxyPrompt(`${pluginRoot}/libexec/redgreen-verify wait --state-dir ${stateDir} --wait-sec ${REDGREEN_WAIT_SEC}`, '{"results":[]}');
 }
 
-function redgreenStopPrompt(wt, stateDir) {
-  return redgreenProxyPrompt(`redgreen-verify stop --state-dir ${stateDir}`, '{"ok":false}');
+function redgreenStopPrompt(pluginRoot, stateDir) {
+  return redgreenProxyPrompt(`${pluginRoot}/libexec/redgreen-verify stop --state-dir ${stateDir}`, '{"ok":false}');
 }
 // ==== END inline: _lib/redgreen-targets.mjs ====
 
 // 親（dev-flow.js）の判定結果は引数でだけ受け取る。形が違えば throw し、親が HOLD と終端サマリー未投稿の注記に倒す。
 // Final reconcile と merge-tier-facts は親の値で HOLD を外さず、ここで取り直す。
 const ARGS = validateStageArgs('dev-flow-finalize', args, FINALIZE_ARGS_SPEC)
+const PLUGIN_ROOT = requirePluginRoot('dev-flow-finalize', ARGS)
 const ISSUE = ARGS.issue
 const REPO = ARGS.repo
 const BASE = ARGS.base
@@ -3260,7 +3286,7 @@ const MERGE_FACTS = {
 }
 // merge-tier-facts-schema-end: MERGE_FACTS 直後に parseMergeTierFacts の inline 区間を続ける（anchor 用の一意行）。
 // ==== BEGIN inline: _lib/merge-tier-facts.mjs (生成区間 — 直接編集禁止。_lib を編集して tools/sync-inlines.mjs --write) ====
-function mergeTierFactsPrompt({ wt, base, pr, repo, issue }) {
+function mergeTierFactsPrompt({ pluginRoot, wt, base, pr, repo, issue }) {
   const repoArg = repo ? ' --repo ' + repo : '';
   return `## Objective\nPR #${pr} の Merge tier 判定に使う事実を取得し、merge-tier-facts の stdout JSON をそのまま返せ。\n\n`
     + `## Tools\n`
@@ -3269,8 +3295,8 @@ function mergeTierFactsPrompt({ wt, base, pr, repo, issue }) {
     + `## Boundary\n`
     + `- 読み取り専用。git mutation（commit/push/reset/fetch/pull 等）禁止。ファイルを変更しない\n\n`
     + `## Steps\n`
-    + `1. \`merge-tier-facts --worktree ${wt} --base origin/${base} --pr ${pr}${repoArg} --issue ${Number(issue)}\` を先頭トークンが merge-tier-facts の bare 単文で 1 回だけ実行せよ。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止`
+    + `1. \`${pluginRoot}/libexec/merge-tier-facts --worktree ${wt} --base origin/${base} --pr ${pr}${repoArg} --issue ${Number(issue)}\` を単文で 1 回だけ実行せよ。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・パイプ・リダイレクトは禁止`
     + `（--worktree で worktree 絶対パスを渡しているため cd は不要）。\n`
     + `2. 手順 1 の stdout の JSON 1 行を **そのまま** 返せ（判定・要約・整形・省略禁止）。`
     + `各サブ結果の \`value\`（中身の object を含む。ok:false のときは null）を省略・空 object 化してはならない。`
@@ -3368,9 +3394,10 @@ const CLOSES_REINJECT = {
   },
 };
 
-function closesReinjectPrompt({ wt, pr, repo, issue, prBody }) {
+function closesReinjectPrompt({ pluginRoot, wt, pr, repo, issue, prBody }) {
   const bodyFile = `${wt}/.devflow-tmp/pr-body-reinject.md`;
   const repoArg = repo ? ` --repo ${repo}` : '';
+  const apiRepo = repo ? `repos/${repo}` : 'repos/{owner}/{repo}';
   const bare = '（cd 前置・bash 前置・環境変数代入前置・&& 連結・パイプ・リダイレクト禁止）';
   return `## Objective\n`
     + `PR #${pr} の本文を渡された内容で上書きし、上書き後の本文に Closes #${Number(issue)} があるかを返す。\n\n`
@@ -3379,9 +3406,9 @@ function closesReinjectPrompt({ wt, pr, repo, issue, prBody }) {
     + `\`${bodyFile}\` へ保存せよ。\n`
     + `<<<PR_BODY_BEGIN>>>\n${prBody}<<<PR_BODY_END>>>\n\n`
     + `## Steps\n`
-    + `1. \`gh pr edit ${pr}${repoArg} --body-file ${bodyFile}\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ${bare}。`
+    + `1. \`gh api -X PATCH ${apiRepo}/pulls/${pr} -F body=@${bodyFile} --silent\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ${bare}。`
     + `失敗したら手順 2 へ進まず \`{"edited": false, "error": "<stderr の要約>"}\` を返せ。\n`
-    + `2. \`pr-closes-check --pr ${pr}${repoArg} --issue ${Number(issue)}\` を先頭トークンが pr-closes-check の bare 単文で 1 回だけ実行せよ${bare}。\n`
+    + `2. \`${pluginRoot}/libexec/pr-closes-check --pr ${pr}${repoArg} --issue ${Number(issue)}\` を単文で 1 回だけ実行せよ${bare}。\n`
     + `3. \`{"edited": true, "closes": "<手順2の stdout（true または false）をそのまま>"}\` を返せ。`
     + `手順 2 の stdout が空、またはコマンドが実行できなかった場合は closes を省略せよ（値を捏造してはならない）。原因調査はするな。再試行禁止。\n\n`
     + `## Output format\n{"edited": boolean, "closes"?: "true" | "false", "error"?: string}\nprose 禁止。JSON のみ 1 行で返せ。\n\n`
@@ -3451,8 +3478,12 @@ function bodySaveInstr(body, { bodyFile, saveDir, fileName }, delimName) {
     + `**Write tool** を使い、下記 delimiter 内の本文を\n`
     + `**一字一句そのまま** <BODY_FILE> へ書き出せ。本文は絶対に shell（echo/printf/heredoc 等）へ\n`
     + `渡さず、必ず Write tool の content 引数として渡すこと。backtick やコードフェンスを\n`
-    + `エスケープ・改変しないこと。以降のコマンドの \`--body-file\` には <BODY_FILE> を指定する。\n`
+    + `エスケープ・改変しないこと。以降のコマンドの \`-F body=@\` には <BODY_FILE> を指定する。\n`
     + `<<<${delimName}_BODY_BEGIN>>>\n${body}\n<<<${delimName}_BODY_END>>>\n\n`
+}
+
+function ghCommentCommand({ number, repo, bodyFile }) {
+  return `gh api -X POST ${repo ? `repos/${repo}` : 'repos/{owner}/{repo}'}/issues/${number}/comments -F body=@${bodyFile} --jq .html_url`
 }
 
 function ghBareStepInstr(cmd) {
@@ -3464,12 +3495,12 @@ function ghBareStepInstr(cmd) {
 // test#final の prompt。dev-flow.js の Validate と同じ引数で組み、同じ byte 列にする（drift 防止）。
 // 中身は `run-tests start` の stdout 転写だけ（_lib/run-tests-prompt.mjs）。Turbopack fallback 規約は渡さない — 転写 agent は
 // テストを実行し直さないので判断の余地を持ち込むだけになる。--base は他の diff 系 proxy と同じ origin/<base>。
-const TEST_RUN_PROMPT = runTestsPrompt(WT, `origin/${BASE}`, TEST_COMMANDS.commands_file)
+const TEST_RUN_PROMPT = runTestsPrompt(PLUGIN_ROOT, WT, `origin/${BASE}`, TEST_COMMANDS.commands_file)
 // start 1 回のあと wait を繰り返す（null・schema 不一致・待機上限は tests:'error'）。start / wait の throw は呼び出し側へ投げ直す。
 function runTestsAgent(startPrompt, label, phase) {
   const opts = { agentType: 'dev-runner-haiku', phase }
   return runTestsJob({
-    wt: WT, startPrompt, label, schema: GREEN, waitJob: waitBgJob,
+    pluginRoot: PLUGIN_ROOT, wt: WT, startPrompt, label, schema: GREEN, waitJob: waitBgJob,
     spawn: (prompt, o) => trackedAgent(prompt, { ...opts, ...o }),
     spawnStop: (prompt, o) => failOpenAgent(prompt, { ...opts, ...o }),
   })
@@ -3479,7 +3510,7 @@ function runTestsAgent(startPrompt, label, phase) {
 // 以降の処理がその tree を読む）。返すのは読めた results だけ。state dir は run で 1 つ（worktree の外）で、最初の実行の前に作る。
 let redgreenStateDir = null
 async function runRedgreenVerify(pairs, { spawn, label, phase, base = null }) {
-  redgreenStateDir ??= redgreenStateDirFrom(await spawn(redgreenStateDirPrompt(WT), { agentType: 'dev-runner-haiku', schema: RG_STATE_DIR, label: 'rg-state-dir', phase }))
+  redgreenStateDir ??= redgreenStateDirFrom(await spawn(redgreenStateDirPrompt(PLUGIN_ROOT), { agentType: 'dev-runner-haiku', schema: RG_STATE_DIR, label: 'rg-state-dir', phase }))
   const stateDir = redgreenStateDir
   if (!stateDir) {
     log(`⚠️ ${label}: state dir を作れない — redgreen-verify を起動しない`)
@@ -3487,16 +3518,16 @@ async function runRedgreenVerify(pairs, { spawn, label, phase, base = null }) {
   }
   let res = null
   try {
-    const start = await spawn(redgreenStartPrompt(WT, stateDir, pairs, base, TEST_COMMANDS.commands_file), { agentType: 'dev-runner-haiku', schema: RG, label, phase })
+    const start = await spawn(redgreenStartPrompt(PLUGIN_ROOT, WT, stateDir, pairs, base, TEST_COMMANDS.commands_file), { agentType: 'dev-runner-haiku', schema: RG, label, phase })
     res = await waitBgJob({
       start,
-      wait: (k) => spawn(redgreenWaitPrompt(WT, stateDir), { agentType: 'dev-runner-haiku', schema: RG, label: `${label}-wait#${k}`, phase }),
+      wait: (k) => spawn(redgreenWaitPrompt(PLUGIN_ROOT, stateDir), { agentType: 'dev-runner-haiku', schema: RG, label: `${label}-wait#${k}`, phase }),
       maxPolls: REDGREEN_WAIT_POLLS,
       schema: RG,
     })
   } finally {
     if (!redgreenJobSettled(res, pairs.length)) {
-      const stop = await failOpenAgent(redgreenStopPrompt(WT, stateDir), { agentType: 'dev-runner-haiku', schema: RG_STOP, label: `${label}-stop`, phase })
+      const stop = await failOpenAgent(redgreenStopPrompt(PLUGIN_ROOT, stateDir), { agentType: 'dev-runner-haiku', schema: RG_STOP, label: `${label}-stop`, phase })
       if (!stop || stop.ok !== true) log(`⚠️ ${label}-stop: 停止を確認できない（${stop?.error ?? 'proxy の応答が無い'}）— 実行は redgreen-verify の supervisor の上限時間で止まる`)
     }
   }
@@ -3512,13 +3543,13 @@ async function runLocalVerifyOnce(attempt, phaseName = 'Validate', { cfg = LOCAL
   let res = null
   try {
     const start = await failOpenAgent(
-      proxy(`local-verify start --worktree '${WT}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(cfg)}`),
+      proxy(`${PLUGIN_ROOT}/libexec/local-verify start --worktree '${WT}' --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_START_WAIT_SEC} --config-pct ${localVerifyConfigArg(cfg)}`),
       { agentType: 'dev-runner-haiku', schema: LOCALVERIFY, label: labels.start(attempt), phase: phaseName },
     )
     res = await waitBgJob({
       start,
       wait: (k) => failOpenAgent(
-        proxy(`local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
+        proxy(`${PLUGIN_ROOT}/libexec/local-verify wait --state-dir '${stateDir}' --wait-sec ${LOCAL_VERIFY_WAIT_SEC}`),
         { agentType: 'dev-runner-haiku', schema: LOCALVERIFY, label: labels.wait(attempt, k), phase: phaseName },
       ),
       maxPolls: localVerifyWaitPolls(cfg.timeout_seconds),
@@ -3526,7 +3557,7 @@ async function runLocalVerifyOnce(attempt, phaseName = 'Validate', { cfg = LOCAL
     })
   } finally {
     const stop = await failOpenAgent(
-      proxy(`local-verify stop --state-dir '${stateDir}'`),
+      proxy(`${PLUGIN_ROOT}/libexec/local-verify stop --state-dir '${stateDir}'`),
       { agentType: 'dev-runner-haiku', schema: LOCALVERIFY_STOP, label: labels.stop(attempt), phase: phaseName },
     )
     if (!stop || stop.ok !== true) log(`⚠️ ${labels.stop(attempt)}: 停止を確認できない（${stop?.error ?? 'proxy の応答が無い'}）— 後片付けは local-verify の supervisor の trap に委ねる`)
@@ -3640,7 +3671,7 @@ async function rerunFailedTestFiles(first, label, holdCode) {
   }
   let result = null
   try {
-    result = await runTestsAgent(runTestFilesPrompt(WT, `origin/${BASE}`, TEST_COMMANDS.commands_file, files), label, 'Final reconcile')
+    result = await runTestsAgent(runTestFilesPrompt(PLUGIN_ROOT, WT, `origin/${BASE}`, TEST_COMMANDS.commands_file, files), label, 'Final reconcile')
   } catch (e) {
     log(`⚠️ Final reconcile: ${label} が throw（${e && e.message ? e.message : e}）— flake 候補にしない（${holdCode}）`)
   }
@@ -3762,7 +3793,6 @@ if (JUDGEMENT != null) {
 } else {
   log(`review の判定が無い（${route === 'lite' ? 'lite route' : `pr-iterate status=${iterate?.status ?? 'null'}`}）— SEC / TESTSURF seed・concern は未解消のまま、受入条件は final-ac-reconcile が判定する`)
 }
-
 if (treeChanged) {
   // Step1 sync（fail-safe）。cwd が共有 checkout のままだと無関係な worktree を書き換えるので、手順 0 で branch を照合する。
   const sync = await trackedAgent(
@@ -4064,8 +4094,18 @@ if (finalRecheckTargets.length) {
   for (const r of rp.reopen) state.ledger = reopenItem(state.ledger, r.id, r.evidence)
   log(`Final reconcile: 解消済み item の再検証 — reconfirm ${rp.reconfirm.length} 件 / 取り下げ ${rp.reopen.length} 件${rp.reopen.length ? `（${rp.reopen.map((r) => r.id).join(', ')}）` : ''}`)
 }
+// 互換性が本文で決まらない issue: レビュー役が「壊さない」と確かめた（CONCERN-COMPAT が checked）ときだけ通し、それ以外
+// （壊す・答えが無い・判定できない・review が走らなかった・fix 後の最終 tree の再検証で取り下げた）は escalate を積んで
+// Merge tier を HOLD にする（fail-closed）。再検証の反映の後に判定する — 前に置くと fix 後に reopen された CONCERN-COMPAT を見逃す。
+{
+  const compatEsc = compatEscalationItem(state.ledger, req)
+  if (compatEsc) {
+    state.ledger = appendItem(state.ledger, compatEsc).ledger
+    log('互換性: レビュー役が差分で「壊さない」と確かめられなかった — ESC-COMPAT を積む（Merge tier で HOLD）')
+  }
+}
 
-// PR 本文の作り直し: PR 作成時の本文は受入条件が全件「未検証」・図が未照合なので、判定の結果で作り直して gh pr edit する
+// PR 本文の作り直し: PR 作成時の本文は受入条件が全件「未検証」・図が未照合なので、判定の結果で作り直して更新する（gh api の PATCH pulls）
 // （pr-iterate の終了状態に依らない）。
 //   - 受入条件の結果: 最終 tree の判定がある run はその結果。無い run で review の判定が fix の前の tree のものなら、要旨だけ残して
 //     全 AC を「修正後に未再評価」にする（fix の前の判定を最終 tree の結果に見せない）。どちらも無ければ「未検証」のまま
@@ -4101,7 +4141,7 @@ let prBodySynced = null
 // Phase Merge tier: 最終 diff に danger-grep を再実行し merge tier を算出する。merge は全 tier 人間。
 phase('Merge tier')
 // merge-tier-facts: Merge tier の read-only 事実 7 種を 1 spawn で採る。subagent はスクリプトを bare 単文で 1 回実行するだけで、
-// スクリプトが読み取りの gh pr view を 1 回実行してローカル git の事実と束ねる。判定は全て JS 側（parseMergeTierFacts）。
+// スクリプトが読み取りの snapshot（gh-rest.sh の pr-view）を 1 枚取ってローカル git の事実と束ねる。判定は全て JS 側（parseMergeTierFacts）。
 // throw / null / 契約外形状は per-field フォールバック（risk fail-closed → HOLD、他は fail-open）で続け、abort しない
 // （abort は終端サマリと journal entry を失う）。
 let mergeFacts = null
@@ -4109,7 +4149,7 @@ let mergeFacts = null
 let mergeFactsContractViolation = false
 try {
   mergeFacts = await trackedAgent(
-    mergeTierFactsPrompt({ wt: WT, base: BASE, pr: pr.pr_number, repo: REPO, issue: ISSUE }),
+    mergeTierFactsPrompt({ pluginRoot: PLUGIN_ROOT, wt: WT, base: BASE, pr: pr.pr_number, repo: REPO, issue: ISSUE }),
     { agentType: 'dev-runner-haiku-ro', schema: MERGE_FACTS, label: 'merge-tier-facts', phase: 'Merge tier', retryOnContractViolation: true },
   )
 } catch (e) {
@@ -4209,8 +4249,8 @@ let prClosesStatus = prClosesStatusOf(facts.closes)
 if (facts.closes === 'unknown') {
   log(`⚠️ merge-tier-facts closes: PR body の Closes 有無を取得できず（${mergeFacts?.closes?.error ?? 'null / schema 不一致'}）— Closes 行は未検証（fail-open。再投入は行わない）`)
 } else if (facts.closes === 'missing') {
-  log(`⚠️ merge-tier-facts closes: PR body に Closes #${ISSUE} が無い — 決定論本文を gh pr edit で再投入する`)
-  const reinject = await failOpenAgent(closesReinjectPrompt({ wt: WT, pr: pr.pr_number, repo: REPO, issue: ISSUE, prBody: prBodyLatest }), { agentType: 'dev-runner-haiku', schema: CLOSES_REINJECT, label: 'closes-reinject', phase: 'Merge tier' })
+  log(`⚠️ merge-tier-facts closes: PR body に Closes #${ISSUE} が無い — 決定論本文を PR の本文更新で再投入する`)
+  const reinject = await failOpenAgent(closesReinjectPrompt({ pluginRoot: PLUGIN_ROOT, wt: WT, pr: pr.pr_number, repo: REPO, issue: ISSUE, prBody: prBodyLatest }), { agentType: 'dev-runner-haiku', schema: CLOSES_REINJECT, label: 'closes-reinject', phase: 'Merge tier' })
   prClosesStatus = closesReinjectStatus(reinject)
   log(prClosesStatus === 'reinjected'
     ? 'closes-reinject: PR body を再投入し Closes 行を確認済み'
@@ -4373,7 +4413,7 @@ const summaryPost = await failOpenAgent(
   `## Objective\nPR #${pr.pr_number} に dev-flow の終端サマリーコメントを投稿する（merge tier: ${mergeTier.tier}）。\n\n`
   + bodySaveInstr(summaryBody, { bodyFile: summaryBodyFile }, 'DEV_FLOW')
   + `## Instructions\n`
-  + ghBareStepInstr(`gh pr comment ${pr.pr_number}${summaryRepo ? ` --repo ${summaryRepo}` : ''} --body-file ${summaryBodyFile}`)
+  + ghBareStepInstr(ghCommentCommand({ number: pr.pr_number, repo: summaryRepo, bodyFile: summaryBodyFile }))
   + `投稿成功時: posted:true、使用したコマンドを method に、URL があれば url に返す。\n`
   + `投稿失敗時でも posted:false を返し throw しないこと。原因調査・再試行・別の起動形での実行はしない。\n`
   + `\n## Output format\n{ "posted": boolean, "method": string, "url": string, "epoch": number }\n`

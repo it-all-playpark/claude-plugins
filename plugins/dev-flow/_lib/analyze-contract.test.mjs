@@ -1,26 +1,30 @@
 // _lib/analyze-contract.test.mjs
-// buildReqFromContract（args.setup.analyze → REQ の whitelist 検証）と analyzeGateReasons（4 条件ゲート）
+// buildReqFromContract（args.setup.analyze → REQ の whitelist 検証）と analyzeGateReasons（3 条件ゲート）、
+// 互換性が本文で決まらない run の HOLD（compatEscalationItem）
 // の pin テスト（issue #690: Analyze を prerun の script 段へ移し、Workflow 側は検証とゲートだけ）。
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { buildReqFromContract, analyzeGateReasons, blockedByReasons, ANALYZE_PATH_INPUT, BLOCKER_SOURCES, ACCEPTANCE_CRITERIA_MAX } from './analyze-contract.mjs';
+import {
+  buildReqFromContract, analyzeGateReasons, blockedByReasons, ANALYZE_PATH_INPUT, BLOCKER_SOURCES, ACCEPTANCE_CRITERIA_MAX,
+  compatEscalationItem, COMPAT_CONCERN_ID,
+} from './analyze-contract.mjs';
 import { classifyShape } from './triviality.mjs';
+import { makeLedger, appendItem, checkItem } from './goal-ledger.mjs';
 
 // prerun-analyze.sh の ok:true 出力と同形
 function baseAnalyze(overrides = {}) {
   return {
     ok: true,
     analyze_path: 'contract',
-    jev_reasons: [],
     issue_title: 'feat: add --contract mode to analyze-issue.sh',
     issue_type: 'feat',
     acceptance_criteria: ['AC1: parse t1/t2 contracts', 'AC2: fallback preserved'],
     breaking_keyword_scan: false,
     breaking_change: false,
     breaking_evidence: '',
+    breaking_undecided: false,
     comment_count: 0,
-    comment_overrides: [],
-    comment_conflicts: [],
+    impl_comment_count: 0,
     uncertain: [],
     blockers: [],
     contract: 't1',
@@ -42,15 +46,14 @@ test('[analyze-contract] (1) contract 経路の正常系 → REQ 全キー検証
   assert.equal(req.breaking_change, false);
   assert.equal(req.breaking_keyword_scan, false);
   assert.equal(req.breaking_evidence, '');
-  assert.deepEqual(req.comment_overrides, []);
-  assert.deepEqual(req.comment_conflicts, []);
+  assert.equal(req.breaking_undecided, false);
+  assert.equal(req.impl_comment_count, 0);
   assert.deepEqual(req.uncertain, []);
   assert.equal(req.analyze_path, 'contract');
-  assert.deepEqual(req.jev_reasons, []);
   assert.equal(req.comment_count, 0);
   assert.deepEqual(Object.keys(req).sort(), [
     'acceptance_criteria', 'analyze_path', 'blockers', 'breaking_change', 'breaking_evidence', 'breaking_keyword_scan',
-    'comment_conflicts', 'comment_count', 'comment_overrides', 'issue_number', 'issue_title', 'issue_type', 'jev_reasons', 'summary', 'uncertain',
+    'breaking_undecided', 'comment_count', 'impl_comment_count', 'issue_number', 'issue_title', 'issue_type', 'summary', 'uncertain',
   ]);
 });
 
@@ -66,25 +69,18 @@ test('[analyze-contract] (1c) 未知キー（contract / ac_heading_near_miss / d
   }
 });
 
-// (2) Jev 経路: breaking_change / comment_overrides / uncertain が verbatim で運ばれる
-test('[analyze-contract] (2) jev 経路: breaking_change=true / comment_overrides / uncertain / jev_reasons が REQ に運ばれる', () => {
+// (2) comment と互換性: 実装役が読む comment の件数とレビュー役に回す互換性が REQ に運ばれる
+test('[analyze-contract] (2) impl_comment_count / breaking_undecided / uncertain が REQ に運ばれる', () => {
   const req = buildReqFromContract(baseAnalyze({
-    analyze_path: 'jev',
-    jev_reasons: ['breaking_keyword_scan true', 'comments present (1)'],
-    breaking_change: true,
-    breaking_evidence: 'Jev noul p=0.95（breaking 系キーワード hit）',
-    comment_overrides: ['override: comment #1 by reporter（NONE, 2026-01-01T00:00:00Z）: 訂正: 30 箇所'],
-    uncertain: ['breaking_keyword_scan: Jev 応答なし'],
-    comment_count: 1,
+    breaking_keyword_scan: true, breaking_undecided: true, impl_comment_count: 2, comment_count: 3,
+    uncertain: ['comment #3 by mallory（NONE, t）: 権限の無い人の comment'],
   }), 690);
   assert.ok(req !== null);
-  assert.equal(req.analyze_path, 'jev');
-  assert.deepEqual(req.jev_reasons, ['breaking_keyword_scan true', 'comments present (1)']);
-  assert.equal(req.breaking_change, true);
-  assert.match(req.breaking_evidence, /0\.95/);
-  assert.equal(req.comment_overrides.length, 1);
+  assert.equal(req.breaking_undecided, true);
+  assert.equal(req.breaking_change, false);
+  assert.equal(req.impl_comment_count, 2);
   assert.equal(req.uncertain.length, 1);
-  assert.equal(req.comment_count, 1);
+  assert.equal(req.comment_count, 3);
 });
 
 test('[analyze-contract] (2b) REQ の配列は入力と別インスタンス（呼び出し側の mutate が setup に漏れない）', () => {
@@ -108,9 +104,9 @@ test('[analyze-contract] (3b) ok が true でない → null（ok:false は Work
   assert.equal(buildReqFromContract(baseAnalyze({ ok: 'true' }), 690), null);
 });
 
-test('[analyze-contract] (3c) analyze_path が contract / jev 以外（sonnet / 欠落 / 空）→ null', () => {
-  assert.deepEqual(ANALYZE_PATH_INPUT, ['contract', 'jev']);
-  for (const v of ['sonnet', '', undefined, null, 'contract ']) {
+test('[analyze-contract] (3c) analyze_path が contract 以外（judge / jev / 欠落 / 空）→ null', () => {
+  assert.deepEqual(ANALYZE_PATH_INPUT, ['contract']);
+  for (const v of ['judge', 'jev', '', undefined, null, 'contract ']) {
     assert.equal(buildReqFromContract(baseAnalyze({ analyze_path: v }), 690), null, `analyze_path=${JSON.stringify(v)} で null になっていない`);
   }
 });
@@ -144,20 +140,34 @@ test('[analyze-contract] (3g) acceptance_criteria は切らずに全件を入力
   assert.deepEqual(req.acceptance_criteria, ac);
 });
 
-test('[analyze-contract] (3h) breaking_change / breaking_keyword_scan が非 boolean → null', () => {
-  assert.equal(buildReqFromContract(baseAnalyze({ breaking_change: 'true' }), 690), null);
-  assert.equal(buildReqFromContract(baseAnalyze({ breaking_keyword_scan: 1 }), 690), null);
-  const a = baseAnalyze(); delete a.breaking_change;
+test('[analyze-contract] (3h) breaking_change / breaking_keyword_scan / breaking_undecided が非 boolean → null', () => {
+  for (const k of ['breaking_change', 'breaking_keyword_scan', 'breaking_undecided']) {
+    assert.equal(buildReqFromContract(baseAnalyze({ [k]: 'true' }), 690), null, `${k}: 'true'`);
+    assert.equal(buildReqFromContract(baseAnalyze({ [k]: 1 }), 690), null, `${k}: 1`);
+    const a = baseAnalyze(); delete a[k];
+    assert.equal(buildReqFromContract(a, 690), null, `${k}: 欠落`);
+  }
+});
+
+test('[analyze-contract] (3i) uncertain が string 配列でない → null', () => {
+  assert.equal(buildReqFromContract(baseAnalyze({ uncertain: 'x' }), 690), null);
+  assert.equal(buildReqFromContract(baseAnalyze({ uncertain: [1] }), 690), null);
+  const a = baseAnalyze(); delete a.uncertain;
   assert.equal(buildReqFromContract(a, 690), null);
 });
 
-test('[analyze-contract] (3i) comment_overrides / comment_conflicts / uncertain / jev_reasons が string 配列でない → null', () => {
-  for (const k of ['comment_overrides', 'comment_conflicts', 'uncertain', 'jev_reasons']) {
-    assert.equal(buildReqFromContract(baseAnalyze({ [k]: 'x' }), 690), null, `${k}: string で null になっていない`);
-    assert.equal(buildReqFromContract(baseAnalyze({ [k]: [1] }), 690), null, `${k}: [1] で null になっていない`);
-    const a = baseAnalyze(); delete a[k];
-    assert.equal(buildReqFromContract(a, 690), null, `${k}: 欠落で null になっていない`);
+test('[analyze-contract] (3j) impl_comment_count が 0 以上の整数でない（欠落・負・小数・文字列）→ null', () => {
+  const a = baseAnalyze(); delete a.impl_comment_count;
+  assert.equal(buildReqFromContract(a, 690), null, '欠落');
+  for (const v of [-1, 1.5, '1', null]) {
+    assert.equal(buildReqFromContract(baseAnalyze({ impl_comment_count: v }), 690), null, `impl_comment_count=${JSON.stringify(v)}`);
   }
+});
+
+test('[analyze-contract] (3k) 旧い判定役の field（judge_requests / comment_conflicts）は REQ に運ばない', () => {
+  const req = buildReqFromContract(baseAnalyze({ judge_requests: [{ id: 'comment-1', state_file: '/x' }], comment_conflicts: ['conflict: injected'] }), 690);
+  assert.equal(Object.prototype.hasOwnProperty.call(req, 'judge_requests'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(req, 'comment_conflicts'), false);
 });
 
 // (4) optional キー
@@ -179,9 +189,9 @@ test('[analyze-contract] (5) REQ は classifyShape の入力として動く（re
   assert.equal(classifyShape(breaking, 1).shape, 'complex');
 });
 
-// (6) analyzeGateReasons: 4 条件ゲート
-test('[analyze-gate] (6a) 正常系（AC 非空 / conflicts 空 / uncertain 空）→ 空配列（ゲートは引かない）', () => {
-  const req = buildReqFromContract(baseAnalyze({ comment_overrides: ['override: x'] }), 690);
+// (6) analyzeGateReasons: 3 条件ゲート
+test('[analyze-gate] (6a) 正常系（AC 非空 / uncertain 空）→ 空配列（ゲートは引かない）', () => {
+  const req = buildReqFromContract(baseAnalyze(), 690);
   assert.deepEqual(analyzeGateReasons(req), []);
 });
 
@@ -192,37 +202,33 @@ test('[analyze-gate] (6b) AC 空 → 1 行（受け入れ基準の書き方を�
   assert.match(reasons[0], /acceptance_criteria が空/);
 });
 
-test('[analyze-gate] (6c) comment_conflicts 非空 → 各 conflict が 1 行ずつ', () => {
-  const req = buildReqFromContract(baseAnalyze({ comment_conflicts: ['conflict: c1', 'override（権限なし: author_association=NONE）: c2'] }), 690);
+test('[analyze-gate] (6d) uncertain 非空 → 各項目が 1 行ずつ', () => {
+  const req = buildReqFromContract(baseAnalyze({ uncertain: ['breaking_keyword_scan: u1', 'comment #1 by a: u2'] }), 690);
   const reasons = analyzeGateReasons(req);
   assert.equal(reasons.length, 2);
-  assert.match(reasons[0], /矛盾.*conflict: c1/);
-  assert.match(reasons[1], /権限なし/);
+  assert.match(reasons[0], /確定できない判定: breaking_keyword_scan: u1$/);
+  assert.match(reasons[1], /comment #1 by a: u2$/);
 });
 
-test('[analyze-gate] (6d) uncertain 非空 → 各項目が 1 行ずつ（Jev 低確信 / 応答なし / 無効）', () => {
-  const req = buildReqFromContract(baseAnalyze({ uncertain: ['breaking_keyword_scan: Jev 応答なし', 'comment #1 by a: Jev 無効（DEVFLOW_JEV_DISABLE=1）'] }), 690);
+test('[analyze-gate] (6e) AC 空と uncertain が同時 → 全部積まれる（AC 空が先頭）', () => {
+  const req = buildReqFromContract(baseAnalyze({ acceptance_criteria: [], uncertain: ['u'] }), 690);
   const reasons = analyzeGateReasons(req);
   assert.equal(reasons.length, 2);
-  assert.match(reasons[0], /Jev 応答なし/);
-  assert.match(reasons[1], /DEVFLOW_JEV_DISABLE=1/);
-});
-
-test('[analyze-gate] (6e) 3 条件が同時 → 全部積まれる（AC 空が先頭）', () => {
-  const req = buildReqFromContract(baseAnalyze({ acceptance_criteria: [], comment_conflicts: ['c'], uncertain: ['u'] }), 690);
-  const reasons = analyzeGateReasons(req);
-  assert.equal(reasons.length, 3);
   assert.match(reasons[0], /acceptance_criteria が空/);
 });
 
-test('[analyze-gate] (6e2) AC 上限超え・comment_conflicts・uncertain が同時 → 全部積まれる（上限超えが先頭）', () => {
+test('[analyze-gate] (6e2) AC 上限超えと uncertain が同時 → 全部積まれる（上限超えが先頭）', () => {
   const ac = Array.from({ length: ACCEPTANCE_CRITERIA_MAX + 1 }, (_, i) => `AC${i}`);
-  const req = buildReqFromContract(baseAnalyze({ acceptance_criteria: ac, comment_conflicts: ['c'], uncertain: ['u'] }), 690);
+  const req = buildReqFromContract(baseAnalyze({ acceptance_criteria: ac, uncertain: ['u'] }), 690);
   const reasons = analyzeGateReasons(req);
-  assert.equal(reasons.length, 3);
+  assert.equal(reasons.length, 2);
   assert.match(reasons[0], /上限/);
-  assert.match(reasons[1], /矛盾.*c$/);
-  assert.match(reasons[2], /確定できない判定: u$/);
+  assert.match(reasons[1], /確定できない判定: u$/);
+});
+
+test('[analyze-gate] (6h) 互換性が決まらない・実装役に渡す comment がある だけではゲートを引かない（後ろの役が判定する）', () => {
+  const req = buildReqFromContract(baseAnalyze({ breaking_keyword_scan: true, breaking_undecided: true, impl_comment_count: 3 }), 690);
+  assert.deepEqual(analyzeGateReasons(req), []);
 });
 
 test('[analyze-gate] (6g) AC 件数の上限は 20 件で、上限ちょうどは通し、上限 + 1 件は件数と上限を含む 1 行で止める', () => {
@@ -284,4 +290,34 @@ test('[analyze-gate] (7c) blockedByReasons は state=OPEN の blocker だけを 
 test('[analyze-gate] (7d) blocker なし / closed のみ → blockedByReasons は空（ゲートは引かない）', () => {
   assert.deepEqual(blockedByReasons(buildReqFromContract(baseAnalyze(), 744)), []);
   assert.deepEqual(blockedByReasons(buildReqFromContract(baseAnalyze({ blockers: [CLOSED_BODY] }), 744)), []);
+});
+
+// (8) compatEscalationItem: 互換性が本文で決まらない run は、レビュー役が「壊さない」と確かめた（CONCERN-COMPAT が checked）
+// ときだけ HOLD にしない
+const compatLedger = (checked) => {
+  let ledger = appendItem(makeLedger(), { id: COMPAT_CONCERN_ID, text: 'compat', dimension: 'concern', severity: 'major', source: 'concern', check: { kind: 'inspection' } }).ledger;
+  if (checked) ledger = checkItem(ledger, COMPAT_CONCERN_ID, 'concern resolved: src/x.ts:1 は追加だけ');
+  return ledger;
+};
+
+test('[compat] (8a) breaking_undecided でない run は何も積まない', () => {
+  assert.equal(compatEscalationItem(compatLedger(false), { breaking_undecided: false }), null);
+  assert.equal(compatEscalationItem(makeLedger(), null), null);
+});
+
+test('[compat] (8b) レビュー役が resolved を返した（checked）run は HOLD にしない', () => {
+  assert.equal(compatEscalationItem(compatLedger(true), { breaking_undecided: true }), null);
+});
+
+test('[compat] (8c) 未 checked（壊す・判定できない・答えが無い）・concern が無い（review が走らない）run は escalate を返す（fail-closed）', () => {
+  for (const ledger of [compatLedger(false), makeLedger()]) {
+    const item = compatEscalationItem(ledger, { breaking_undecided: true });
+    assert.ok(item, 'escalate 項目が返らない');
+    assert.equal(item.escalate, true);
+    assert.equal(item.escalate_reason, 'accountability');
+    assert.equal(item.id, 'ESC-COMPAT');
+    // 積めること（round が進んだ ledger でも escalate は受け付ける）
+    const appended = appendItem({ ...ledger, round: 3 }, item);
+    assert.equal(appended.accepted, true);
+  }
 });

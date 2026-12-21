@@ -43,10 +43,10 @@ export const PUSH_HOOK_LABELS = {
   validate: 'push-hook',
 };
 
-function prePushHookCommandPrompt(command, noJson) {
-  return `次のコマンドを **先頭トークンが pre-push-hook の bare 単文** で 1 回だけ実行し、`
+function prePushHookCommandPrompt(pluginRoot, command, noJson) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/pre-push-hook の単文** で 1 回だけ実行し、`
     + `exit code に関わらず **stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・引数の追加は禁止。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結・引数の追加は禁止。`
     + `Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない。再実行しない（timeout に達した場合も含む）。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、${noJson} を一字一句そのまま返せ:\n`
     + command;
@@ -55,27 +55,28 @@ function prePushHookCommandPrompt(command, noJson) {
 const PRE_PUSH_HOOK_NO_JSON = '{"hook":"error","error":"pre-push-hook did not return JSON"}';
 
 /**
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @returns {string}
  */
-export function prePushHookStartPrompt(wt) {
-  return prePushHookCommandPrompt(`pre-push-hook start ${wt}`, PRE_PUSH_HOOK_NO_JSON);
+export function prePushHookStartPrompt(pluginRoot, wt) {
+  return prePushHookCommandPrompt(pluginRoot, `${pluginRoot}/libexec/pre-push-hook start ${wt}`, PRE_PUSH_HOOK_NO_JSON);
 }
 
-export function prePushHookWaitPrompt(wt) {
-  return prePushHookCommandPrompt(`pre-push-hook wait ${wt} --wait-sec ${PRE_PUSH_HOOK_WAIT_SEC}`, PRE_PUSH_HOOK_NO_JSON);
+export function prePushHookWaitPrompt(pluginRoot, wt) {
+  return prePushHookCommandPrompt(pluginRoot, `${pluginRoot}/libexec/pre-push-hook wait ${wt} --wait-sec ${PRE_PUSH_HOOK_WAIT_SEC}`, PRE_PUSH_HOOK_NO_JSON);
 }
 
-export function prePushHookStopPrompt(wt) {
-  return prePushHookCommandPrompt(`pre-push-hook stop ${wt}`, '{"ok":false,"error":"pre-push-hook did not return JSON"}');
+export function prePushHookStopPrompt(pluginRoot, wt) {
+  return prePushHookCommandPrompt(pluginRoot, `${pluginRoot}/libexec/pre-push-hook stop ${wt}`, '{"ok":false,"error":"pre-push-hook did not return JSON"}');
 }
 
 // 差し戻しの後に未コミットの変更があるかを見る read-only exec-proxy の prompt。worktree-diff-hash を HEAD と比べ、
 // empty:true（working tree の tree が HEAD の tree と一致）なら変更なし。
-export function uncommittedChangesPrompt(wt) {
-  return `次のコマンドを **先頭トークンが worktree-diff-hash の bare 単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止:\n`
-    + `worktree-diff-hash ${wt} HEAD`;
+export function uncommittedChangesPrompt(pluginRoot, wt) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/worktree-diff-hash の単文** で 1 回だけ実行し、**stdout の JSON 1 行をそのまま** verbatim で返せ（判定や脚色をしない）。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止:\n`
+    + `${pluginRoot}/libexec/worktree-diff-hash ${wt} HEAD`;
 }
 
 /**
@@ -122,19 +123,19 @@ export function prePushHookOutcome(res) {
 /**
  * hook を切り離して実行し、終わるまで wait の spawn を繰り返す。待機の累計が maxWaitSec に達したら止める。
  * none / passed / failed で終わった run 以外（待機上限・応答が読めない・error）は stop を呼ぶ（走っていなければ何もしない）。
- * @param {{wt: string, maxWaitSec: number, spawn: (prompt: string, opts: object) => Promise<unknown>}} opts
+ * @param {{pluginRoot: string, wt: string, maxWaitSec: number, spawn: (prompt: string, opts: object) => Promise<unknown>}} opts
  *   spawn は throw を null に落とす spawn（failOpenAgent）
  * @returns {Promise<{result: string, exit_code: number|null, log: string}>}
  */
-export async function prePushHookJob({ wt, maxWaitSec, spawn }) {
+export async function prePushHookJob({ pluginRoot, wt, maxWaitSec, spawn }) {
   const maxPolls = Math.ceil(maxWaitSec / PRE_PUSH_HOOK_WAIT_SEC);
-  let res = await spawn(prePushHookStartPrompt(wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.start });
+  let res = await spawn(prePushHookStartPrompt(pluginRoot, wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.start });
   for (let k = 1; res?.hook === 'running' && k <= maxPolls; k++) {
-    res = await spawn(prePushHookWaitPrompt(wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.wait(k) });
+    res = await spawn(prePushHookWaitPrompt(pluginRoot, wt), { schema: PRE_PUSH_HOOK_SCHEMA, label: PUSH_HOOK_LABELS.wait(k) });
   }
   const outcome = prePushHookOutcome(res);
   if (!['none', 'passed', 'failed'].includes(outcome.result)) {
-    await spawn(prePushHookStopPrompt(wt), { schema: PRE_PUSH_HOOK_STOP_SCHEMA, label: PUSH_HOOK_LABELS.stop });
+    await spawn(prePushHookStopPrompt(pluginRoot, wt), { schema: PRE_PUSH_HOOK_STOP_SCHEMA, label: PUSH_HOOK_LABELS.stop });
   }
   return outcome;
 }
@@ -177,9 +178,9 @@ export function prePushHookFeedback(outcome) {
  * @returns {Promise<{pr: object, pushHook: {result: string, exit_code: number|null, log: string, reimpl: boolean}|null}>}
  *   pushHook は hook を単体実行した run だけ（実行していない run は null）
  */
-export async function runPushHookReimpl({ pr, wt, maxWaitSec, spawn, reimplement, hasUncommittedChanges, revalidate, repush, log }) {
+export async function runPushHookReimpl({ pr, pluginRoot, wt, maxWaitSec, spawn, reimplement, hasUncommittedChanges, revalidate, repush, log }) {
   if (!pushFailureNeedsHookCheck(pr)) return { pr, pushHook: null };
-  const outcome = await prePushHookJob({ wt, maxWaitSec, spawn });
+  const outcome = await prePushHookJob({ pluginRoot, wt, maxWaitSec, spawn });
   const pushHook = { ...outcome, reimpl: false };
   if (outcome.result !== 'failed') {
     log(`push-hook: push は失敗したが pre-push hook の単体実行は ${outcome.result} — hook の失敗と確定しないので差し戻さない（pr_phase_failed）`);

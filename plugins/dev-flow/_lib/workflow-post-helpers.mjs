@@ -37,14 +37,23 @@ export function bodySaveInstr(body, { bodyFile, saveDir, fileName }, delimName) 
     + `**Write tool** を使い、下記 delimiter 内の本文を\n`
     + `**一字一句そのまま** <BODY_FILE> へ書き出せ。本文は絶対に shell（echo/printf/heredoc 等）へ\n`
     + `渡さず、必ず Write tool の content 引数として渡すこと。backtick やコードフェンスを\n`
-    + `エスケープ・改変しないこと。以降のコマンドの \`--body-file\` には <BODY_FILE> を指定する。\n`
+    + `エスケープ・改変しないこと。以降のコマンドの \`-F body=@\` には <BODY_FILE> を指定する。\n`
     + `<<<${delimName}_BODY_BEGIN>>>\n${body}\n<<<${delimName}_BODY_END>>>\n\n`
+}
+
+/**
+ * PR / issue にコメントを投稿する gh のコマンド。REST（gh api の POST）で投稿する — gh の porcelain は GraphQL を使い、
+ * GraphQL を拒否する環境（Claude Code の cloud session）で動かない。stdout は投稿したコメントの URL。
+ * @param {{number: number|string, repo?: string|null, bodyFile: string}} p - repo が無ければ gh api の placeholder を使う
+ */
+export function ghCommentCommand({ number, repo, bodyFile }) {
+  return `gh api -X POST ${repo ? `repos/${repo}` : 'repos/{owner}/{repo}'}/issues/${number}/comments -F body=@${bodyFile} --jq .html_url`
 }
 
 /**
  * gh の投稿コマンドを bare 単文で 1 回だけ実行させる instruction 行を生成する
  * （起動形の文言は dev-flow.js の closesReinjectPrompt と同一）。
- * @param {string} cmd - 先頭トークンが gh のコマンド全文（`--repo <REPO>` 付き）
+ * @param {string} cmd - 先頭トークンが gh のコマンド全文（ghCommentCommand の返り値）
  */
 export function ghBareStepInstr(cmd) {
   return `\`${cmd}\` を先頭トークンが gh の bare 単文で 1 回だけ実行せよ`

@@ -6,7 +6,7 @@
 
 1. **Namespace prefix** — `dev-*`, `blog-*`, `git-*`, `sns-*`, `repo-*`, `seo-*` 等でカテゴリを揃える
 2. **Shared resources** — 重複ロジックは同一 plugin 内の `_shared/scripts/` に抽出。
-   playpark-core の `_lib/common.sh` は locator（PATH 上の `bin/journal` をアンカーに解決）経由で参照
+   playpark-core の `_lib/common.sh` は自 plugin の生成コピー（`_lib/core/_lib/common.sh`）を `SCRIPT_DIR` 起点で参照
 3. **Config** — skill 固有設定は repo root の `skill-config.json` に集約（`.claude/` 内に書かない）
 
 ## Subagent を呼ぶ skill の追加ルール

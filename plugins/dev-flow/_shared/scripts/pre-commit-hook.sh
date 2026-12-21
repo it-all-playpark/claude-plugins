@@ -5,7 +5,7 @@
 # PR phase の記録（prPhasePrompt）は対象 repo の pre-commit hook を通り、そこで初めて lint / format の失敗が出ると
 # リトライも green-fix も無いまま pr_phase_failed で終わる。同じ hook を Validate で先に回し、失敗を green-fix に渡す。
 #
-# stage 内容: PR phase の stage（PR_STAGE_COMMANDS = devflow-stage）と同じものを一時 index に作り、
+# stage 内容: PR phase の stage（prStageCommands = devflow-stage）と同じものを一時 index に作り、
 # GIT_INDEX_FILE で hook に渡す（hook 内の `git diff --cached` 等はこの index を読む）。stage は devflow-stage.sh を
 # 一時 index に対して呼ぶ（検証用の commit = verify-snapshot commit と同じ作り方で、同じ tree になる）。一時 index は実 index の
 # コピーから作る（HEAD の tree から作ると skip-worktree ビットが落ち、取り出していないパスを stage が削除として

@@ -50,7 +50,7 @@ Subagent を呼ぶ場合は [`plugins/playpark-core/_shared/references/subagent-
 ## Step 2: init_skill.py 実行
 
 ```bash
-skill-creator-init <skill-name>
+${CLAUDE_PLUGIN_ROOT}/libexec/skill-creator-init <skill-name>
 ```
 
 これにより `skill-creator/assets/skill-template.md` をコピーして `<skill-name>/SKILL.md` と `scripts/`, `references/` ディレクトリを生成する。
@@ -72,7 +72,8 @@ description は簡潔に（15,000 char budget を意識）。詳細は [`docs/sk
 
 - **決定論的処理**（ファイル検索、JSON 操作、git 操作、API 呼び出し）は `scripts/` に抽出
 - **共有可能なロジック**は同一 plugin 内の `_shared/scripts/` を利用・追加。playpark-core の
-  `_lib/common.sh` は locator（PATH 上の `bin/journal` をアンカーに解決）経由で source する
+  `_lib/common.sh` は自 plugin の生成コピー（`_lib/core/_lib/common.sh`。`tools/sync-core-copies.mjs` が正本から作る）を
+  `SCRIPT_DIR` 起点で source する
 - **詳細ドキュメント**は `references/` に分離（progressive disclosure）
 
 ## Step 5: lint 検証

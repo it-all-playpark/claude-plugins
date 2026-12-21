@@ -95,7 +95,6 @@ async function run({ captured = true, baseAhead = false, caller = 'dev-flow', de
   const { wt } = fx;
   const procEnv = {
     ...process.env,
-    PATH: `${join(pluginRoot, '..', 'playpark-core', 'bin')}:${join(pluginRoot, 'bin')}:${process.env.PATH}`,
     LOCAL_VERIFY_PG_BROKER: fx.broker, LOCAL_VERIFY_POLL_SEC: '0.1',
   };
   const head = () => git(wt, 'rev-parse', 'HEAD');
@@ -110,7 +109,7 @@ async function run({ captured = true, baseAhead = false, caller = 'dev-flow', de
     const r = sh(call.prompt.split('\n').at(-1));
     return r.status === 0 ? { ok: true, lines: r.stdout.split('\n').filter(Boolean) } : { ok: false, error: r.stderr };
   };
-  const treeNow = () => JSON.parse(sh(`worktree-diff-hash '${wt}' HEAD`).stdout.trim()).hash;
+  const treeNow = () => JSON.parse(sh(`${pluginRoot}/libexec/worktree-diff-hash '${wt}' HEAD`).stdout.trim()).hash;
   // 実装・自動解決が source を書き換えて commit し、push する（origin/feature/x を進める）
   const commitSource = (content, message) => {
     writeFileSync(join(wt, 'src/x.ts'), content);
@@ -165,6 +164,7 @@ async function run({ captured = true, baseAhead = false, caller = 'dev-flow', de
     overrides: { ...real, ...overrides(tools) },
     args: {
       pr: 5,
+      plugin_root: pluginRoot,
       nested: { caller, cwd: wt, head_ref: 'feature/x', base_ref: baseRef, head_sha: headAtStart, repo: 'acme/skills' },
       ...(decl ? { visual_snapshots: decl } : {}),
       ...(decl && passTree ? { visual_snapshots_tree: treeAtStart } : {}),
@@ -209,7 +209,7 @@ test('[priterate-visual-snapshots] (F) pr-fixer の修正の後: 次の review �
     && r.at('visual-snapshots-stop#1') < r.at('visual-snapshots-commit#2') && r.at('visual-snapshots-commit#2') < r.at('review#2'), r.labels.join(', '));
   // 撮影は head の worktree に対して、渡された宣言で実行する
   const start = r.prompt('visual-snapshots-start#1').split('\n').at(-1);
-  assert.ok(start.startsWith(`local-verify start --worktree '${r.wt}' --state-dir '${r.wt}/.devflow-tmp/visual-snapshots' `), start);
+  assert.ok(start.startsWith(`${pluginRoot}/libexec/local-verify start --worktree '${r.wt}' --state-dir '${r.wt}/.devflow-tmp/visual-snapshots' `), start);
   // tree と一覧は read-only の proxy、撮影と commit は書き込める proxy に渡す
   const agentOf = (label) => r.calls.find((c) => c.label === label)?.agentType;
   for (const label of ['diff-hash-snapshot#2', 'diff-hash-snapshot-final', 'visual-snapshots-merge-base', 'visual-snapshots-list']) assert.equal(agentOf(label), 'dev-flow:dev-runner-haiku-ro', label);

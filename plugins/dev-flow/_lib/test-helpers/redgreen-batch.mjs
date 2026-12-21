@@ -20,7 +20,7 @@ export function isRedgreenCall(agentType, label) {
 }
 
 export function parseRedgreenPairs(prompt) {
-  const m = String(prompt ?? '').match(/^redgreen-verify start (.*)$/m);
+  const m = String(prompt ?? '').match(/^\S+\/libexec\/redgreen-verify start (.*)$/m);
   if (!m) return [];
   const args = [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1]);
   const pairs = [];

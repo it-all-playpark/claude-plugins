@@ -152,7 +152,7 @@ test('[terminal-telemetry] security review の前提チェックで止めた run
 
 test('[terminal-telemetry] iterate_caller は args.nested.caller（dev-flow / standalone）、nested 無しは direct', async () => {
   const nested = (caller) => ({ pr: 5, nested: { caller, cwd: '/tmp/wt', head_ref: 'feature/x', base_ref: 'main' } });
-  for (const [args, expected] of [[nested('dev-flow'), 'dev-flow'], [nested('standalone'), 'standalone'], ['5', 'direct']]) {
+  for (const [args, expected] of [[nested('dev-flow'), 'dev-flow'], [nested('standalone'), 'standalone'], [{ pr: '5' }, 'direct']]) {
     const { ctx, calls } = makePrIterateSandbox({ args });
     const { error } = await runPrIterateCapture(src, ctx);
     assertNoCrash(error);

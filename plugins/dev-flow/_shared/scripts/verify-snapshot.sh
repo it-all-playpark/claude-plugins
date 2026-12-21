@@ -9,7 +9,7 @@
 # 検証は「worktree の今の状態から PR phase と同じ stage の規則で作った commit」を取り出した clone で走らせる。
 #
 # commit: 検証用の commit を作り、stdout に {"commit":"<sha>","tree":"<tree id>"} を 1 行出す。
-#   実 index の写しに PR phase の stage（PR_STAGE_COMMANDS = devflow-stage。`.devflow-tmp` と消せない残骸の一覧のパスを外す。
+#   実 index の写しに PR phase の stage（prStageCommands = devflow-stage。`.devflow-tmp` と消せない残骸の一覧のパスを外す。
 #   規則は devflow-stage.sh）を掛けて write-tree し、worktree の HEAD を親に commit-tree する。stage は devflow-stage.sh を
 #   GIT_INDEX_FILE 付きで呼ぶ — 規則をここに写すと、判定が見る tree と commit される tree が食い違う。
 #   写しは実 index から作る — HEAD の tree から作ると skip-worktree ビットが落ち、取り出していないパスを stage が削除として
@@ -22,7 +22,7 @@
 #   - <base>（commit）の tree の .worktreeinclude に合い、worktree で ignore 済みの通常ファイルを同じ相対パスに写す
 #     （.env 等、追跡されないがテストに要るもの）。パターンは base の tree から読む — PR が書き換えた一覧で写す対象を
 #     選ばせない。symlink は写さない（リンク先が worktree の外でも中身を clone に持ち込まない）。
-#   - 依存は PATH 上の `detect-and-install --path <dir> --lockfile-only` で入れる。失敗しても clone は成功とする
+#   - 依存は `libexec/detect-and-install --path <dir> --lockfile-only` で入れる。失敗しても clone は成功とする
 #     （Setup の deps と同じ advisory。テストが依存の欠落で落ちる）。
 #   clone は呼び出しごとに作って使い回さない — clone の .git と作業ツリーは PR のテストが書き換えられるので、使い回すと
 #   前の検証で仕込んだ状態が後の gate の結果を左右する。消すのは呼び出し側。
@@ -86,7 +86,7 @@ cmd_clone() {
     log=$(git -C "$dir" reset -q --soft "$commit^" 2>&1) \
         || fail "cannot move HEAD of the clone to the parent of $commit: $(tail -n 1 <<< "$log")"
     copy_worktree_includes "$base" "$dir" || fail "cannot copy the .worktreeinclude files into the clone"
-    detect-and-install --path "$dir" --lockfile-only >/dev/null 2>&1 < /dev/null \
+    "$SCRIPT_DIR/../../libexec/detect-and-install" --path "$dir" --lockfile-only >/dev/null 2>&1 < /dev/null \
         || echo "verify-snapshot: warning: detect-and-install failed in the clone — tests run without a fresh install" >&2
     jq -nc --arg d "$dir" '{clone: $d}'
 }

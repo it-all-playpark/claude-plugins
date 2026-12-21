@@ -101,7 +101,7 @@ const lastLine = (p) => p.split('\n').at(-1);
 // prompt の最終行（中継が実行するコマンド）を argv に分ける。check 名の単一引用符は外す（空白を含む引数は使わない）
 function commandArgs(prompt, bin) {
   const tokens = lastLine(prompt).split(' ').map((t) => t.replace(/^'(.*)'$/, '$1'));
-  assert.equal(tokens[0], bin, `prompt の最終行の先頭トークンが ${bin} でない: ${lastLine(prompt)}`);
+  assert.equal(tokens[0], `/plugin/libexec/${bin}`, `prompt の最終行の先頭トークンが /plugin/libexec/${bin} でない: ${lastLine(prompt)}`);
   return tokens.slice(1);
 }
 const parseStdout = (r, label) => {
@@ -152,7 +152,7 @@ function checkCiRuns(prompt, { waits }) {
   add('error（gh の取得失敗）', [], { ...sleepOk, gh: STUB_FAIL }, (out, r) => {
     assert.equal(r.status, 1);
     assert.equal(out.status, 'error');
-    assert.match(out.message, /gh pr view: exit 1/);
+    assert.match(out.message, /gh-rest pr-view: exit 1/);
   });
   add('epoch:null（date の失敗）', ROLLUPS.passed, { ...sleepOk, date: STUB_FAIL }, (out) => {
     assert.equal(out.status, 'passed');
@@ -188,18 +188,18 @@ function assertRelayResultAcceptsRuns(name, runs, { waits }) {
 }
 
 test('[relay-schema] ci-check: check-ci の各分岐の実 stdout（exit 0）を {stdout} に包んで ciRelayResult に通すと失敗時の値にならない', () => {
-  const runs = checkCiRuns(ciCheckPrompt({ ...CI_TARGET, exclude: ['docs'] }), { waits: false });
+  const runs = checkCiRuns(ciCheckPrompt({ pluginRoot: '/plugin', ...CI_TARGET, exclude: ['docs'] }), { waits: false });
   assertRelayResultAcceptsRuns('ci-check', runs, { waits: false });
 }, TIMEOUT);
 
 test('[relay-schema] ci-wait-check: check-ci --wait の各分岐（slept:true / slept:false）の実 stdout（exit 0）を {stdout} に包んで ciRelayResult に通すと失敗時の値にならない', () => {
-  const runs = checkCiRuns(ciWaitCheckPrompt({ ...CI_TARGET, seconds: CI_POLL_SECONDS }), { waits: true });
+  const runs = checkCiRuns(ciWaitCheckPrompt({ pluginRoot: '/plugin', ...CI_TARGET, seconds: CI_POLL_SECONDS }), { waits: true });
   assertRelayResultAcceptsRuns('ci-wait-check', runs, { waits: true });
 }, TIMEOUT);
 
 test('[relay-schema] ci-verify: check-ci --only（待機なし / --wait）の各分岐の実 stdout（exit 0）を {stdout} に包んで ciRelayResult に通すと失敗時の値にならない', () => {
-  const noWait = checkCiRuns(ciVerifyPrompt({ ...CI_TARGET, checks: ['e2e'], seconds: 0 }), { waits: false });
-  const wait = checkCiRuns(ciVerifyPrompt({ ...CI_TARGET, checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS }), { waits: true });
+  const noWait = checkCiRuns(ciVerifyPrompt({ pluginRoot: '/plugin', ...CI_TARGET, checks: ['e2e'], seconds: 0 }), { waits: false });
+  const wait = checkCiRuns(ciVerifyPrompt({ pluginRoot: '/plugin', ...CI_TARGET, checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS }), { waits: true });
   const passed = noWait.find((r) => r.branch === 'passed').out;
   assert.deepEqual(passed.passed_checks.map((c) => c.name), ['e2e'], '--only は passed_checks を出す');
   assertRelayResultAcceptsRuns('ci-verify（待機なし）', noWait, { waits: false });
@@ -220,7 +220,7 @@ function pathWithoutNode() {
 }
 // bin/<name> を実行して { out: stdout の JSON, exit } を返す。noNode は node の無い PATH で実行する
 function runBin(name, args, { noNode = false } = {}) {
-  const r = spawnSync(which('bash'), [join(pluginRoot, 'bin', name), ...args], {
+  const r = spawnSync(which('bash'), [join(pluginRoot, 'libexec', name), ...args], {
     encoding: 'utf8', env: noNode ? { ...process.env, PATH: pathWithoutNode() } : process.env,
   });
   return { out: parseStdout(r, `${name} ${args.join(' ')}`), exit: r.status };
@@ -259,7 +259,7 @@ const resultOf = (issues, reviewedSha = HEAD) => ({ reviewed_sha: reviewedSha, i
 test('[relay-schema] security-scope: security-review-scope の全分岐（成功・取得失敗・usage・node なし）の stdout を SECURITY_SCOPE_SCHEMA が宣言し、宣言を 1 つ外すと外れる', () => {
   const repo = makeRepo();
   const BIN = 'security-review-scope';
-  const prompt = (opts) => commandArgs(securityScopePrompt({ worktree: repo.dir, base: 'main', ...opts }), BIN);
+  const prompt = (opts) => commandArgs(securityScopePrompt({ pluginRoot: '/plugin', worktree: repo.dir, base: 'main', ...opts }), BIN);
   const runs = [];
   const add = (branch, args, check, opts) => {
     const { out, exit } = runBin(BIN, args, opts);
@@ -273,7 +273,7 @@ test('[relay-schema] security-scope: security-review-scope の全分岐（成功
     assert.equal(typeof o.review_dir, 'string');
     assert.equal(typeof o.diff_path, 'string');
   });
-  add('取得失敗（git_failed）', commandArgs(securityScopePrompt({ worktree: repo.dir, base: 'no-such-base', head: repo.head }), BIN),
+  add('取得失敗（git_failed）', commandArgs(securityScopePrompt({ pluginRoot: '/plugin', worktree: repo.dir, base: 'no-such-base', head: repo.head }), BIN),
     (o) => assert.deepEqual([o.ok, o.target, o.error], [false, true, 'git_failed']));
   add('usage', [repo.dir], (o) => assert.deepEqual([o.ok, o.target, o.error], [false, true, 'usage']));
   add('node なし', prompt({ head: repo.head }), (o) => assert.deepEqual([o.ok, o.target, o.reasons], [false, true, ['scope_unavailable']]), { noNode: true });
@@ -283,7 +283,7 @@ test('[relay-schema] security-scope: security-review-scope の全分岐（成功
 test('[relay-schema] security-codex-prep: security-review-codex-prep の全分岐（成功・失敗・usage・node なし）の stdout を SECURITY_CODEX_PREP_SCHEMA が宣言し、宣言を 1 つ外すと外れる', () => {
   const BIN = 'security-review-codex-prep';
   const reviewDir = makeReviewDir();
-  const args = commandArgs(codexPrepPrompt({ reviewDir, headSha: HEAD, pr: 5 }), BIN);
+  const args = commandArgs(codexPrepPrompt({ pluginRoot: '/plugin', reviewDir, headSha: HEAD, pr: 5 }), BIN);
   const runs = [];
   const add = (branch, argv, expected, opts) => {
     const { out, exit } = runBin(BIN, argv, opts);
@@ -292,7 +292,7 @@ test('[relay-schema] security-codex-prep: security-review-codex-prep の全分�
   };
   add('成功', args, { ok: true });
   add('失敗（保存先に前の入力が残っている）', args, { ok: false, error: 'review_dir_not_fresh' });
-  add('失敗（保存先の形が不正）', commandArgs(codexPrepPrompt({ reviewDir: '/tmp/x', headSha: HEAD, pr: 5 }), BIN), { ok: false, error: 'review_dir_invalid' });
+  add('失敗（保存先の形が不正）', commandArgs(codexPrepPrompt({ pluginRoot: '/plugin', reviewDir: '/tmp/x', headSha: HEAD, pr: 5 }), BIN), { ok: false, error: 'review_dir_invalid' });
   add('usage', [reviewDir], { ok: false, error: 'usage' });
   add('node なし', args, { ok: false, error: 'node_unavailable' }, { noNode: true });
   assertSchemaCoversRuns('SECURITY_CODEX_PREP_SCHEMA', SECURITY_CODEX_PREP_SCHEMA, runs);
@@ -300,7 +300,7 @@ test('[relay-schema] security-codex-prep: security-review-codex-prep の全分�
 
 test('[relay-schema] security-codex-verdict: security-review-codex-result の全分岐（clear・blocking・sha 不一致・判定不能・usage・node なし）の stdout を SECURITY_CODEX_RESULT_SCHEMA が宣言し、宣言を 1 つ外すと外れる', () => {
   const BIN = 'security-review-codex-result';
-  const args = (reviewDir) => commandArgs(codexVerdictPrompt({ reviewDir, headSha: HEAD }), BIN);
+  const args = (reviewDir) => commandArgs(codexVerdictPrompt({ pluginRoot: '/plugin', reviewDir, headSha: HEAD }), BIN);
   const runs = [];
   const add = (branch, argv, check, opts) => {
     const { out, exit } = runBin(BIN, argv, opts);
@@ -328,7 +328,7 @@ test('[relay-schema] security-codex-verdict: security-review-codex-result の全
 
 test('[relay-schema] security-codex-issues: security-review-codex-result --issues の全分岐（指摘あり・0 件・判定不能・usage・node なし）の stdout を SECURITY_CODEX_ISSUES_SCHEMA が宣言し、宣言を 1 つ外すと外れる', () => {
   const BIN = 'security-review-codex-result';
-  const args = (reviewDir) => commandArgs(codexIssuesPrompt({ reviewDir, headSha: HEAD }), BIN);
+  const args = (reviewDir) => commandArgs(codexIssuesPrompt({ pluginRoot: '/plugin', reviewDir, headSha: HEAD }), BIN);
   const runs = [];
   const add = (branch, argv, check, opts) => {
     const { out, exit } = runBin(BIN, argv, opts);

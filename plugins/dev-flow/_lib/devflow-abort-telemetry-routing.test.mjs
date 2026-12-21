@@ -45,7 +45,7 @@ function makeSandbox({
     if (label.startsWith('danger-grep')) return { risk: { ok: true, hits: [] }, files: [...REALIZED_FILES], diffhash: null };
     if (label.startsWith('test')) return { tests: 'no_tests', green: true, summary: '' };
     if (label === 'pr#1' && prResponse !== undefined) return prResponse;
-    if (label === 'post-summary') return { posted: true, method: 'gh pr comment', url: 'http://x' };
+    if (label === 'post-summary') return { posted: true, method: 'gh api', url: 'http://x' };
     if (label === 'journal-log-abort') {
       if (journalLogAbortThrows) throw new Error('journal-log-abort boom');
       return journalLogAbortResult !== undefined ? journalLogAbortResult : { saved: true, logged: true };
@@ -339,7 +339,7 @@ test('[abort-telemetry] (8) PR phase 失敗: 回収コマンドは committed に
   const { result } = await runWorkflowCapture(src, ctx);
   const cmds = result.recovery_commands;
   assert.equal(cmds[0], 'git push origin HEAD', `push 失敗（commit 済み）は push から: ${JSON.stringify(cmds)}`);
-  assert.ok(cmds[1].startsWith('gh pr create --draft --body-file .devflow-tmp/pr-body.md --base main --head feature/issue-1 --title "'), cmds[1]);
+  assert.ok(cmds[1].startsWith('gh api -X POST repos/{owner}/{repo}/pulls -f \'title=') && cmds[1].endsWith(`-f head=feature/issue-1 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`), cmds[1]);
   assert.equal(cmds[2], '/pr-iterate <N>');
   assert.equal(cmds.length, 3);
   for (const s of ['step: push', PUSH_REASON, '/tmp/wt/.devflow-tmp/push-output.log', 'git push origin HEAD', '/pr-iterate <N>', '.devflow-tmp/pr-body.md', 'b'.repeat(40)]) {
@@ -356,7 +356,7 @@ test('[abort-telemetry] (8) PR phase 失敗: 回収コマンドは committed に
   assert.equal(result2.committed, false);
   assert.ok(!('head_sha' in result2), `head_sha が取れなかった run に head_sha キーがある: ${result2.head_sha}`);
   assert.ok(!('push_log' in result2), 'commit 失敗に push_log が載っている');
-  assert.deepEqual([...result2.recovery_commands.slice(0, 3)], ['devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD']);
+  assert.deepEqual([...result2.recovery_commands.slice(0, 3)], ['/plugin/libexec/devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD']);
 });
 
 test('[abort-telemetry] (8) PR phase 失敗: abort entry ではなく outcome=failure / error_category=pr_phase_failed の handoff を 1 件書き、nested pr-iterate・Merge tier・終端サマリは実行しない', async () => {

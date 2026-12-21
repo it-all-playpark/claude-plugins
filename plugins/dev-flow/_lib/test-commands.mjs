@@ -75,16 +75,17 @@ export const TEST_COMMANDS_WRITE = {
 }
 
 /**
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @param {string} base base branch 名（origin/ を付けない）
  * @returns {string}
  */
-export function testCommandsPreparePrompt(wt, base) {
-  return `次のコマンドを **先頭トークンが test-commands-prepare の bare 単文** で 1 回だけ実行し、`
+export function testCommandsPreparePrompt(pluginRoot, wt, base) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/test-commands-prepare の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
     + `stdout に JSON 1 行が無い場合だけは {"ok":false,"error":"test-commands-prepare did not return JSON","source":null,"status":null,"sources":[],"commands":null,"commands_file":null,"run_dir":null,"bundle_file":null,"bundle_files":[]} を一字一句そのまま返せ:\n`
-    + `test-commands-prepare ${wt} --base ${base}`
+    + `${pluginRoot}/libexec/test-commands-prepare ${wt} --base ${base}`
 }
 
 /**
@@ -111,19 +112,20 @@ export function testCommandResolverPrompt(bundleFile) {
 
 /**
  * resolver が解決したコマンドをコマンドファイルに書く中継の prompt。書くのは test-commands-prepare --write（決定論）で、
- * 中継（dev-runner-haiku）は bare 単文を 1 回実行して stdout を返すだけ（Write tool に書かせない — Write を持っているのに
+ * 中継（dev-runner-haiku）は単文を 1 回実行して stdout を返すだけ（Write tool に書かせない — Write を持っているのに
  * 「無い」と返して書かなかった run がある）。record は単一引用符で 1 語にして渡すので、単一引用符を含む record は渡さない
  * （呼び出し側が testCommandsWriteArg で弾く）。
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} path コマンドファイルのパス（test-commands-prepare の commands_file）
  * @param {string} arg testCommandsWriteArg が返した record の JSON
  * @returns {string}
  */
-export function testCommandsWritePrompt(path, arg) {
-  return `次のコマンドを **先頭トークンが test-commands-prepare の bare 単文** で 1 回だけ実行し、`
+export function testCommandsWritePrompt(pluginRoot, path, arg) {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/test-commands-prepare の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。再実行しない。`
     + `stdout に JSON 1 行が無い場合だけは {"ok":false,"error":"test-commands-prepare did not return JSON","commands_file":null,"record":null} を一字一句そのまま返せ:\n`
-    + `test-commands-prepare --write ${path} '${arg}'`
+    + `${pluginRoot}/libexec/test-commands-prepare --write ${path} '${arg}'`
 }
 
 /**

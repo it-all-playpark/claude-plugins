@@ -1,10 +1,11 @@
 #!/usr/bin/env bats
 # Tests for pr-iterate/scripts/check-ci.sh
 #
-# check-ci.sh runs `gh pr view <N> [--repo R] --json headRefOid,statusCheckRollup`
-# once and classifies the rollup. A gh stub at the head of PATH records its argv
-# and returns the response the test wrote, so every case below feeds the rollup
-# through the same gh call the script makes in production.
+# check-ci.sh takes one gh-rest.sh snapshot (`pr-view <N> [--repo R] --json headRefOid,statusCheckRollup`,
+# REST GETs through `gh api`) and classifies the rollup. The gh stub at the head of PATH
+# (_lib/test-helpers/gh-rest-stub.sh) records its argv and answers each GET from the
+# pr-view-shaped response the test wrote, so every case below feeds the rollup through
+# the same gh calls the script makes in production.
 
 HEAD_SHA=0123456789abcdef0123456789abcdef01234567
 
@@ -14,13 +15,7 @@ setup() {
 
     STUB_DIR="$BATS_TEST_TMPDIR/stub-bin"
     mkdir -p "$STUB_DIR"
-    cat >"$STUB_DIR/gh" <<'STUB'
-#!/usr/bin/env bash
-printf '%s\n' "$*" >>"$GH_STUB_LOG"
-cat "$GH_STUB_STDOUT"
-if [[ -f "$GH_STUB_STDERR" ]]; then cat "$GH_STUB_STDERR" >&2; fi
-exit "${GH_STUB_EXIT:-0}"
-STUB
+    cp "$SKILLS_REPO/_lib/test-helpers/gh-rest-stub.sh" "$STUB_DIR/gh"
     chmod +x "$STUB_DIR/gh"
     export PATH="$STUB_DIR:$PATH"
     export GH_STUB_LOG="$BATS_TEST_TMPDIR/gh.log"
@@ -43,9 +38,9 @@ ci() {
     run bash "$SCRIPT" --pr 7 --repo acme/skills "$@"
 }
 
-# gh_calls: gh スタブが呼ばれた回数
+# gh_calls: snapshot を取った回数（snapshot の最初の GET である pulls/<N> の回数）
 gh_calls() {
-    if [[ -f "$GH_STUB_LOG" ]]; then wc -l <"$GH_STUB_LOG" | tr -d ' '; else echo 0; fi
+    if [[ -f "$GH_STUB_LOG" ]]; then grep -cE '/pulls/[0-9]+$' "$GH_STUB_LOG" || true; else echo 0; fi
 }
 
 # rollup の要素（gh がエクスポートする形）。
@@ -71,18 +66,21 @@ PENDING_E2E='{"name":"e2e","workflowName":"CI","status":"IN_PROGRESS","conclusio
 # the gh call
 # ---------------------------------------------------------------------------
 
-@test "gh: one call, argv is pr view <N> --repo <R> --json headRefOid,statusCheckRollup" {
+@test "gh: one snapshot, every call is a REST GET of the PR or of the head sha's checks" {
     ci "[$SUCCESS_LINT]"
     [ "$status" -eq 0 ]
     [ "$(gh_calls)" = "1" ]
-    [ "$(cat "$GH_STUB_LOG")" = "pr view 7 --repo acme/skills --json headRefOid,statusCheckRollup" ]
+    [ "$(cat "$GH_STUB_LOG")" = "api repos/acme/skills/pulls/7
+api repos/acme/skills/commits/$HEAD_SHA/check-runs?per_page=100&page=1
+api repos/acme/skills/commits/$HEAD_SHA/status?per_page=100&page=1
+api repos/acme/skills/actions/runs?head_sha=$HEAD_SHA&per_page=100&page=1" ]
 }
 
-@test "gh: without --repo the argv has no --repo" {
+@test "gh: without --repo the GETs use the repos/{owner}/{repo} placeholder" {
     gh_returns "{\"headRefOid\":\"$HEAD_SHA\",\"statusCheckRollup\":[]}"
     run bash "$SCRIPT" --pr 42
     [ "$status" -eq 0 ]
-    [ "$(cat "$GH_STUB_LOG")" = "pr view 42 --json headRefOid,statusCheckRollup" ]
+    [ "$(head -1 "$GH_STUB_LOG")" = 'api repos/{owner}/{repo}/pulls/42' ]
 }
 
 @test "head_sha: the verdict output carries the headRefOid gh returned" {
@@ -208,7 +206,7 @@ assert_bucket() {
 }
 
 @test "table: a conclusion the table does not know -> fail, never passed or pending (fail-closed)" {
-    for v in QUARANTINED success COMPLETED; do assert_bucket "$(check_run c "$v")" c fail; done
+    for v in QUARANTINED COMPLETED; do assert_bucket "$(check_run c "$v")" c fail; done
     ci "[$SUCCESS_LINT,$(check_run new WHATEVER)]"
     [ "$(echo "$output" | jq -r '.status')" = "failed" ]
     [ "$(echo "$output" | jq -r '.failed_checks[0].state')" = "WHATEVER" ]
@@ -352,43 +350,40 @@ assert_error() {
     assert_error 'rate limited'
 }
 
-@test "error: stdout is not JSON -> error, with gh's stderr in the message" {
-    printf 'warning: something odd\n' >"$GH_STUB_STDERR"
+@test "error: a GET whose stdout is not JSON -> error" {
     gh_returns 'not json'
     run bash "$SCRIPT" --pr 7 --repo acme/skills
-    assert_error 'warning: something odd'
+    assert_error 'unexpected shape'
     gh_returns ''
     run bash "$SCRIPT" --pr 7 --repo acme/skills
-    assert_error 'not a JSON object'
+    assert_error 'unexpected shape'
 }
 
 @test "error: stdout is JSON but not an object -> error" {
     for data in '[]' '"text"' '1' 'null'; do
         gh_returns "$data"
         run bash "$SCRIPT" --pr 7 --repo acme/skills
-        assert_error 'not a JSON object'
+        assert_error 'unexpected shape'
     done
 }
 
-@test "error: statusCheckRollup that is neither an array of checks nor null -> error" {
+@test "error: check runs that are not an array of objects -> error" {
     for rollup in '{}' '"text"' '1' 'true' '[1]' '["lint"]' '{"statusCheckRollup":[]}'; do
         ci "$rollup"
-        assert_error 'statusCheckRollup'
+        assert_error 'check-runs'
     done
-    gh_returns "{\"headRefOid\":\"$HEAD_SHA\"}"
-    run bash "$SCRIPT" --pr 7 --repo acme/skills
-    assert_error 'statusCheckRollup'
 }
 
-@test "error: headRefOid that is not a 40-hex commit sha -> error" {
+@test "error: a head sha that is not a 40-hex commit sha -> error" {
     for oid in '"0123456"' '""' 'null' '1' "\"${HEAD_SHA}0\"" '"gggggggggggggggggggggggggggggggggggggggg"'; do
         gh_returns "{\"headRefOid\":$oid,\"statusCheckRollup\":[$SUCCESS_LINT]}"
         run bash "$SCRIPT" --pr 7 --repo acme/skills
-        assert_error 'headRefOid'
+        assert_error 'head'
+        [[ "$(echo "$output" | jq -r '.message')" =~ headRefOid|head\.sha ]]
     done
     gh_returns "{\"statusCheckRollup\":[$SUCCESS_LINT]}"
     run bash "$SCRIPT" --pr 7 --repo acme/skills
-    assert_error 'headRefOid'
+    assert_error 'head.sha'
 }
 
 @test "error: error output still carries the bounded-wait accounting keys" {
@@ -681,38 +676,38 @@ slept_seconds() {
 }
 
 # ---------------------------------------------------------------------------
-# architectural invariant: the only GitHub I/O is one read-only `gh pr view`
+# architectural invariant: the only GitHub I/O is one read-only gh-rest.sh snapshot
 # ---------------------------------------------------------------------------
 
 # CMD_POS matches where a command can start (line start, or after ; & | or an
 # opening paren such as `$(`). Comments are stripped first, and error strings
-# like FETCH_ERR="gh pr view: ..." are not matched because there the name
+# like FETCH_ERR="gh-rest pr-view: ..." are not matched because there the name
 # follows `"`.
 CMD_POS='(^|[;&|(])[[:space:]]*'
-# gh の呼び出しとして許すのは `gh pr view ...` と、`pr view` で始まる GH_ARGS 配列の展開だけ
-GH_READ_ONLY_CALL='(^|[;&|(])[[:space:]]*gh[[:space:]]+(pr[[:space:]]+view|"\$\{GH_ARGS\[@\]\}")([[:space:])]|$)'
+# GitHub を読むのは gh-rest.sh（gh api の GET だけ）に `pr-view` で始まる GH_ARGS 配列を渡す 1 か所だけ
+SNAPSHOT_CALL='bash "\$GH_REST" "\$\{GH_ARGS\[@\]\}"'
 # 書き込み系の gh サブコマンド（argv 配列の要素として書かれた場合も拾うため、コード全体に掛ける）
 GH_WRITE='(^|[^[:alnum:]_-])(pr[[:space:]]+(merge|comment|edit|close|create|ready|review|reopen|checkout)|issue[[:space:]]+(create|comment|edit|close|reopen)|api|push|release|workflow[[:space:]]+run|run[[:space:]]+(rerun|cancel))([^[:alnum:]_-]|$)'
 
-# github_io_violations <file>: prints lines that do GitHub / network I/O other than a read-only `gh pr view`
+# github_io_violations <file>: prints lines that do GitHub / network I/O other than the gh-rest.sh snapshot
 github_io_violations() {
     local code
     code="$(grep -vE '^[[:space:]]*#' "$1")"
-    printf '%s\n' "$code" | grep -nE "${CMD_POS}(gh|curl|wget)([[:space:]]|$)" | grep -vE "$GH_READ_ONLY_CALL" || true
+    printf '%s\n' "$code" | grep -nE "${CMD_POS}(gh|curl|wget)([[:space:]]|$)" || true
     printf '%s\n' "$code" | grep -nE "$GH_WRITE" || true
-    printf '%s\n' "$code" | grep -nE '(^|[[:space:]])GH_ARGS=\(' | grep -vE 'GH_ARGS=\(pr[[:space:]]+view[[:space:]]' || true
+    printf '%s\n' "$code" | grep -nE '(^|[[:space:]])GH_ARGS=\(' | grep -vE 'GH_ARGS=\(pr-view[[:space:]]' || true
 }
 
-@test "invariant: the script's only gh call is a read-only pr view, and it calls no write-family gh, curl or wget" {
+@test "invariant: the script's only GitHub I/O is one gh-rest.sh pr-view, and it calls no gh, curl or wget itself" {
     run github_io_violations "$SCRIPT"
     [ "$status" -eq 0 ]
     [ -z "$output" ]
-    # the read-only call does exist (the guard is not vacuous on this script)
-    run bash -c "grep -vE '^[[:space:]]*#' '$SCRIPT' | grep -cE '$GH_READ_ONLY_CALL'"
+    # the snapshot call does exist (the guard is not vacuous on this script)
+    run bash -c "grep -vE '^[[:space:]]*#' '$SCRIPT' | grep -cE '$SNAPSHOT_CALL'"
     [ "$output" = "1" ]
 }
 
-@test "invariant: the GitHub I/O guard catches write-family gh, other gh reads, and curl (positive control)" {
+@test "invariant: the GitHub I/O guard catches write-family gh, direct gh reads, and curl (positive control)" {
     # Guards that can never fire are worse than no guard: pin that this one fires.
     probe="$BATS_TEST_TMPDIR/probe.sh"
     for body in \
@@ -721,15 +716,15 @@ github_io_violations() {
         'gh pr edit 1 --add-label x' \
         'gh api -X PATCH repos/o/r/issues/1' \
         'git push origin HEAD' \
-        'GH_ARGS=(pr view "$PR"); GH_ARGS+=(--repo o/r); GH_ARGS=(pr comment 1)' \
-        'GH_ARGS=(issue view 1)' \
-        'gh issue view 1' \
+        'GH_ARGS=(pr-view "$PR"); GH_ARGS+=(--repo o/r); GH_ARGS=(pr comment 1)' \
+        'GH_ARGS=(issue-view 1)' \
+        'gh pr view 1' \
         'curl -s https://api.github.com/'; do
         printf '%s\n' '#!/usr/bin/env bash' "$body" >"$probe"
         run github_io_violations "$probe"
         [ -n "$output" ]
     done
-    printf '%s\n' '#!/usr/bin/env bash' 'GH_ARGS=(pr view "$PR")' 'out="$(gh "${GH_ARGS[@]}")"' 'FETCH_ERR="gh pr view: x"' >"$probe"
+    printf '%s\n' '#!/usr/bin/env bash' 'GH_ARGS=(pr-view "$PR")' 'out="$(bash "$GH_REST" "${GH_ARGS[@]}")"' 'FETCH_ERR="gh-rest pr-view: x"' >"$probe"
     run github_io_violations "$probe"
     [ -z "$output" ]
 }

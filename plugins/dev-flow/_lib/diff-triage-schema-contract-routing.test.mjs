@@ -124,7 +124,7 @@ test("[diff-triage-schema-contract][AC2] label 'danger-grep' call site has retry
   assert.equal(call.opts.retryOnContractViolation, true);
   assert.equal(call.agentType, 'dev-flow:dev-runner-haiku-ro');
   assert.ok(
-    call.prompt.includes('diff-triage /tmp/wt origin/main'),
+    call.prompt.includes('/plugin/libexec/diff-triage /tmp/wt origin/main'),
     `danger-grep prompt に diff-triage の argv token が無い: ${call.prompt}`,
   );
 });

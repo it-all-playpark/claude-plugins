@@ -202,7 +202,8 @@ EOF
     PATH="$STUB:$PATH" run bash "$SCRIPT_DIR/install-schedule.sh" --print --repo "$REPO" --wiki-dir "$WIKI"
     [ "$status" -eq 0 ]
     [[ "$output" == *"<string>--wiki-dir</string>"* ]]
-    [[ "$output" == *"<string>$WIKI</string>"* ]]
+    # install-schedule.sh は git rev-parse --show-toplevel の実パスを出す（TMPDIR が symlink の環境で $WIKI と文字列が違う）
+    [[ "$output" == *"<string>$(cd "$WIKI" && pwd -P)</string>"* ]]
 
     PATH="$STUB:$PATH" run bash "$SCRIPT_DIR/install-schedule.sh" --print --repo "$REPO"
     [[ "$output" != *"--wiki-dir"* ]]

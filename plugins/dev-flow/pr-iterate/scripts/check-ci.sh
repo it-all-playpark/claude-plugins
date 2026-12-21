@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# check-ci.sh - Read a PR's head sha and CI rollup with one `gh pr view` and classify the CI status.
+# check-ci.sh - Read a PR's head sha and CI rollup with one REST snapshot (gh-rest.sh) and classify the CI status.
 # Usage: check-ci.sh --pr <N> [--repo <owner/name>]
 #                    [--attempt N] [--max-attempts K] [--poll-seconds M]
 #                    [--only <check name>]... [--exclude <check name>]...
 #                    [--wait <seconds>]
 #
-# The script runs gh exactly once, as an argv array (no shell string, no eval):
+# The script takes exactly one snapshot, as an argv array (no shell string, no eval):
 #
-#   gh pr view <N> [--repo <owner/name>] --json headRefOid,statusCheckRollup
+#   gh-rest.sh pr-view <N> [--repo <owner/name>] --json headRefOid,statusCheckRollup
 #
+# (REST GETs pinned to the head sha that the first GET returned.)
 # gh is read-only here and authenticates from its own credential store. The
 # head sha and the rollup come from the same response, so the verdict always
 # belongs to the reported head_sha. The caller (the stdout-relay subagent) runs
@@ -46,7 +47,7 @@
 # treat pending != failure.
 #
 # Fail-closed: the snapshot is unusable — status "error", never a verdict — when
-# gh exits non-zero, its stdout is not a JSON object, headRefOid is not a
+# gh-rest.sh exits non-zero, its stdout is not a JSON object, headRefOid is not a
 # 40-hex commit sha, or statusCheckRollup is neither an array of objects nor
 # null. The message carries up to the first 3 lines of gh's stderr. The verdict
 # is never derived from gh's exit code.
@@ -99,9 +100,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# _lib/common.sh は playpark-core plugin にある。core の bin/journal（PATH）を起点に解決する（plugin 境界を ../ で跨がない）
-_CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
-source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
+# common.sh は playpark-core の正本の生成コピー（_lib/core/。tools/sync-core-copies.mjs）を自分の場所から読む
+source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"
 
 require_cmd jq
 
@@ -155,12 +155,13 @@ fi
 
 WAITED=$(( (ATTEMPT - 1) * POLL_SECONDS ))
 
-GH_ARGS=(pr view "$PR")
+GH_ARGS=(pr-view "$PR")
 if (( HAVE_REPO == 1 )); then
     GH_ARGS+=(--repo "$REPO")
 fi
 GH_ARGS+=(--json headRefOid,statusCheckRollup)
 
+GH_REST="$SCRIPT_DIR/../../_shared/scripts/gh-rest.sh"
 GH_STDERR="$(mktemp "${TMPDIR:-/tmp}/check-ci-stderr.XXXXXX")"
 trap 'rm -f "$GH_STDERR"' EXIT
 
@@ -179,18 +180,18 @@ epoch_field() {
     fi
 }
 
-# fetch_error <reason> - sets FETCH_ERR to "gh pr view: <reason>", followed by
+# fetch_error <reason> - sets FETCH_ERR to "gh-rest pr-view: <reason>", followed by
 # up to the first 3 lines of gh's stderr when there are any.
 fetch_error() {
     local stderr_head
     stderr_head="$(head -3 "$GH_STDERR" 2>/dev/null | tr '\n' ' ' || true)"
-    FETCH_ERR="gh pr view: $1"
+    FETCH_ERR="gh-rest pr-view: $1"
     if [[ -n "${stderr_head// /}" ]]; then
         FETCH_ERR+=": ${stderr_head% }"
     fi
 }
 
-# read_snapshot - runs gh once and reduces its response to HEAD_SHA and
+# read_snapshot - takes one gh-rest.sh snapshot and reduces its response to HEAD_SHA and
 # CHECKS_JSON (through ci-rollup.jq). A response it does not accept is a
 # failed fetch (FETCH_ERR set, return 1).
 read_snapshot() {
@@ -198,7 +199,7 @@ read_snapshot() {
     CHECKS_JSON="[]"
     HEAD_SHA=""
     FETCH_ERR=""
-    out="$(gh "${GH_ARGS[@]}" 2>"$GH_STDERR")" || rc=$?
+    out="$(bash "$GH_REST" "${GH_ARGS[@]}" 2>"$GH_STDERR")" || rc=$?
     if (( rc != 0 )); then
         fetch_error "exit $rc"
         return 1

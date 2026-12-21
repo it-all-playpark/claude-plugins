@@ -5,7 +5,7 @@
 # 行数の情報を 1 回のスクリプト実行にまとめて返す薄い composition wrapper。既存 2 スクリプト
 # (diff-risk-classify.sh --working-tree / worktree-diff-hash.sh)
 # + HEAD と検証用の commit の差分 (`--name-only` / `--numstat`) を順に呼び出して集約するのみで、
-# 各スクリプトの検出ロジックそのものは複製しない。作業ツリーは自分で読まず、PATH 上の `verify-snapshot commit` が
+# 各スクリプトの検出ロジックそのものは複製しない。作業ツリーは自分で読まず、`libexec/verify-snapshot commit` が
 # worktree の今の状態から作る commit を読む (テスト・ほかの判定と同じ tree を見る。作り方と理由は verify-snapshot.sh)。
 #
 # Usage: diff-triage.sh <worktree-path> <base-ref>
@@ -41,9 +41,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# _lib/common.sh は playpark-core plugin にある。core の bin/journal（PATH）を起点に解決する（plugin 境界を ../ で跨がない）
-_CORE_BIN="$(command -v journal)" || { echo "playpark-core plugin (bin/journal) not on PATH" >&2; exit 127; }
-source "$(dirname "$_CORE_BIN")/../_lib/common.sh"
+# common.sh は playpark-core の正本の生成コピー（_lib/core/。tools/sync-core-copies.mjs）を自分の場所から読む
+source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"
 
 emit_degrade() {
     # $1: risk JSON object (raw, already-complete JSON text). files/diffhash/lines
@@ -105,7 +104,7 @@ fi
 # ============================================================================
 
 set +e
-snapshot="$(verify-snapshot commit "$wt" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)"
+snapshot="$("${DEVFLOW_VERIFY_SNAPSHOT:-$SCRIPT_DIR/../../libexec/verify-snapshot}" commit "$wt" 2>/dev/null | jq -r '.commit // empty' 2>/dev/null)"
 files_rc=1
 files_raw=""
 if [[ -n "$snapshot" ]]; then

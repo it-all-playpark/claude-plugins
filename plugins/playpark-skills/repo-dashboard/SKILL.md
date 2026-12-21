@@ -48,7 +48,7 @@ Step 1: 集計（collect） → Step 2: AS-IS / TO-BE を書く（notes.json） 
 ## Step 1: 集計する
 
 ```bash
-repo-dashboard collect --out .repo-dashboard [--repo OWNER/REPO] [--weeks N]
+${CLAUDE_PLUGIN_ROOT}/libexec/repo-dashboard collect --out .repo-dashboard [--repo OWNER/REPO] [--weeks N]
 ```
 
 `DIR/data.json` を書き、要約を書くための要点（数字・PR の段階・milestone・open issue と merge した PR の一覧）を
@@ -63,7 +63,7 @@ Step 1 の要点だけを根拠に `DIR/notes.json` を Write で書く。形と
 ## Step 3: ページを組む
 
 ```bash
-repo-dashboard bundle .repo-dashboard
+${CLAUDE_PLUGIN_ROOT}/libexec/repo-dashboard bundle .repo-dashboard
 ```
 
 notes.json を検証し（誤りは全部挙げて exit 2。直して再実行する）、`DIR/site/index.html` と `DIR/site/data.json` を書いて
@@ -85,4 +85,4 @@ Artifact が使えない環境では `DIR/site/` をそのまま渡す。data.js
 
 ## References
 
-- [notes.md](references/notes.md) - notes.json の形と、AS-IS / TO-BE / 次の一手の書き方
+- [notes.md](references/notes.md) - notes.json の形と、AS-IS / TO-BE / 次の一手の書き方（中の `<plugin_root>` はこの plugin の場所 `${CLAUDE_PLUGIN_ROOT}`）

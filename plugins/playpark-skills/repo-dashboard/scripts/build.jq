@@ -2,7 +2,7 @@
 #
 # 引数:
 #   --slurpfile repo / open_issues / closed_issues / open_prs / merged_prs / milestones
-#       それぞれ gh repo view / gh issue list / gh pr list / gh api .../milestones の出力（1 ファイル 1 値）
+#       repo-dashboard.sh の fetch_raw が REST から作る生 JSON（1 ファイル 1 値。形は fixtures/ のとおり）
 #   --argjson now    集計の基準時刻（epoch 秒）。期間は now から weeks 週さかのぼった時点から now まで
 #   --argjson weeks  期間の週数
 #   --argjson limit  一覧を取ったときの上限件数（件数がこれに達した一覧は truncated として示す）

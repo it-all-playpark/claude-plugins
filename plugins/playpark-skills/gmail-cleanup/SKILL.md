@@ -36,13 +36,13 @@ Google 側で動くため Mac の起動は不要。GAS の Gmail 操作は所有
 
 ## 実行
 
-repo ルートで bare 名を使う（`gmail-cleanup` は plugin の `bin/` にある）:
+repo ルートで、plugin の `libexec/gmail-cleanup` を絶対パスで実行する:
 
 ```bash
-gmail-cleanup list   gmail-cleanup.json             # 設定の検証と一覧
-gmail-cleanup deploy gmail-cleanup.json <id|all>    # Code.gs + config.gs を push
-gmail-cleanup create gmail-cleanup.json <id>        # scriptId が空の target に新規プロジェクト作成
-gmail-cleanup logs   gmail-cleanup.json <id|all> [N] # 直近 N 件(既定10)の実行状態と所要時間
+${CLAUDE_PLUGIN_ROOT}/libexec/gmail-cleanup list   gmail-cleanup.json             # 設定の検証と一覧
+${CLAUDE_PLUGIN_ROOT}/libexec/gmail-cleanup deploy gmail-cleanup.json <id|all>    # Code.gs + config.gs を push
+${CLAUDE_PLUGIN_ROOT}/libexec/gmail-cleanup create gmail-cleanup.json <id>        # scriptId が空の target に新規プロジェクト作成
+${CLAUDE_PLUGIN_ROOT}/libexec/gmail-cleanup logs   gmail-cleanup.json <id|all> [N] # 直近 N 件(既定10)の実行状態と所要時間
 ```
 
 - deploy の前に `list` の結果（target ごとのクエリと保護ラベル）をユーザーに見せて確認を取る。

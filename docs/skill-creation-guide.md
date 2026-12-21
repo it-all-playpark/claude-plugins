@@ -140,9 +140,9 @@ Step 1 → Step 2 → Step 3
 ## Step N: Title
 
 具体的な手順。スクリプト呼び出しは `${CLAUDE_PLUGIN_ROOT}/skill-name/scripts/` を使用
-（bin/ に bare 名がある決定論スクリプトはそちらを優先する）。`references/*.md` からの呼び出しは
-`${CLAUDE_PLUGIN_ROOT}` が展開されず素読みされるため、必ず bin/ の bare 名
-（`<skill>-<action>`、`plugins/playpark-skills/bin/` に 3 行 exec wrapper を追加）を使う。
+（`libexec/` に wrapper がある決定論スクリプトは `${CLAUDE_PLUGIN_ROOT}/libexec/<skill>-<action>` を優先する）。
+`references/*.md` は `${CLAUDE_PLUGIN_ROOT}` が展開されず素読みされるため、そこでは `<plugin_root>/libexec/<skill>-<action>` と書き、
+SKILL.md に「`<plugin_root>` は `${CLAUDE_PLUGIN_ROOT}`」と書く（wrapper は `plugins/playpark-skills/libexec/` に 3 行 exec で追加）。
 
 ## References
 
@@ -201,14 +201,17 @@ apt-get install bats
 決定論的処理（LLM に任せるべきでない処理）はスクリプトに抽出する。
 
 ```bash
-# スクリプト呼び出しパターン（bin/ に bare 名がある決定論スクリプトはそちらを優先する）
+# スクリプト呼び出しパターン（libexec/ に wrapper がある決定論スクリプトはそちらを優先する）
+${CLAUDE_PLUGIN_ROOT}/libexec/skill-name-action [args]
 ${CLAUDE_PLUGIN_ROOT}/skill-name/scripts/script-name.sh [args]
 ```
 
-`references/*.md` からの呼び出しは `${CLAUDE_PLUGIN_ROOT}` が展開されないため、必ず bin/ の bare 名
-（`<skill>-<action>`、`plugins/playpark-skills/bin/` に 3 行 exec wrapper を追加）を使う。
+実行物は名前だけ（bare 名）で呼ばない。plugin の実行物は PATH に載らない（top-level `bin/` を持つ plugin は claude.ai の
+plugin 配布に載らない）ので、必ず plugin の場所からの絶対パスで書く（`tests/no-bare-plugin-exec.bats` が検査する）。
+`references/*.md` は `${CLAUDE_PLUGIN_ROOT}` が展開されないため `<plugin_root>/libexec/<skill>-<action>` と書き、SKILL.md に
+「`<plugin_root>` は `${CLAUDE_PLUGIN_ROOT}`」と書く。
 
-bin/ に wrapper を足したら、同じ plugin の `bin-sandbox.tsv` に `<name> TAB inside|outside TAB <理由>` を 1 行足す
+`libexec/` に wrapper を足したら、同じ plugin の `bin-sandbox.tsv` に `<name> TAB inside|outside TAB <理由>` を 1 行足す
 （`tests/bin-sandbox.bats` が過不足を検査する）。repo の任意コード（テスト・install・hook）を実行するものと、
 gh / git を sandbox 内の認証で済ませるものは `inside`。sandbox の中では動かないものだけ `outside` にする。
 sandbox の設定側はこの表を読むので、ここで分類すれば設定側への後追いの変更は要らない。
@@ -231,16 +234,16 @@ sandbox の設定側はこの表を読むので、ここで分類すれば設定
 
 新規 skill は `plugins/playpark-skills/<name>/` に作る。共有リソースは plugin 内の
 `_shared/` / `_lib/` に置く。plugin を跨ぐ共有（`_lib/common.sh` 等）は playpark-core
-plugin が持ち、他 plugin からは PATH 上の `bin/journal` を起点にした locator
-（`_CORE_BIN="$(command -v journal)" && source "$(dirname "$_CORE_BIN")/../_lib/common.sh"`）
-経由で参照する。plugin root は version+hash 付き cache パスなので相対 `../` は plugin
-境界を跨げない。
+plugin が正本を持ち、他 plugin は自分の `_lib/core/` にある生成コピーを script の場所起点で読む
+（`source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"`）。コピーは `tools/sync-core-copies.mjs --write` が作る生成物で
+直接編集しない（CI の `--check` が正本との一致を検査する）。plugin root は version+hash 付き cache パスなので相対 `../` は
+plugin 境界を跨げず、plugin の実行物は PATH にも載らない。
 
 ```
 plugins/playpark-core/            # 共有基盤 plugin
 ├── _shared/references/           # 共有ドキュメント
 └── _lib/
-    └── common.sh                 # 共有 bash ユーティリティ（locator 経由で参照）
+    └── common.sh                 # 共有 bash ユーティリティ（正本。他 plugin は _lib/core/ の生成コピーを読む）
 
 plugins/playpark-skills/          # 個人用スキル plugin
 ├── _shared/scripts/              # スキル共通スクリプト
@@ -390,7 +393,6 @@ Task(
 
 **プロジェクト**: `$git_root/skill-config.json` > `$git_root/.claude/skill-config.json`
 
-スクリプトからは playpark-core の `_lib/common.sh` を locator（PATH 上の `bin/journal` を
-アンカーに `source "$(dirname "$(command -v journal)")/../_lib/common.sh"`）経由で source し、
+スクリプトからは playpark-core の `_lib/common.sh` の生成コピー（`source "$SCRIPT_DIR/../../_lib/core/_lib/common.sh"`）を source し、
 `load_skill_config` / `merge_config` を使用。
 LLM からは Read ツールで `skill-config.json` を直接読み取る。

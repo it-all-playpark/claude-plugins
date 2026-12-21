@@ -74,7 +74,7 @@ test('[diffhash-prompt-contract] (a) diff-hash* prompt は argv 行 "worktree-di
   assert.ok(diffHashCalls.length >= 1, 'diff-hash* call が見つからない');
   for (const c of diffHashCalls) {
     assert.ok(
-      c.prompt.includes('worktree-diff-hash /tmp/wt origin/main'),
+      c.prompt.includes('/plugin/libexec/worktree-diff-hash /tmp/wt origin/main'),
       `${c.label} の prompt に argv 行 "worktree-diff-hash /tmp/wt origin/main" が見つからない。\nprompt: ${c.prompt}`,
     );
   }

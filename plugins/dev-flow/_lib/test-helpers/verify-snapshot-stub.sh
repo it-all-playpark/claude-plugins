@@ -6,7 +6,7 @@
 #   書かない）、<bin-dir>/verify-snapshot を、引数によらず stdout に {"commit":"<sha>","tree":"<tree id>"} を出す
 #   スクリプトにする。stdout に "<commit> <tree>" を 1 行出す。
 #
-# テストは <bin-dir> を PATH の先頭に置き、判定が作業ツリーではなく PATH 上の verify-snapshot が返した commit を
+# テストは DEVFLOW_VERIFY_SNAPSHOT に <bin-dir>/verify-snapshot を渡し、判定が作業ツリーではなくその stub が返した commit を
 # 読むことを確かめる（<path> は作業ツリーに無く、作業ツリーにだけある変更は commit に無い）。
 set -euo pipefail
 

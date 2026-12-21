@@ -10,7 +10,7 @@
 # fails without waiting and the loop's wait accounting diverges from
 # wall-clock. This script performs the requested total wait as a chain of short
 # internal `sleep` calls inside one process, behind a single bare invocation
-# whose first token is not `sleep` (`ci-wait <seconds>` via plugin bin/).
+# whose first token is not `sleep` (`ci-wait <seconds>` via the plugin libexec/).
 #
 # Exits 0 and prints {"slept": true, "seconds": N} only after the requested
 # duration has actually elapsed (N always equals the requested seconds). Exits

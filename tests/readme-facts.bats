@@ -129,13 +129,13 @@ readme_skill_list_matches() {
     [[ "$lines" == *"from config import merge_config"* ]]
 }
 
-@test "README のほかの agent から使う節は locator が要求する PATH と \${CLAUDE_PLUGIN_ROOT} の前提を書く" {
+@test "README のほかの agent から使う節は \${CLAUDE_PLUGIN_ROOT} の前提と、実行物を libexec の絶対パスで呼ぶことを書く" {
     section="$(readme_h3_section 'ほかの agent（Codex 等）から使う')"
     [ -n "$section" ]
-    # common.sh locator は PATH 上の journal を探す（tests/common-sh-locator.bats）
-    [ -x "$REPO_ROOT/plugins/playpark-core/bin/journal" ]
-    [[ "$section" == *"plugins/playpark-core/bin"* ]]
-    [[ "$section" == *"plugins/playpark-skills/bin"* ]]
+    # SKILL.md は実行物を ${CLAUDE_PLUGIN_ROOT}/libexec/<name> で呼ぶ（tests/no-bare-plugin-exec.bats）
+    [ -d "$REPO_ROOT/plugins/playpark-skills/libexec" ]
+    [[ "$section" == *'${CLAUDE_PLUGIN_ROOT}/libexec/'* ]]
+    [[ "$section" != *'export PATH='* ]]
     if git -C "$REPO_ROOT" grep -qF '${CLAUDE_PLUGIN_ROOT}' -- 'plugins/playpark-skills/*SKILL.md'; then
         [[ "$section" == *'${CLAUDE_PLUGIN_ROOT}'* ]]
         [[ "$section" == *'export CLAUDE_PLUGIN_ROOT='* ]]

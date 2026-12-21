@@ -119,7 +119,7 @@ test('[merge-facts-value][AC-1] スクリプトが出す正常形・ok:false 形
   assert.equal(checkSchema(schema, { ...degraded, epoch: 1 }).ok, true);
   // mergeTierFactsPrompt の手順 1 失敗時 fallback（全サブ結果を ok:false + value:null、epoch は null）
   assert.equal(checkSchema(schema, { ...degraded, epoch: null }).ok, true);
-  const prompt = mergeTierFactsPrompt({ wt: '/tmp/wt', base: 'main', pr: 1, repo: 'acme/skills', issue: 1 });
+  const prompt = mergeTierFactsPrompt({ pluginRoot: '/plugin', wt: '/tmp/wt', base: 'main', pr: 1, repo: 'acme/skills', issue: 1 });
   assert.ok(prompt.includes('全サブ結果（diffhash / risk / changed / pr / checks / closes）を `{"ok":false,"value":null,"error":"<stderr の要約>"}` にし `"epoch":null` を付けた JSON を返せ'), prompt);
   // pr の値欠落は null で出る（スクリプトの `// null`）
   assert.equal(checkSchema(schema, mergeTierFacts({ pr: { mergeable: null, mergeStateStatus: null, headRefOid: null } })).ok, true);

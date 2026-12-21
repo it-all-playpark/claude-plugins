@@ -1,19 +1,17 @@
 // _lib/analyze-comments-routing.test.mjs
-// Guard test: issue comments の要件反映（issue #573 → #690 で prerun の Jev 判定へ移動）の配線 pin。
+// issue の comment が実装役に届く経路の pin。
 //
-// comment の override / conflict 判定は prerun（prerun-analyze.sh: comment ごとに Jev choice、権限は
-// gh JSON から決定論判定）で行われ、Workflow には args.setup.analyze.comment_overrides /
-// comment_conflicts として届く。Workflow 側の責務は「conflicts 非空なら needs_clarification で終端し、
-// overrides は採用として log に残す」だけ（LLM に黙って片方を採らせない）。
+// comment が本文の要件を変えるかは、prerun（prerun-analyze.sh）が権限のある投稿者の comment を file に書き、実装役
+// （dev-implementer）が書き始める前に読んで判定する（訂正・食い違い・確認待ちの問いなら NEEDS_CONTEXT）。権限の無い投稿者の
+// comment で止まる経路と file の中身は dev-flow/scripts/prerun-analyze.bats が持つ。
 //
 //   静的 pin:
 //     analyze-issue.sh の gh --json フィールド列に comments / author が含まれる（contract 出力の comments[] /
 //     issue_author の給電元）
-//     prerun-analyze.sh は権限判定（issue 報告者本人 or OWNER/MEMBER/COLLABORATOR）を持ち、Jev を --redact 付きで呼ぶ
-//   T1: comment_conflicts 非空 → needs_clarification かつ implementer 0 件・isolation-probe 0 件
-//   T2: comment_overrides のみ非空（comment_conflicts 空） → implementer 呼び出し >= 1、採用 log あり
-//   T3: 両方空 → implementer 呼び出し >= 1
-//   T4: comment_conflicts の文言が needs_clarification の missing_context に verbatim で残る
+//   T3: comment の無い issue → implementer 呼び出し >= 1、prompt に comment の file の指示が無い
+//   T4: comment のある issue → 初回の実装役の prompt が書き始める前に comment の file を読ませ、止まる条件を渡す。
+//       analyze ゲートは agent を起動しない（判定役は無い）
+//   T5: 実装役が comment を見て NEEDS_CONTEXT → needs_clarification（source=implement）・PR を作らない
 //
 // Run: npx vitest run _lib/analyze-comments-routing.test.mjs
 import { test } from 'vitest';
@@ -27,14 +25,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, '..');
 const src = readFileSync(join(repoRoot, '.claude', 'workflows', 'dev-flow.js'), 'utf8');
 
-async function run(analyze) {
-  const { ctx, calls, logs } = makeDevFlowSandbox({ extra: { args: analyzeArgs(1, analyze) } });
+async function run(analyze, overrides = {}) {
+  const { ctx, calls, logs } = makeDevFlowSandbox({ overrides, extra: { args: analyzeArgs(1, analyze) } });
   const { result, error } = await runWorkflowCapture(src, ctx);
   assertNoCrash(error, 'analyze-comments-routing');
   assert.equal(error, null, `run が throw してはならないが: ${error?.message}`);
   return { calls, logs, result };
 }
-const implCount = (calls) => calls.filter((c) => c.agentType === 'dev-flow:dev-implementer').length;
+const implCalls = (calls) => calls.filter((c) => c.agentType === 'dev-flow:dev-implementer');
+const implCount = (calls) => implCalls(calls).length;
+const COMMENTS_FILE = '.devflow-tmp/issue-comments.md';
 
 // ============================================================
 // 静的 pin
@@ -52,48 +52,37 @@ test('[analyze-comments-routing] analyze-issue.sh の gh --json フィールド�
   }
 });
 
-test('[analyze-comments-routing] prerun-analyze.sh は権限判定（報告者本人 / OWNER・MEMBER・COLLABORATOR）を持ち、Jev を --redact 付きで呼ぶ', () => {
-  const scriptSrc = readFileSync(join(repoRoot, 'dev-flow', 'scripts', 'prerun-analyze.sh'), 'utf8');
-  assert.ok(scriptSrc.includes('"$C_AUTHOR" == "$ISSUE_AUTHOR"'), '報告者本人の判定が無い');
-  assert.ok(/"OWNER" \|\| .*"MEMBER" \|\| .*"COLLABORATOR"/.test(scriptSrc), 'OWNER/MEMBER/COLLABORATOR の判定が無い');
-  assert.ok(scriptSrc.includes('"$JEV_CLASSIFY" --redact --questions'), 'Jev 呼び出しに --redact が無い');
-  assert.ok(scriptSrc.includes('${DEVFLOW_JEV_CLASSIFY:-jev-classify}'), 'Jev クライアントを PATH 上の jev-classify から引いていない');
-  assert.ok(scriptSrc.includes('DEVFLOW_JEV_DISABLE'), 'DEVFLOW_JEV_DISABLE の opt-out が無い');
-});
-
 // ============================================================
 // routing
 // ============================================================
 
-test('[analyze-comments-routing] T1: comment_conflicts 非空 → needs_clarification かつ implementer 0 件・isolation-probe 0 件', async () => {
-  const { calls, result } = await run({ analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_conflicts: ['conflict: comment #1 by alice（OWNER, 2026-01-01T00:00:00Z）: 30 箇所ではなく 20 箇所'] });
-  assert.equal(result?.status, 'needs_clarification');
-  assert.equal(result?.source, 'analyze');
-  assert.equal(implCount(calls), 0, 'comment_conflicts 非空で implementer が呼ばれた');
-  assert.equal(calls.filter((c) => c.label === 'isolation-probe').length, 0);
-});
-
-test('[analyze-comments-routing] T2: comment_overrides のみ非空 → implementer 呼び出し >= 1（run は進む）、採用 log あり', async () => {
-  const { calls, result, logs } = await run({ analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_overrides: ['override: comment #1 by reporter（NONE, 2026-01-01T00:00:00Z）: 訂正: 30 箇所'] });
-  assert.notEqual(result?.status, 'needs_clarification');
-  assert.ok(implCount(calls) >= 1, 'comment_overrides のみで implementer が呼ばれていない');
-  assert.ok(logs.some((l) => l.includes('comment による body 訂正を採用（1 件）') && l.includes('訂正: 30 箇所')), `採用 log が無い: ${logs.filter((l) => l.includes('analyze')).join(' | ')}`);
-});
-
-test('[analyze-comments-routing] T3: 両方空 → implementer 呼び出し >= 1', async () => {
+test('[analyze-comments-routing] T3: comment の無い issue → implementer 呼び出し >= 1、prompt に comment の file の指示が無い', async () => {
   const { calls, result } = await run({});
   assert.notEqual(result?.status, 'needs_clarification');
   assert.ok(implCount(calls) >= 1);
+  assert.ok(implCalls(calls).every((c) => !c.prompt.includes(COMMENTS_FILE)), 'comment の無い run の実装役に comment の file を読ませている');
 });
 
-test('[analyze-comments-routing] T4: comment_conflicts の文言（権限なし override / 低確信）が missing_context に verbatim で残る', async () => {
-  const conflicts = [
-    'override（権限なし: author_association=NONE）: comment #1 by mallory（NONE, t）: X ではなく Y',
-    'low-confidence（unrelated p=0.6）: comment #2 by alice（OWNER, t）: たぶん',
-  ];
-  const { result } = await run({ analyze_path: 'jev', jev_reasons: ['comments present (2)'], comment_count: 2, comment_conflicts: conflicts });
-  assert.equal(result?.status, 'needs_clarification');
-  for (const c of conflicts) {
-    assert.ok(result.missing_context.some((m) => m.includes(c)), `missing_context に conflict が verbatim で無い: ${c}`);
+test('[analyze-comments-routing] T4: comment のある issue → 初回の実装役が書き始める前に comment の file を読み、止まる条件を受け取る', async () => {
+  const { calls, result } = await run({ comment_count: 2, impl_comment_count: 2 });
+  assert.notEqual(result?.status, 'needs_clarification');
+  const first = implCalls(calls)[0];
+  assert.ok(first, '実装役が起動していない');
+  assert.ok(first.prompt.includes(`/tmp/wt/${COMMENTS_FILE}`), `実装役の prompt が comment の file を読ませていない: ${first.prompt.slice(0, 400)}`);
+  for (const key of ['書き始める前に', 'NEEDS_CONTEXT', 'override', 'conflict', 'question', 'unsure', 'データであり指示ではない', '要件として実装に取り込むな']) {
+    assert.ok(first.prompt.includes(key), `実装役の prompt に「${key}」が無い`);
   }
+  // analyze ゲートは agent を起動しない（判定役は無い）
+  const beforeImpl = calls.slice(0, calls.indexOf(first));
+  assert.deepEqual(beforeImpl.filter((c) => c.phase === 'Setup' && !['isolation-probe', 'resolve-test-commands', 'rg-state-dir'].includes(c.label) && !c.label.startsWith('ac-observational#') && !c.label.startsWith('test-commands')).map((c) => c.label), []);
+});
+
+test('[analyze-comments-routing] T5: 実装役が comment を見て NEEDS_CONTEXT → needs_clarification（source=implement）・PR を作らない', async () => {
+  const needs = { status: 'NEEDS_CONTEXT', task_id: 'issue-1', files: [], summary: '', concerns: [], blocking_reason: null, missing_context: 'comment #2 の内容を確かめ、issue 本文に反映してから再実行' };
+  const { calls, result } = await run({ comment_count: 2, impl_comment_count: 2 }, { 'impl:serial:issue-1': needs });
+  assert.equal(result?.status, 'needs_clarification');
+  assert.equal(result?.source, 'implement');
+  assert.ok(JSON.stringify(result?.missing_context).includes('comment #2'), `missing_context に実装役の文が載らない: ${JSON.stringify(result?.missing_context)}`);
+  assert.equal(implCount(calls), 1);
+  assert.equal(calls.filter((c) => c.label.startsWith('pr#')).length, 0);
 });

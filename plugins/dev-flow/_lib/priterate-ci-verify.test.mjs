@@ -2,7 +2,7 @@
 // round の CI 判定から外し（check-ci --exclude）、LGTM 後に別ループ（ci-verify#i.k、check-ci --only）で
 // wait_ceiling_seconds まで完了を待つ。check の結果ごとに:
 //   - success → LGTM。返り値 ci_verify.status='passed' と check run の URL（dev-flow が AC を satisfied にする根拠）
-//   - failure → 失敗した job の link とログ取得手順を fix に渡して直させ、次 iteration でもう一度待つ（pr-iterate の上限 MAX に含める）
+//   - failure → 失敗した check とログ取得手順を fix に渡して直させ、次 iteration でもう一度待つ（pr-iterate の上限 MAX に含める）
 //   - 上限まで未完了 → LGTM のまま ci_verify.status='pending'（dev-flow が ac_ci_pending で HOLD にする）
 // ci_verify を渡さない run（単体起動・ci の AC が無い dev-flow run）は ci-verify を起動せず、round の CI 判定も従来どおり。
 
@@ -50,23 +50,24 @@ test('[ci-verify] success: round の CI 判定から e2e を外し、LGTM 後の
   assert.ok(roundCi.prompt.includes(`--exclude 'e2e'`), `round の CI 判定は e2e を外す: ${roundCi.prompt}`);
   const v = verifyCalls(calls);
   assert.deepEqual(v.map((c) => c.label), ['ci-verify#1.1', 'ci-verify#1.2']);
-  assert.equal(v[0].prompt, ciVerifyPrompt({ pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: 0 }));
-  assert.equal(v[1].prompt, ciVerifyPrompt({ pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS }));
-  assert.ok(v[1].prompt.endsWith(`\n${checkCiCommand({ pr: 5, repo: 'acme/skills', only: ['e2e'], wait: CI_VERIFY_POLL_SECONDS })}`), v[1].prompt);
-  assert.ok(v[0].prompt.endsWith(`\n${checkCiCommand({ pr: 5, repo: 'acme/skills', only: ['e2e'] })}`), '1 回目の poll は待たない');
+  assert.equal(v[0].prompt, ciVerifyPrompt({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: 0 }));
+  assert.equal(v[1].prompt, ciVerifyPrompt({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS }));
+  assert.ok(v[1].prompt.endsWith(`\n${checkCiCommand({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', only: ['e2e'], wait: CI_VERIFY_POLL_SECONDS })}`), v[1].prompt);
+  assert.ok(v[0].prompt.endsWith(`\n${checkCiCommand({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', only: ['e2e'] })}`), '1 回目の poll は待たない');
   for (const c of v) assert.equal(JSON.stringify(c.schema), JSON.stringify(CI_RELAY_STDOUT), `${c.label} の schema は canonical の CI_RELAY_STDOUT であるべき`);
   assert.equal(calls.filter((c) => c.label.startsWith('fix#')).length, 0);
 });
 
-test('[ci-verify] failure: 失敗した job の link とログ取得手順を fix に渡し、次 iteration でもう一度待つ（success → lgtm）', async () => {
+test('[ci-verify] failure: 失敗した check とログ取得手順を fix に渡し、次 iteration でもう一度待つ（success → lgtm）', async () => {
   const { result, calls } = await run({
     'ci-verify#1.1': verifyFailed(false),
     'ci-verify#2.1': verifyPassed(false),
   });
   const fix = calls.find((c) => c.label === 'fix#1');
   assert.ok(fix, `fix#1 が dispatch されていない: ${calls.map((c) => c.label).join(', ')}`);
-  assert.ok(fix.prompt.includes('ci::e2e') && fix.prompt.includes(E2E_LINK), `fix に失敗した check と link を渡す: ${fix.prompt}`);
-  assert.ok(fix.prompt.includes('gh run view <run-id> --log-failed --job <job-id>'), `fix に失敗ログの取得手順を渡す: ${fix.prompt}`);
+  assert.ok(fix.prompt.includes('ci::e2e'), `fix に失敗した check を渡す: ${fix.prompt}`);
+  assert.ok(!fix.prompt.includes(E2E_LINK), `check 提供者が書ける link は fix に渡さない: ${fix.prompt}`);
+  assert.ok(fix.prompt.includes('gh run view --job <job-id> --log-failed'), `fix に失敗ログの取得手順を渡す: ${fix.prompt}`);
   assert.ok(calls.some((c) => c.label === 'review#2'), '再修正の後は次 iteration で再 review する');
   assert.deepEqual(verifyCalls(calls).map((c) => c.label), ['ci-verify#1.1', 'ci-verify#2.1']);
   assert.equal(result.status, 'lgtm');
@@ -145,7 +146,7 @@ for (const [name, response] of [
 }
 
 test('[ci-verify] ci_verify を渡さない run は ci-verify を起動せず、round の CI 判定も check を外さない', async () => {
-  const { result, calls } = await run({}, '5');
+  const { result, calls } = await run({}, { pr: '5' });
   assert.equal(result.status, 'lgtm');
   assert.equal(verifyCalls(calls).length, 0);
   assert.equal('ci_verify' in result, false);

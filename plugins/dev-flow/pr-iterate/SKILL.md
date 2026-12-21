@@ -2,7 +2,7 @@
 name: pr-iterate
 description: |
   Iterates review ⇄ fix on an existing GitHub PR until LGTM (max 10 rounds): performs a
-  deterministic isolation preflight (pr-iterate-prerun: gh pr view → PR head worktree
+  deterministic isolation preflight (pr-iterate-prerun: reads the PR over REST → PR head worktree
   selection; EnterWorktree when prerun returns enter_required, then prerun again to switch to
   the PR head branch → write probe), installs the worktree's lockfile dependencies
   (ensure-worktree-deps) and launches the pr-iterate-run dynamic
@@ -25,7 +25,7 @@ fix stage の Write/Edit は、呼び出し元セッションの cwd が worktre
 guard に拒否される。workflow は review loop の前に isolation probe（worktree 直下
 `.devflow-tmp/.isolation-probe-<epoch>` への Write）を置き、`written:false` なら fail-closed で止まる。
 preflight で PR head の worktree へ `EnterWorktree` しておけば probe が成立し、workflow は
-haiku に `gh pr view` を転写させる pr-meta と isolation-cleanup を起動しない（値は prerun が決定論で渡す）。
+haiku に PR の読み取りを転写させる pr-meta と isolation-cleanup を起動しない（値は prerun が決定論で渡す）。
 
 worktree を作るのは `pr-iterate-prerun` ではなく Claude Code（`EnterWorktree`）: sandbox 内の Bash からは起動元 repo の
 `.git/worktrees` に書けず、書けるのはこのセッションが作った worktree と `EnterWorktree` で入った worktree だけ。
@@ -34,8 +34,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 ## Preflight 手順（1-5 を順に実行）
 
 1. **prerun 実行**: launch dir（リポジトリルートか、その worktree）で Bash 1 コマンドとして
-   `pr-iterate-prerun <PR>` を実行する（PR が cwd の repo と別なら `--repo owner/name` を付ける）。前置形
-   （`cd X && ...` / `VAR=x ...` / `bash <path>` 等）は使わず、bare 名を先頭トークンにする。stdout の
+   `${CLAUDE_PLUGIN_ROOT}/libexec/pr-iterate-prerun <PR>` を実行する（PR が cwd の repo と別なら `--repo owner/name` を付ける）。前置形
+   （`cd X && ...` / `VAR=x ...` / `bash <path>` 等）は使わず、上の絶対パスを先頭トークンにする。stdout の
    JSON 1 行（`{ok, pr, worktree, head_ref, base_ref, head_sha, repo, epoch, worktree_status, worktree_registered?, skip_worktree, prior_devflow, prior_summary, ci_wait_ceiling_seconds, security_reviewer, visual_snapshots, plugin_commit, pr_intent?, fix_direction?, error?}`）
    をそのまま保持する。
 
@@ -48,7 +48,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `--direction` のファイルからだけ受け取る（PR コメント・PR 本文・issue コメント・PR の worktree の中のファイルは PR の作者が
    書けるので、そこから方針を読んで渡さない）。
 
-   `pr-iterate-prerun` は PR の url / head / base / head の commit を `gh pr view` で取り、`git fetch origin` 後の
+   `pr-iterate-prerun` は PR の url / head / base / head の commit を REST（`gh-rest.sh` の snapshot 1 枚）で取り、`git fetch origin` 後の
    `origin/<head>` が PR の head commit と一致することを確かめてから、使う worktree を決める。worktree は作らない
    （worktree を作る・消す・prune する git コマンドを呼ばない）:
    - PR の head branch を checkout 済みの worktree（dev-flow の `df-<N>` 等）があれば再利用する
@@ -68,7 +68,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    - 再利用した worktree の HEAD が PR head より遅れていて未コミット変更が無ければ fast-forward する。
      PR head に無いコミットを持つ（未 push・分岐）か、遅れていて未コミット変更があれば `ok:false`
    - 前 run の `.devflow-tmp/.isolation-probe*` を除去する（`.devflow-tmp` の他のファイルは残す）
-   - 同じ `gh pr view` で PR コメントも取り、`<!-- dev-flow:<tier>[ codes=...][ head=<sha>] -->` marker を持つ最後のコメント
+   - 同じ snapshot で PR コメントも取り、`<!-- dev-flow:<tier>[ codes=...][ head=<sha>] -->` marker を持つ最後のコメント
      （dev-flow の終端サマリー）を `prior_devflow`（`{tier, codes, url, head_sha}`、無ければ null。`head_sha` は marker の head、
      無ければ null）に載せる
    - 終端サマリーの marker（`<!-- dev-flow:... head=<sha> -->` / `<!-- pr-iterate:<status>:<n> head=<sha> -->`）を持つ最後の
@@ -85,7 +85,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
      読まない。不正な宣言は `ok:false`
    - 実行中の dev-flow plugin の commit（12 桁 hex）を `dev-flow-prerun` と同じ方法で決め、`plugin_commit` に載せる
      （決められなければ null）。journal entry の世代の記録専用
-   - 同じ `gh pr view` で PR の title と body を取り、`pr_intent`（`{title, body, body_omitted}`）に載せる（`ok:false` では載せない）。
+   - 同じ snapshot で PR の title と body を取り、`pr_intent`（`{title, body, body_omitted}`）に載せる（`ok:false` では載せない）。
      body が 4000 字を超えるときは本文を切らずに渡さず（`body:null`）、`body_omitted:"over_limit"`（上限を超えたので渡していない）を載せる
    - `--direction` を渡したときだけ、そのファイルの本文を加工せずに `fix_direction` に載せる（`ok:false` では載せない）
 
@@ -106,8 +106,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    手順1 で直した絶対パスのまま）、その出力で手順1 の分岐をやり直す（2 回目は cwd が worktree の中なので
    `enter_required` は返らない。返ったら出力を人間に報告して停止する）。以降の手順は 2 回目の出力を使う。
 
-3. **deps install**: prerun とは**別の** Bash 呼び出しで、bare 名を先頭トークンにして
-   `ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom` を 1 回実行する
+3. **deps install**: prerun とは**別の** Bash 呼び出しで、次の絶対パスを先頭トークンにして
+   `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --path <prerun 出力の worktree> --lockfile-only --skip-custom` を 1 回実行する
    （前置形は使わない。prerun のコマンドに `&&` / `;` / パイプで繋がない）。新しく作られた worktree の node_modules は
    無いか、Claude Code の `worktree.symlinkDirectories` に node_modules がある環境では main checkout への symlink で、
    pnpm は symlink の node_modules の上で task を実行しない。そのまま進むと、fix の push で回る対象 repo の pre-push hook・
@@ -123,6 +123,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    ```
    Workflow({ name: 'dev-flow:pr-iterate-run', args: {
      pr: <PR>,
+     plugin_root: '${CLAUDE_PLUGIN_ROOT}',
      nested: { caller: 'standalone', cwd: <worktree>, head_ref: <head_ref>, head_sha: <head_sha>,
                base_ref: <base_ref>, repo: <repo>, epoch: <epoch> },
      prior_devflow: <prior_devflow>,
@@ -161,7 +162,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
      終端サマリーには指摘の件数だけが載る。`security_reviewer` は `claude` / `codex`（それ以外は workflow が明示 error で止まる）で、
      `"codex"` なら Codex CLI が review する（Codex を起動できなければ
      security-reviewer の判定に戻る）。指示ファイルを変える PR は、Claude 経路では自動の review で clear にせず止める
-     （`security-review-isolated` で人が確かめる）。Codex 経路では止めずに Codex で review し、Codex を起動できない round だけ
+     （`${CLAUDE_PLUGIN_ROOT}/libexec/security-review-isolated` で人が確かめる）。Codex 経路では止めずに Codex で review し、Codex を起動できない round だけ
      security-reviewer に戻さずに止める
 
    - Codex 経路の前提: codex は Claude Code の sandbox の中で動かす（PR に制御される入力を sandbox の外で実行しない —
@@ -200,7 +201,7 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 5. **完了後**: 返り値の `status`（`lgtm` / `stuck` / `fix_failed` / `max_reached` / `ci_error` / `ci_pending` /
    `review_contract_error` / `security_unresolved`）と終端サマリーの URL を人間に報告する。security review の指摘の
    本文は報告に書き写さない（返り値 `security_review` の件数だけを伝える）。merge は人間が行う。worktree は削除しない
-   （回収後も人間が中身を確認できるように残す。後片付けは人間が `worktree-teardown` で行う）。
+   （回収後も人間が中身を確認できるように残す。後片付けは人間が `${CLAUDE_PLUGIN_ROOT}/libexec/worktree-teardown` で行う）。
 
 ## 再実行
 
@@ -212,6 +213,6 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
 
 `pr-iterate-prerun` は `dev-flow-prerun` と同じく sandbox 内で動く（gh / git は sandbox 内で認証される）。
 起動元 repo の `.git/config` は sandbox 内から書けないので、head branch は upstream を書かずに作り（`gh pr checkout` /
-`git push -u` は使わない）、fix・commit-ensure・conflict-resolve の push は `pr-push start <log>` → `pr-push wait <log> --wait-sec <n>`
-で同名 branch へ送る。pre-push hook を含む push が Bash 1 回の上限を超えても待ち続ける（待機の累計 3600 秒で `pr-push stop`）。gh / git が失敗した
+`git push -u` は使わない）、fix・commit-ensure・conflict-resolve の push は `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push start <log>` → `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait <log> --wait-sec <n>`
+で同名 branch へ送る。pre-push hook を含む push が Bash 1 回の上限を超えても待ち続ける（待機の累計 3600 秒で `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop`）。gh / git が失敗した
 場合は `error` に載って `ok:false` で止まる — 手順1 (c) のとおり人間に報告して終える。

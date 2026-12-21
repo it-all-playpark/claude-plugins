@@ -67,7 +67,7 @@ pip install google-analytics-data google-auth-oauthlib
 ### Step 7: 動作確認
 
 ```bash
-ga-analyzer-fetch \
+<plugin_root>/libexec/ga-analyzer-fetch \
   --property-id YOUR_PROPERTY_ID \
   --oauth-client /path/to/client_secret.json \
   --start-date 7daysAgo \
@@ -114,7 +114,7 @@ ga-analyzer-fetch \
 ### Step 6: 実行
 
 ```bash
-ga-analyzer-fetch \
+<plugin_root>/libexec/ga-analyzer-fetch \
   --property-id YOUR_PROPERTY_ID \
   --credentials /path/to/service-account.json \
   --output test_report.json

@@ -146,11 +146,12 @@ run_field() { # $1 = run_id, $2 = jq path
     printf '%s' "$output" | jq -c --arg id "$1" ".runs[] | select(.run_id == \$id) | $2"
 }
 
-stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
+stub_gh() { # $1 = PR の pr view 形の JSON（gh-rest-stub.sh が REST の GET の応答に写す）, $2 = 終了コード
+    printf '%s\n' "$1" > "$STUB/view.json"
     {
-        printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\n' "$GH_CALLS"
-        printf "cat <<'EOF'\n%s\nEOF\n" "$1"
-        printf 'exit %s\n' "${2:-0}"
+        printf '#!/bin/sh\n'
+        printf 'GH_STUB_LOG="%s" GH_STUB_STDOUT="%s" GH_STUB_STDERR="" GH_STUB_EXIT=%s exec bash "%s" "$@"\n' \
+            "$GH_CALLS" "$STUB/view.json" "${2:-0}" "$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
     } > "$STUB/gh"
     chmod +x "$STUB/gh"
 }
@@ -493,7 +494,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     [ "$(run_field wf_A 'has("pr_outcome")')" = 'false' ]
 }
 
-@test "--pr-outcomes は HOLD の dev-flow run だけ gh pr view を 1 回ずつ引き、run の後の commit を数える" {
+@test "--pr-outcomes は HOLD の dev-flow run だけ PR を 1 回ずつ読み、run の後の commit を数える" {
     stub_gh '{"state": "MERGED", "mergedAt": "2026-10-04T13:00:00Z", "commits": [
         {"committedDate": "2026-10-04T10:05:00Z"}, {"committedDate": "2026-10-04T10:20:00Z"}]}'
     write_record wf_hold 2026-10-04T10:20:00Z
@@ -501,7 +502,8 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     write_iterate_record wf_I 2026-10-04T09:00:00Z
     PATH="$STUB:$PATH" run metrics --pr-outcomes
     [ "$status" -eq 0 ]
-    [ "$(cat "$GH_CALLS")" = "pr view 456 --repo acme/app --json state,mergedAt,commits" ]
+    [ "$(cat "$GH_CALLS")" = "api repos/acme/app/pulls/456
+api repos/acme/app/pulls/456/commits?per_page=100&page=1" ]
     [ "$(run_field wf_hold '.pr_outcome')" = '{"state":"MERGED","merged_at":"2026-10-04T13:00:00Z","commits_after_run":0,"later_iterate_runs":0}' ]
     [ "$(run_field wf_review 'has("pr_outcome")')" = 'false' ]
     [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup | del(.by_code)')" = '{"holds":1,"merged":1,"merged_unchanged":1,"closed":0,"open":0,"unknown":0}' ]
@@ -551,7 +553,7 @@ stub_gh() { # $1 = gh が stdout に出す JSON, $2 = 終了コード
     write_record wf_ok 2026-10-04T10:40:00Z
     PATH="$STUB:$PATH" run metrics --pr-outcomes
     [ "$status" -eq 0 ]
-    [ "$(wc -l < "$GH_CALLS" | tr -d ' ')" = "1" ]
+    [ "$(grep -c '/pulls/[0-9]*$' "$GH_CALLS")" = "1" ]
     [ "$(run_field wf_ok '.pr_outcome.state')" = '"OPEN"' ]
     [ "$(printf '%s' "$output" | jq -c '.summary.hold_followup | [.holds, .open, .unknown]')" = '[3,1,2]' ]
 }

@@ -54,13 +54,13 @@ const lastLine = (p) => p.split('\n').at(-1);
 const outputFormsOf = (p) => p.match(/\{"[^{}\n]*\}/g) ?? [];
 
 const RELAY_PROMPTS = [
-  ['ciCheckPrompt', ciCheckPrompt({ pr: 7, repo: 'o/n' })],
-  ['ciCheckPrompt（exclude）', ciCheckPrompt({ pr: 7, repo: 'o/n', exclude: ['e2e', "it's"] })],
-  ['ciCheckPrompt（repo なし）', ciCheckPrompt({ pr: 7, repo: null })],
-  ['ciWaitCheckPrompt', ciWaitCheckPrompt({ pr: 7, repo: 'o/n', seconds: CI_POLL_SECONDS })],
-  ['ciWaitCheckPrompt（exclude）', ciWaitCheckPrompt({ pr: 7, repo: 'o/n', seconds: CI_POLL_SECONDS, exclude: ['e2e'] })],
-  ['ciVerifyPrompt（待機なし）', ciVerifyPrompt({ pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 0 })],
-  ['ciVerifyPrompt（待機あり）', ciVerifyPrompt({ pr: 7, repo: 'o/n', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS })],
+  ['ciCheckPrompt', ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n' })],
+  ['ciCheckPrompt（exclude）', ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', exclude: ['e2e', "it's"] })],
+  ['ciCheckPrompt（repo なし）', ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: null })],
+  ['ciWaitCheckPrompt', ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', seconds: CI_POLL_SECONDS })],
+  ['ciWaitCheckPrompt（exclude）', ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', seconds: CI_POLL_SECONDS, exclude: ['e2e'] })],
+  ['ciVerifyPrompt（待機なし）', ciVerifyPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 0 })],
+  ['ciVerifyPrompt（待機あり）', ciVerifyPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS })],
 ];
 
 test('[ci-check] 1 spawn の必要 turn（check-ci + StructuredOutput + margin = 5）が stdout-relay の maxTurns を超えない', () => {
@@ -70,14 +70,14 @@ test('[ci-check] 1 spawn の必要 turn（check-ci + StructuredOutput + margin =
 });
 
 for (const [name, p] of RELAY_PROMPTS) {
-  test(`[ci-check] ${name}: 最終行は先頭トークンが check-ci の bare 単文 1 本（| && ; リダイレクトを含まない）で、Bash はその 1 本だけ`, () => {
+  test(`[ci-check] ${name}: 最終行は先頭トークンが <plugin_root>/libexec/check-ci の単文 1 本（| && ; リダイレクトを含まない）で、Bash はその 1 本だけ`, () => {
     const line = lastLine(p);
-    assert.equal(line.split(' ')[0], 'check-ci', `最終行の先頭トークンが check-ci でない: ${line}`);
+    assert.equal(line.split(' ')[0], '/plugin/libexec/check-ci', `最終行の先頭トークンが <plugin_root>/libexec/check-ci でない: ${line}`);
     assert.doesNotMatch(line, /[|;&<>`]|\$\(/, `最終行に shell の記号がある: ${line}`);
     assert.ok(!/^\s|\s$/.test(line), `最終行の前後に空白がある: ${JSON.stringify(line)}`);
     // 最終行の他に、実行させるコマンド（backtick の bare 単文）を持たない（turn 会計の前提）
     const body = p.slice(0, p.length - line.length);
-    assert.deepEqual((body.match(/`(check-ci|ci-wait|gh|sleep)\b[^`]*`/g) ?? []), [], `最終行の他に実行させるコマンドがある: ${body}`);
+    assert.deepEqual((body.match(/`(\S*check-ci|\S*ci-wait|gh|sleep)\b[^`]*`/g) ?? []), [], `最終行の他に実行させるコマンドがある: ${body}`);
   });
 
   test(`[ci-check] ${name}: 返り値は成功時 {"stdout": "<最終行のコマンドの stdout の 1 行目>"}・失敗時 {"stdout": ""} だけで、head_sha・slept・status を扱わせない`, () => {
@@ -89,10 +89,10 @@ for (const [name, p] of RELAY_PROMPTS) {
 }
 
 test('[ci-check] 待機する prompt は最終行の check-ci に --wait を付け、待機しない prompt は付けない', () => {
-  assert.equal(lastLine(ciWaitCheckPrompt({ pr: 7, repo: 'o/n', seconds: 45 })), 'check-ci --pr 7 --repo o/n --wait 45');
-  assert.equal(lastLine(ciVerifyPrompt({ pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 90 })), "check-ci --pr 7 --repo o/n --only 'e2e' --wait 90");
-  assert.equal(lastLine(ciVerifyPrompt({ pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 0 })), "check-ci --pr 7 --repo o/n --only 'e2e'");
-  assert.equal(lastLine(ciCheckPrompt({ pr: 7, repo: 'o/n' })), 'check-ci --pr 7 --repo o/n');
+  assert.equal(lastLine(ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', seconds: 45 })), '/plugin/libexec/check-ci --pr 7 --repo o/n --wait 45');
+  assert.equal(lastLine(ciVerifyPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 90 })), "/plugin/libexec/check-ci --pr 7 --repo o/n --only 'e2e' --wait 90");
+  assert.equal(lastLine(ciVerifyPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 0 })), "/plugin/libexec/check-ci --pr 7 --repo o/n --only 'e2e'");
+  assert.equal(lastLine(ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n' })), '/plugin/libexec/check-ci --pr 7 --repo o/n');
 });
 
 test('[ci-check] 失敗時の値は status:error・件数 0（待機する prompt は slept:false も）', () => {
@@ -206,15 +206,15 @@ for (const [name, res] of BAD_RELAY_RESULTS) {
 // ============================================================
 
 test('[ci-check] ciCheckPrompt は決定論的（同入力 -> 同出力）', () => {
-  const a = ciCheckPrompt({ pr: 123, repo: 'owner/name' });
-  const b = ciCheckPrompt({ pr: 123, repo: 'owner/name' });
+  const a = ciCheckPrompt({ pluginRoot: '/plugin', pr: 123, repo: 'owner/name' });
+  const b = ciCheckPrompt({ pluginRoot: '/plugin', pr: 123, repo: 'owner/name' });
   assert.equal(a, b);
 });
 
 test('[ci-check] repo 指定ありなら check-ci に --repo フラグを付け、null なら付けない', () => {
-  assert.equal(lastLine(ciCheckPrompt({ pr: 123, repo: 'owner/name' })), 'check-ci --pr 123 --repo owner/name');
-  const p = ciCheckPrompt({ pr: 123, repo: null });
-  assert.equal(lastLine(p), 'check-ci --pr 123');
+  assert.equal(lastLine(ciCheckPrompt({ pluginRoot: '/plugin', pr: 123, repo: 'owner/name' })), '/plugin/libexec/check-ci --pr 123 --repo owner/name');
+  const p = ciCheckPrompt({ pluginRoot: '/plugin', pr: 123, repo: null });
+  assert.equal(lastLine(p), '/plugin/libexec/check-ci --pr 123');
   assert.ok(!p.includes('--repo'), '--repo は出力されてはならない');
 });
 
@@ -222,22 +222,22 @@ test('[ci-check] repo 指定ありなら check-ci に --repo フラグを付け�
 // 同じ応答から取る。agent が gh の stdout を argv に転写すると、引用符の崩れで CI が全 pass でも ci_error になる。
 test('[ci-check] ci-check / ci-wait-check / ci-verify の prompt は rollup の gh コマンド・--checks-data・--fetch-error-data・headRefOid の個別取得・ci-wait を持たない', () => {
   for (const [name, p] of RELAY_PROMPTS) {
-    for (const banned of ['statusCheckRollup', '--checks-data', '--fetch-error-data', 'headRefOid', '--jq', 'ci-wait ']) {
+    for (const banned of ['statusCheckRollup', '--checks-data', '--fetch-error-data', 'headRefOid', '--jq', '/plugin/libexec/ci-wait ']) {
       assert.ok(!p.includes(banned), `${name} に ${banned} が残っている: ${p}`);
     }
-    assert.ok(lastLine(p).startsWith('check-ci --pr 7'), `${name} の最終行が check-ci --pr でない: ${lastLine(p)}`);
+    assert.ok(lastLine(p).startsWith('/plugin/libexec/check-ci --pr 7'), `${name} の最終行が check-ci --pr でない: ${lastLine(p)}`);
   }
-  assert.equal(lastLine(RELAY_PROMPTS[1][1]), checkCiCommand({ pr: 7, repo: 'o/n', exclude: ['e2e', "it's"] }));
-  assert.equal(lastLine(RELAY_PROMPTS[4][1]), "check-ci --pr 7 --repo o/n --exclude 'e2e' --wait 45");
+  assert.equal(lastLine(RELAY_PROMPTS[1][1]), checkCiCommand({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', exclude: ['e2e', "it's"] }));
+  assert.equal(lastLine(RELAY_PROMPTS[4][1]), "/plugin/libexec/check-ci --pr 7 --repo o/n --exclude 'e2e' --wait 45");
 });
 
 test('[ci-check] pr が文字列でも同じ prompt になる（dev-flow は number, pr-iterate は string 由来）', () => {
-  assert.equal(ciCheckPrompt({ pr: 123, repo: null }), ciCheckPrompt({ pr: '123', repo: null }));
-  assert.equal(ciWaitCheckPrompt({ pr: 123, repo: 'o/n', seconds: 45 }), ciWaitCheckPrompt({ pr: '123', repo: 'o/n', seconds: 45 }));
+  assert.equal(ciCheckPrompt({ pluginRoot: '/plugin', pr: 123, repo: null }), ciCheckPrompt({ pluginRoot: '/plugin', pr: '123', repo: null }));
+  assert.equal(ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 123, repo: 'o/n', seconds: 45 }), ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: '123', repo: 'o/n', seconds: 45 }));
 });
 
 test('[ci-check] ciCheckPrompt にループ・sleep 指示が無い（1 spawn = 1 判定）', () => {
-  const p = ciCheckPrompt({ pr: 1, repo: 'o/n' });
+  const p = ciCheckPrompt({ pluginRoot: '/plugin', pr: 1, repo: 'o/n' });
   assert.ok(!/\battempt\b/i.test(p), 'attempt という語を含んではならない');
   assert.ok(!p.includes('--max-attempts'), '--max-attempts を含んではならない');
   assert.ok(!p.includes('--poll-seconds'), '--poll-seconds を含んではならない');
@@ -248,17 +248,17 @@ test('[ci-check] ciCheckPrompt にループ・sleep 指示が無い（1 spawn = 
   assert.ok(!p.includes('next_action'), 'next_action への言及を含んではならない');
 });
 
-test('ciCheckPrompt: check-ci を plugin bin/ の bare 名（先頭トークン）で呼び、skills 絶対パスと bash 前置を含まない', () => {
+test('ciCheckPrompt: check-ci を plugin の libexec/ の絶対パス（先頭トークン）で呼び、skills 絶対パスと bash 前置を含まない', () => {
   for (const [name, p] of RELAY_PROMPTS) {
     assert.ok(!p.includes('check-ci.sh'), `${name}: 拡張子付き名を含まない`);
     assert.ok(!p.includes(['~/.claude', 'skills/'].join('/')), `${name}: skills 絶対パスを含まない`);
-    assert.ok(!p.includes('bash check-ci'), `${name}: bash 前置を付けない`);
+    assert.ok(!/bash \S*check-ci/.test(p), `${name}: bash 前置を付けない`);
     assert.ok(!/`sleep \d+`/.test(p), `${name}: bare sleep 単文を含まない`);
   }
 });
 
 test('[ci-check] ciWaitCheckPrompt はループ・再取得を指示しない', () => {
-  const w = ciWaitCheckPrompt({ pr: 1, repo: null, seconds: 45 });
+  const w = ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 1, repo: null, seconds: 45 });
   assert.ok(!w.includes('--repo'), 'repo null なら --repo を出さない');
   assert.ok(!/\battempt\b/i.test(w), 'attempt という語を含んではならない');
   assert.ok(!w.includes('繰り返'), '繰り返し指示を含んではならない');
@@ -357,15 +357,15 @@ test('[ci-check] isFullCommitSha は 40 桁 hex だけを真にする', () => {
 // ============================================================
 
 test('[ci-check] exclude は check-ci に --exclude で渡し、空なら prompt を変えない', () => {
-  assert.equal(ciCheckPrompt({ pr: 7, repo: 'o/n', exclude: [] }), ciCheckPrompt({ pr: 7, repo: 'o/n' }));
-  assert.equal(ciWaitCheckPrompt({ pr: 7, repo: 'o/n', seconds: 45, exclude: [] }), ciWaitCheckPrompt({ pr: 7, repo: 'o/n', seconds: 45 }));
-  assert.ok(lastLine(ciCheckPrompt({ pr: 7, repo: 'o/n', exclude: ['e2e', "it's"] })).endsWith(`--exclude 'e2e' --exclude 'it'\\''s'`));
+  assert.equal(ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', exclude: [] }), ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n' }));
+  assert.equal(ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', seconds: 45, exclude: [] }), ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', seconds: 45 }));
+  assert.ok(lastLine(ciCheckPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', exclude: ['e2e', "it's"] })).endsWith(`--exclude 'e2e' --exclude 'it'\\''s'`));
 });
 
 test('[ci-check] ci-verify prompt の最終行は check-ci --only（待つときだけ --wait）で、待機は Bash tool の既定 timeout に収まる', () => {
-  const waited = ciVerifyPrompt({ pr: 7, repo: 'o/n', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS });
-  assert.equal(lastLine(waited), checkCiCommand({ pr: 7, repo: 'o/n', only: ['e2e'], wait: CI_VERIFY_POLL_SECONDS }));
-  assert.equal(lastLine(ciVerifyPrompt({ pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 0 })), checkCiCommand({ pr: 7, repo: 'o/n', only: ['e2e'] }));
+  const waited = ciVerifyPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', checks: ['e2e'], seconds: CI_VERIFY_POLL_SECONDS });
+  assert.equal(lastLine(waited), checkCiCommand({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', only: ['e2e'], wait: CI_VERIFY_POLL_SECONDS }));
+  assert.equal(lastLine(ciVerifyPrompt({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', checks: ['e2e'], seconds: 0 })), checkCiCommand({ pluginRoot: '/plugin', pr: 7, repo: 'o/n', only: ['e2e'] }));
   // check-ci --wait は待機 + 取得が Bash tool の既定 timeout（120 秒）に収まる秒数（WAIT_SECONDS_MAX 以下）しか受けない
   const waitMax = readCheckCiWaitMax();
   assert.ok(CI_VERIFY_POLL_SECONDS <= waitMax, `CI_VERIFY_POLL_SECONDS=${CI_VERIFY_POLL_SECONDS} が check-ci の WAIT_SECONDS_MAX=${waitMax} を超える`);

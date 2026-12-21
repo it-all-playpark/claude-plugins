@@ -1,7 +1,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { applyCiAcResults } from './ac-actor.mjs';
 import {
@@ -1095,38 +1095,40 @@ test('[pr-artifacts] PR body: 表のセル（gist / evidence / test_files）の 
 test('[pr-artifacts] prompt: 本文を verbatim 転写させ bare 単文の git / gh を順に実行させる', () => {
   const commitMessage = buildCommitMessage(INPUT);
   const prBody = buildPrBody({ ...INPUT, ledger: ledger(), testsurfHits: [], dangerHits: [] });
-  const p = prPhasePrompt({ wt: '/tmp/wt', base: 'main', branch: 'feature/issue-642', repo: 'o/r', issue: 642, commitMessage, prBody });
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/tmp/wt', base: 'main', branch: 'feature/issue-642', repo: 'o/r', issue: 642, commitMessage, prBody });
   assert.ok(p.includes(commitMessage), 'commit message 本文が prompt に verbatim で含まれる');
   assert.ok(p.includes(prBody), 'PR body 本文が prompt に verbatim で含まれる');
   assert.ok(p.includes('<<<COMMIT_MSG_BEGIN>>>') && p.includes('<<<COMMIT_MSG_END>>>'));
   assert.ok(p.includes('<<<PR_BODY_BEGIN>>>') && p.includes('<<<PR_BODY_END>>>'));
   assert.ok(p.includes('/tmp/wt/.devflow-tmp/commit-msg.txt') && p.includes('/tmp/wt/.devflow-tmp/pr-body.md'));
   // git は cwd（worktree）で実行する bare 単文
-  assert.ok(p.includes('1. `devflow-stage`（'), '手順 1 の stage が bare 形の devflow-stage でない');
+  assert.ok(p.includes('1. `/plugin/libexec/devflow-stage`（'), '手順 1 の stage が plugin の libexec/devflow-stage の絶対パスでない');
   assert.doesNotMatch(p, /`git (?:[^\s`]+ )*add\b/, 'prompt に git の add を直接実行させる手順が残っている');
   assert.ok(p.includes('`git commit -F /tmp/wt/.devflow-tmp/commit-msg.txt`'), '手順 2 の commit が bare 形でない');
-  assert.ok(p.includes(`3. \`pr-push start /tmp/wt/.devflow-tmp/push-output.log\` → \`pr-push wait /tmp/wt/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), '手順 3 の push が bare 名 pr-push の start → wait でない');
+  assert.ok(p.includes(`3. \`/plugin/libexec/pr-push start /tmp/wt/.devflow-tmp/push-output.log\` → \`/plugin/libexec/pr-push wait /tmp/wt/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), '手順 3 の push が bare 名 pr-push の start → wait でない');
   assert.ok(p.includes('`git rev-parse HEAD`'), '手順 6 の rev-parse が bare 形でない');
   assert.ok(p.includes('cwd は worktree（EnterWorktree 済み）'), 'bare 注記が cwd=worktree 前提の文言になっていない');
-  assert.ok(p.includes('`gh pr create --repo o/r --draft --base main --head feature/issue-642 --title "refactor(dev-flow): PR phase を純関数で生成する (#642)" --body-file /tmp/wt/.devflow-tmp/pr-body.md`'));
+  assert.ok(p.includes(`4. \`gh api -X POST repos/o/r/pulls -f 'title=refactor(dev-flow): PR phase を純関数で生成する (#642)' -f head=feature/issue-642 -f base=main -F draft=true -F body=@/tmp/wt/.devflow-tmp/pr-body.md --jq '{number, html_url}'\``), p);
+  // PR 番号は応答の number から取る（URL の末尾を読ませない）。label の無い run は label の POST を指示しない
+  assert.ok(p.includes('5. 手順 4 の stdout の JSON の html_url を pr_url、number を pr_number として返す。\n'), p);
+  assert.ok(!p.includes('/labels'));
   assert.ok(p.includes('pr_url') && p.includes('pr_number') && p.includes('committed'));
 });
 
-test('[pr-artifacts] prompt: repo 未解決なら --repo を省略し、title の二重引用符はエスケープする', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'dev', branch: 'b', repo: null, issue: 1, commitMessage: 'fix: say "hi" (#1)\n', prBody: 'Closes #1' });
-  assert.ok(!p.includes('--repo'), p);
-  assert.ok(p.includes('--title "fix: say \\"hi\\" (#1)"'), p);
+test('[pr-artifacts] prompt: repo 未解決なら repos/{owner}/{repo} の placeholder を使う', () => {
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'dev', branch: 'b', repo: null, issue: 1, commitMessage: 'fix: say "hi" (#1)\n', prBody: 'Closes #1' });
+  assert.ok(p.includes(`\`gh api -X POST repos/{owner}/{repo}/pulls -f 'title=fix: say "hi" (#1)' -f head=b -f base=dev `), p);
 });
 
 test('[pr-artifacts] prompt: 同一入力 → 同一出力（決定論）', () => {
-  const a = { wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' };
+  const a = { pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' };
   assert.equal(prPhasePrompt(a), prPhasePrompt({ ...a }));
 });
 
 // ---- prPhasePrompt の中断契約 / prPhaseFailure (issue #682) ----
 
 test('[pr-artifacts] prompt: 手順 2〜4 の失敗で failed_step / failure_reason を埋めて中断する契約と Output format を持つ', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
   assert.ok(p.includes('"failed_step": "" | "commit" | "push" | "pr-create"'), 'Output format に failed_step の閉じた enum が無い');
   assert.ok(p.includes('"failure_reason": string'), 'Output format に failure_reason が無い');
   assert.ok(p.includes('stderr 末尾 1〜3 行'), 'failure_reason の内容（stderr 末尾 1〜3 行）が指示されていない');
@@ -1138,13 +1140,13 @@ test('[pr-artifacts] prompt: 手順 2〜4 の失敗で failed_step / failure_rea
 
 // ---- prPhasePrompt の push timeout / 再発行禁止（issue #804） ----
 
-test('[pr-artifacts] prompt: 手順 3 の push は Bash timeout: 600000 指定・run_in_background 禁止・完了前の gh pr create と再発行を禁じ、running なら wait を再実行せず返す', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
-  const step3 = p.split('\n').find((l) => l.startsWith('3. `pr-push '));
+test('[pr-artifacts] prompt: 手順 3 の push は Bash timeout: 600000 指定・run_in_background 禁止・完了前の PR 作成と再発行を禁じ、running なら wait を再実行せず返す', () => {
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
+  const step3 = p.split('\n').find((l) => l.startsWith('3. `/plugin/libexec/pr-push '));
   assert.ok(step3, `手順 3 の push 行が無い: ${p}`);
   assert.ok(step3.includes('どちらも Bash tool の `timeout: 600000` を指定して実行'), `手順 3 に timeout: 600000 指定が無い: ${step3}`);
   assert.ok(step3.includes('`run_in_background` は使わない（禁止）'), `手順 3 に run_in_background 禁止が無い: ${step3}`);
-  assert.ok(step3.includes('push の結果が返るまで手順 4（`gh pr create`）を実行しない'), `push 完了前の gh pr create 禁止が無い: ${step3}`);
+  assert.ok(step3.includes('push の結果が返るまで手順 4（PR の作成）を実行しない'), `push 完了前の PR 作成の禁止が無い: ${step3}`);
   assert.ok(step3.includes('push を再発行しない（timeout・background 化した場合も含む）'), `push 再発行禁止が無い: ${step3}`);
   assert.ok(step3.includes('"passed" なら手順 4 へ進む'), step3);
   assert.ok(step3.includes('"running" なら手順 4 を実行せず、wait も再実行せずに'), step3);
@@ -1152,19 +1154,19 @@ test('[pr-artifacts] prompt: 手順 3 の push は Bash timeout: 600000 指定�
   // --no-verify は使わない（hook の検査を捨てない）: 付けない指示はあるが、付けた形の実行指示は無い
   assert.ok(step3.includes('`--no-verify` は付けない'), `--no-verify 不使用の指示が無い: ${step3}`);
   assert.ok(!/(git push|pr-push)[^`]*--no-verify/.test(p), 'push に --no-verify を付けた形がある');
-  // timeout 指定は push の手順に付く（手順 4 の gh pr create より前）
-  assert.ok(p.indexOf('timeout: 600000') < p.indexOf('4. `gh pr create'), 'timeout 指定が手順 4 より前（手順 3）に無い');
+  // timeout 指定は push の手順に付く（手順 4 の PR 作成より前）
+  assert.ok(p.indexOf('timeout: 600000') < p.indexOf('4. `gh api -X POST '), 'timeout 指定が手順 4 より前（手順 3）に無い');
 });
 
 // ---- prPhasePrompt の push 出力末尾（issue #819） ----
 
 test('[pr-artifacts] prompt: 手順 3 は pr-push に push log を渡し、JSON を push_result に verbatim で返させ、push の failure_reason は書かせない', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
-  const step3 = p.split('\n').find((l) => l.startsWith('3. `pr-push '));
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
+  const step3 = p.split('\n').find((l) => l.startsWith('3. `/plugin/libexec/pr-push '));
   assert.ok(step3, `手順 3 の push 行が無い: ${p}`);
   // push log は .devflow-tmp/ 配下（ephemeral。realized-diff から除外される）
   assert.equal(prPushLogPath('/w'), `/w/.devflow-tmp/${PR_PUSH_LOG_NAME}`);
-  assert.ok(step3.startsWith(`3. \`pr-push start /w/.devflow-tmp/push-output.log\` → \`pr-push wait /w/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), step3);
+  assert.ok(step3.startsWith(`3. \`/plugin/libexec/pr-push start /w/.devflow-tmp/push-output.log\` → \`/plugin/libexec/pr-push wait /w/.devflow-tmp/push-output.log --wait-sec ${PR_PUSH_WAIT_SEC}\``), step3);
   // push は bare `git push` 単文として実行させない（出力が tool 上限で切れて末尾が見えない）
   assert.ok(!p.split('\n').some((l) => /^\d+\. `git push/.test(l)), 'bare git push を手順として実行させている');
   assert.ok(step3.includes('stdout の JSON を、キーの追加・削除・値の書き換えをせず push_result に入れる'), step3);
@@ -1191,9 +1193,9 @@ test('[pr-artifacts] prPhaseFailure: step:push なら pushLog のパスをエラ
 // ---- pr-push を経ない push の検出（issue #852） ----
 
 test('[pr-artifacts] prompt: push を行う git コマンドを literal で書かない（haiku が pr-push の代わりに叩く）', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
   assert.ok(!p.includes('git push'), `prompt に git push が現れる: ${p.match(/[^\n]*git push[^\n]*/)?.[0]}`);
-  const step3 = p.split('\n').find((l) => l.startsWith('3. `pr-push '));
+  const step3 = p.split('\n').find((l) => l.startsWith('3. `/plugin/libexec/pr-push '));
   assert.ok(step3.includes('push はこの 2 コマンドだけで行い、git の push サブコマンドを直接実行しない'), step3);
 });
 
@@ -1234,7 +1236,7 @@ test('[pr-artifacts] prPhaseFailure: push_result が pr-push の JSON なら rea
 // ---- prPhasePrompt の cwd branch 照合（issue #700） ----
 
 test('[pr-artifacts] prompt: 手順 0 で git rev-parse --abbrev-ref HEAD を branch と照合し、不一致なら git add 等を実行せず failed_step:"commit" で中断する', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'feature/issue-642', repo: 'o/r', issue: 642, commitMessage: 'x (#642)\n', prBody: 'y' });
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'feature/issue-642', repo: 'o/r', issue: 642, commitMessage: 'x (#642)\n', prBody: 'y' });
   assert.ok(p.includes('`git rev-parse --abbrev-ref HEAD`'), '手順 0 の branch 確認コマンドが無い');
   assert.ok(p.includes('手順 0'), '手順 0 として明示されていない');
   assert.ok(p.includes('が `feature/issue-642` と一致するか確認する'), 'branch と照合する指示が無い');
@@ -1242,7 +1244,7 @@ test('[pr-artifacts] prompt: 手順 0 で git rev-parse --abbrev-ref HEAD を br
   assert.ok(p.includes('cwd branch mismatch: expected feature/issue-642'), 'failure_reason に cwd branch mismatch の内容が無い');
   assert.ok(p.includes('（pr_url は空文字、pr_number は 0、committed は false、head_sha は空文字）'), '不一致中断時の戻り値が明示されていない');
   // 手順 0 の branch 確認は手順 1（git add）より前に置かれる
-  assert.ok(p.indexOf('git rev-parse --abbrev-ref HEAD') < p.indexOf('`devflow-stage`'), '手順 0 は手順 1（stage）より前に無ければならない');
+  assert.ok(p.indexOf('git rev-parse --abbrev-ref HEAD') < p.indexOf('`/plugin/libexec/devflow-stage`'), '手順 0 は手順 1（stage）より前に無ければならない');
 });
 
 test('[pr-artifacts] prPhaseFailure: 成功応答（committed:true・pr_url 非空・pr_number 正）は null', () => {
@@ -1274,7 +1276,7 @@ test('[pr-artifacts] prPhaseFailure: failed_step 欠落 / enum 外は step: unkn
 // ---- PR phase 失敗の failure 終端（issue #823）: workflow は throw せず、facts を返り値に載せる ----
 
 test('[pr-artifacts] prompt: 中断時の head_sha は committed:true なら手順 6 の git rev-parse HEAD だけを実行して返す', () => {
-  const p = prPhasePrompt({ wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
+  const p = prPhasePrompt({ pluginRoot: '/plugin', wt: '/w', base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'x (#1)\n', prBody: 'y' });
   assert.ok(p.includes('head_sha は committed が true なら手順 6 の `git rev-parse HEAD` だけを実行してその stdout・それ以外は空文字'), p);
 });
 
@@ -1293,17 +1295,48 @@ test('[pr-artifacts] prPhaseFailureFacts: 成功は null、失敗は failed_step
 
 test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて保存済みの .devflow-tmp の本文を使う回収コマンドだけを返す', () => {
   const common = { base: 'main', branch: 'feature/issue-9', repo: 'o/r', commitMessage: 'fix(x): "q" (#9)\n\nbody' };
-  const create = 'gh pr create --draft --body-file .devflow-tmp/pr-body.md --repo o/r --base main --head feature/issue-9 --title "fix(x): \\"q\\" (#9)"';
-  assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: false, failedStep: 'commit' }),
-    ['devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD', create, '/pr-iterate <N>']);
-  assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'push' }),
+  const create = `gh api -X POST repos/o/r/pulls -f 'title=fix(x): "q" (#9)' -f head=feature/issue-9 -f base=main -F draft=true -F body=@.devflow-tmp/pr-body.md --jq '{number, html_url}'`;
+  assert.deepEqual(prPhaseRecoveryCommands({ pluginRoot: '/plugin', ...common, committed: false, failedStep: 'commit' }),
+    ['/plugin/libexec/devflow-stage', 'git commit -F .devflow-tmp/commit-msg.txt', 'git push origin HEAD', create, '/pr-iterate <N>']);
+  assert.deepEqual(prPhaseRecoveryCommands({ pluginRoot: '/plugin', ...common, committed: true, failedStep: 'push' }),
     ['git push origin HEAD', create, '/pr-iterate <N>']);
   // pr-create で落ちた run は push 済み
-  assert.deepEqual(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'pr-create' }), [create, '/pr-iterate <N>']);
+  assert.deepEqual(prPhaseRecoveryCommands({ pluginRoot: '/plugin', ...common, committed: true, failedStep: 'pr-create' }), [create, '/pr-iterate <N>']);
   // 段が不明なら push を飛ばさない（再 push は up-to-date で終わる）
-  assert.equal(prPhaseRecoveryCommands({ ...common, committed: true, failedStep: 'unknown' })[0], 'git push origin HEAD');
-  // repo 不明なら --repo を付けない
-  assert.ok(!prPhaseRecoveryCommands({ ...common, repo: null, committed: true, failedStep: 'push' })[1].includes('--repo'));
+  assert.equal(prPhaseRecoveryCommands({ pluginRoot: '/plugin', ...common, committed: true, failedStep: 'unknown' })[0], 'git push origin HEAD');
+  // repo 不明なら gh api の placeholder を使う
+  assert.ok(prPhaseRecoveryCommands({ pluginRoot: '/plugin', ...common, repo: null, committed: true, failedStep: 'push' })[1].startsWith('gh api -X POST repos/{owner}/{repo}/pulls '));
+  // label のある run は、作成の後に label の POST を足す（<N> は作成の応答の number）
+  assert.deepEqual(prPhaseRecoveryCommands({ pluginRoot: '/plugin', ...common, committed: true, failedStep: 'pr-create', label: 'full-ci' }),
+    [create, "gh api -X POST repos/o/r/issues/<N>/labels -f 'labels[]=full-ci'", '/pr-iterate <N>']);
+});
+
+test('[pr-artifacts] PR 作成の後の label の付与の失敗: URL と番号が有効でも pr-create の失敗にし、回収は実番号への label の付与から始める', () => {
+  const pr = { pr_url: 'http://x/pull/7', pr_number: 7, committed: true, failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)' };
+  const facts = prPhaseFailureFacts(pr);
+  assert.deepEqual(facts, { failed_step: 'pr-create', failure_reason: 'gh: Not Found (HTTP 404)', committed: true, pr_url: 'http://x/pull/7', pr_number: 7 });
+  assert.ok(prPhaseFailure(pr).includes('step: pr-create、reason: gh: Not Found (HTTP 404)'));
+  const commands = prPhaseRecoveryCommands({ pluginRoot: '/plugin', committed: true, failedStep: 'pr-create', base: 'main', branch: 'b', repo: 'o/r', commitMessage: 'x (#1)', label: 'full-ci', prNumber: facts.pr_number });
+  assert.deepEqual(commands, ["gh api -X POST repos/o/r/issues/7/labels -f 'labels[]=full-ci'", '/pr-iterate 7']);
+  const body = prPhaseFailureComment({ worktree: '/wt', branch: 'b', facts, commands });
+  assert.ok(body.includes('- PR: http://x/pull/7（作成済み'), body);
+  assert.ok(!body.includes('<N>'), body);
+});
+
+test('[pr-artifacts] PR 作成と label のコマンドは、title・label のシェル展開構文を評価せず 1 引数として渡す', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pr-quote-'));
+  try {
+    const gh = join(dir, 'gh');
+    writeFileSync(gh, '#!/bin/sh\nprintf \'%s\\n\' "$@"\n', { mode: 0o755 });
+    const text = `fix: $(touch pwned) \`touch pwned\` "\${HOME}" it's \\'; touch pwned; ' \\`;
+    const [create, label] = prPhaseRecoveryCommands({ pluginRoot: '/plugin', committed: true, failedStep: 'pr-create', base: 'main', branch: 'b', repo: 'o/r', commitMessage: `${text}\n\nbody`, label: text });
+    const argsOf = (cmd) => execFileSync('bash', ['-c', cmd], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: 'utf8' }).split('\n');
+    assert.ok(argsOf(create).includes(`title=${text}`), create);
+    assert.ok(argsOf(label.replace('<N>', '7')).includes(`labels[]=${text}`), label);
+    assert.ok(!existsSync(join(dir, 'pwned')), 'title か label の中のコマンドが実行された');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // ---- `.devflow-tmp/` を ignore していない対象 repo で scratch を commit しない（issue #1178） ----
@@ -1311,10 +1344,10 @@ test('[pr-artifacts] prPhaseRecoveryCommands: committed と失敗段に応じて
 // 回収コマンドの stage → commit を実 git で走らせる。commit に scratch が入らず、実装の変更（untracked の新規ファイル・
 // 変更・削除）は従来どおり入ることを確かめる。`.devflow-tmp/` を ignore 済みの repo（prerun が info/exclude に足した後を
 // 含む）でも同じコマンド列がどれも exit 0 で通ることを ignored:true で確かめる（sh は exit 非0 で throw する）。
-// stage の `devflow-stage` は subagent と同じく PATH 上の plugin bin/ から bare 名で解決させる。
+// stage の `devflow-stage` は subagent と同じく plugin の場所の libexec/ の絶対パスで起動する。
 function withScratchFixture({ ignored }, fn) {
   const dir = mkdtempSync(join(tmpdir(), 'pr-stage-'));
-  const env = { ...process.env, PATH: `${join(here, '..', 'bin')}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
   const sh = (cmd) => execFileSync('sh', ['-c', cmd], { cwd: dir, env, encoding: 'utf8' });
   try {
     sh('git init -q && git config user.name t && git config user.email t@example.com');
@@ -1347,18 +1380,18 @@ for (const ignored of [false, true]) {
 
   test(`[pr-artifacts][#1178 AC-1/AC-4] .devflow-tmp/ を${repoKind} repo で PR phase の手順 1〜2 は scratch を commit せず、実装の新規ファイルは commit する`, () => {
     withScratchFixture({ ignored }, ({ dir, sh }) => {
-      const p = prPhasePrompt({ wt: dir, base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'feat(x): add feature (#1)\n', prBody: 'Closes #1' });
-      const cmds = ['1', '2'].flatMap((n) => [...(p.split('\n').find((l) => l.startsWith(`${n}. \``)) ?? '').matchAll(/`((?:git |devflow-stage)[^`]*)`/g)].map((m) => m[1]));
-      assert.ok(cmds[0] === 'devflow-stage' && cmds.at(-1)?.startsWith('git commit -F'), `手順 1〜2 が stage → commit でない: ${cmds.join(' | ')}`);
+      const p = prPhasePrompt({ pluginRoot: join(here, '..'), wt: dir, base: 'main', branch: 'b', repo: 'o/r', issue: 1, commitMessage: 'feat(x): add feature (#1)\n', prBody: 'Closes #1' });
+      const cmds = ['1', '2'].flatMap((n) => [...(p.split('\n').find((l) => l.startsWith(`${n}. \``)) ?? '').matchAll(/`((?:git |\S+\/libexec\/devflow-stage)[^`]*)`/g)].map((m) => m[1]));
+      assert.ok(cmds[0] === join(here, '..', 'libexec', 'devflow-stage') && cmds.at(-1)?.startsWith('git commit -F'), `手順 1〜2 が stage → commit でない: ${cmds.join(' | ')}`);
       for (const cmd of cmds) sh(cmd);
     });
   });
 
   test(`[pr-artifacts][#1178 AC-2/AC-4] .devflow-tmp/ を${repoKind} repo で回収コマンドの stage → commit は scratch を commit せず、実装の新規ファイルは commit する`, () => {
     withScratchFixture({ ignored }, ({ sh }) => {
-      const all = prPhaseRecoveryCommands({ committed: false, failedStep: 'commit', base: 'main', branch: 'b', repo: 'o/r', commitMessage: 'feat(x): add feature (#1)' });
+      const all = prPhaseRecoveryCommands({ pluginRoot: join(here, '..'), committed: false, failedStep: 'commit', base: 'main', branch: 'b', repo: 'o/r', commitMessage: 'feat(x): add feature (#1)' });
       const cmds = all.slice(0, all.findIndex((c) => c.startsWith('git commit -F')) + 1);
-      assert.ok(cmds[0] === 'devflow-stage' && cmds.at(-1)?.startsWith('git commit -F'), `回収コマンドの先頭が stage → commit でない: ${all.join(' | ')}`);
+      assert.ok(cmds[0] === join(here, '..', 'libexec', 'devflow-stage') && cmds.at(-1)?.startsWith('git commit -F'), `回収コマンドの先頭が stage → commit でない: ${all.join(' | ')}`);
       for (const cmd of cmds) sh(cmd);
     });
   });
@@ -1366,7 +1399,7 @@ for (const ignored of [false, true]) {
 
 test('[pr-artifacts] prPhaseFailureComment: 失敗段・理由・commit 状態・branch・worktree・push log・回収コマンドを載せ、理由中の fence に負けない', () => {
   const facts = { failed_step: 'push', failure_reason: 'hook said ```boom```', committed: true, head_sha: 'f'.repeat(40), push_log: '/wt/.devflow-tmp/push-output.log' };
-  const commands = prPhaseRecoveryCommands({ committed: true, failedStep: 'push', base: 'main', branch: 'feature/issue-9', repo: 'o/r', commitMessage: 't (#9)' });
+  const commands = prPhaseRecoveryCommands({ pluginRoot: '/plugin', committed: true, failedStep: 'push', base: 'main', branch: 'feature/issue-9', repo: 'o/r', commitMessage: 't (#9)' });
   const body = prPhaseFailureComment({ worktree: '/wt', branch: 'feature/issue-9', facts, commands });
   for (const s of ['step: push', '`push`', '`feature/issue-9`', '`/wt`', '/wt/.devflow-tmp/push-output.log', 'f'.repeat(40), ...commands, '再生成しない']) {
     assert.ok(body.includes(s), `comment に '${s}' が無い:\n${body}`);
@@ -1428,9 +1461,9 @@ test('[pr-artifacts] prPhaseFailureComment: 見出しの直後に commit → pus
 
 // ---- (g) prBodyEditPrompt ----
 
-test('[pr-artifacts] prBodyEditPrompt: gh pr edit --body-file を指示し、本文を delimiter で verbatim 転写させる', () => {
+test('[pr-artifacts] prBodyEditPrompt: gh api の PATCH（-F body=@<file>）を指示し、本文を delimiter で verbatim 転写させる', () => {
   const p = prBodyEditPrompt({ wt: '/w', pr: 5, repo: 'o/r', prBody: 'my body\nClose #5', fileName: 'pr-body-final.md' });
-  assert.ok(p.includes('gh pr edit 5 --repo o/r --body-file /w/.devflow-tmp/pr-body-final.md'), p);
+  assert.ok(p.includes('1. `gh api -X PATCH repos/o/r/pulls/5 -F body=@/w/.devflow-tmp/pr-body-final.md --silent`'), p);
   assert.ok(p.includes('<<<PR_BODY_BEGIN>>>\nmy body\nClose #5<<<PR_BODY_END>>>'), p);
   assert.ok(p.includes('edited'), p);
 });
@@ -1491,7 +1524,7 @@ test('[pr-artifacts] dev-flow.js: pr#<issue> は dev-runner-haiku へ routing �
   assert.ok(pr.prompt.includes('- [ ] AC one\n- [ ] AC two') || pr.prompt.includes('- [x] AC one\n- [x] AC two'), 'PR body の受入条件 checkbox が含まれない');
   assert.ok(pr.prompt.includes('Closes #1\n<<<PR_BODY_END>>>'), 'PR body が Closes #1 で終わらない');
   assert.ok(pr.prompt.includes('`git commit -F /tmp/wt/.devflow-tmp/commit-msg.txt`'), 'commit -F 指示が無い');
-  assert.ok(pr.prompt.includes('gh pr create') && pr.prompt.includes('--draft --base main --head feature/issue-1'), 'gh pr create の draft/base/head 指示が無い');
+  assert.ok(pr.prompt.includes('gh api -X POST ') && pr.prompt.includes('-f head=feature/issue-1 -f base=main -F draft=true'), 'PR 作成の draft/base/head 指示が無い');
 });
 
 test('[pr-artifacts] dev-flow.js: IMPL schema の pr_sections は heading / markdown 必須で maxLength が PR_SECTION_HEADING_MAX / PR_SECTIONS_MAX_CHARS と同値', () => {

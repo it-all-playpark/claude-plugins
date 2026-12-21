@@ -55,8 +55,8 @@ flowchart TD
 
     S -.->|"fail-closed"| AB["throw / workflow abort"]
     V -.->|"空 diff が 2 回連続"| AB
-    S -.->|"analyze ゲート（Setup 末尾）:<br/>prerun analyze 失敗 / AC 空 /<br/>comment 矛盾 / Jev 未確定"| NC["needs_clarification<br/>worktree は保持"]
-    I -.->|"NEEDS_CONTEXT"| NC
+    S -.->|"analyze ゲート（Setup 末尾）:<br/>prerun analyze 失敗 / AC 空・上限超え /<br/>権限の無い人の comment / repo 内外が混ざった AC"| NC["needs_clarification<br/>worktree は保持"]
+    I -.->|"NEEDS_CONTEXT<br/>（comment の訂正・食い違い・確認待ちを含む）"| NC
     SF -.->|"risk 欠落・実行不能"| FC["fail-closed<br/>merge tier HOLD 強制"]
     SF -.->|"dev-flow-evaluate-run の throw /<br/>返り値の形が不正"| EH["HOLD・PR は作らない<br/>(handoff は親が 1 回)"]
 ```
@@ -76,8 +76,9 @@ branch `worktree-<ディレクトリ名>` で作る）で入ってから同じ�
 任意コード）を走らせるので、repo の任意コードを実行しない prerun の子にせず、wrapper が別の Bash 呼び出し
 `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` で回す。その stdout JSON（prerun の出力に
 `deps` / `epoch_end` を足したもの）を `args.setup` として渡す。analyze 段（`prerun-analyze.sh`:
-`analyze-issue --contract` の決定論 parse + Jev 有界判定）は stack 検出（detect-stack）と並列に走る。
-Setup phase の spawn は末尾の analyze ゲート判定後だけ: ゲートが引いたときは `analyze-clarify#N` 1 本で終端し、
+`analyze-issue --contract` の決定論 parse。権限のある投稿者の comment は実装役が読むファイルに書く）は
+stack 検出（detect-stack）と並列に走る。
+Setup phase の spawn は末尾の analyze ゲートだけ: ゲートが引いたときは `analyze-clarify#N` 1 本で終端し、
 通過したときは全 AC を渡す `ac-observational#N` を 1 本、続けて isolation probe を 1 本。
 
 ```mermaid
@@ -112,12 +113,12 @@ top-level の Bash では意味が変わる。
 
 ```mermaid
 flowchart TD
-    PA["prerun（stack 検出と並列）: prerun-analyze.sh<br/>analyze-issue --contract → 決定論 parse<br/>breaking keyword hit → Jev noul<br/>comments present → comment ごとに Jev choice"] --> IN["args.setup.analyze"]
+    PA["prerun（stack 検出と並列）: prerun-analyze.sh<br/>analyze-issue --contract → 決定論 parse<br/>権限のある人の comment → .devflow-tmp/issue-comments.md（件数だけ JSON へ）<br/>breaking keyword hit（明記行なし）→ breaking_undecided<br/>権限の無い人の comment（marker 付きも）→ uncertain"] --> IN["args.setup.analyze"]
     IN --> A0{"analyze.ok ?"}
     A0 -->|no| NC["needs_clarification<br/>source=analyze_prerun<br/>spawn 0"]
     A0 -->|yes| A1["buildReqFromContract<br/>whitelist 検証 → REQ"]
     A1 -->|"不合格"| AB["throw（prerun 出力の契約違反）"]
-    A1 --> A2{"AC 空 / comment_conflicts 非空 /<br/>uncertain 非空 / repo 内外が混ざった AC ?"}
+    A1 --> A2{"AC 空 / AC が上限超え /<br/>uncertain 非空 / repo 内外が混ざった AC ?"}
     A2 -->|yes| A3["analyze-clarify（dev-runner）1 spawn<br/>人間向け missing_context を生成"]
     A3 --> NC2["needs_clarification<br/>source=analyze<br/>isolation-probe / 実装 agent は spawn しない"]
     A2 -->|no| AOA["ac-observational（dev-runner）1 spawn<br/>全 AC を AC の文面だけで観測型か判定<br/>失敗・判定不能・応答なしは観測型"]
@@ -126,21 +127,22 @@ flowchart TD
     A4 --> OUT["Implement へ"]
 ```
 
-analyze ゲートは Workflow 内では純関数の検証と上図のゲート判定だけで、ゲート自体の spawn は 0。
-issue を LLM が転写する工程が無いので provenance 突合・comment_count 突合も無い。決定論で解けない 2 理由だけを prerun が Jev（有界判定モデル、PATH 上の `jev-classify`）に回す:
-breaking keyword hit は noul 2 問（後方互換を保たない API / 形式の変更か・既存データの変換を要するか。
-古い値を読み込み時に捨てるだけなら両方 no。どちらかが p ≥ 0.9 で `breaking_change=true`、両方 p ≤ 0.1 で
-false、それ以外は `uncertain`）、comments present は comment ごとに choice
-`{override, conflict, resolved, unrelated}`（state に issue の updated_at と最新 comment の created_at を載せる。
-override かつ権限あり = issue 報告者本人 or OWNER/MEMBER/COLLABORATOR → `comment_overrides`、
-override だが権限なし / conflict / 低確信 → `comment_conflicts`、本文で決着済みの resolved は無視）。Jev の応答なし・
-`DEVFLOW_JEV_DISABLE=1` は `uncertain` に倒す（fail-closed。応答なしは jev-classify の `--reason-file` が返す
-原因 — jev-broker に接続できない / jev-broker 経由の失敗 / 鍵なし / Keychain に届かない / Keychain 読み取り失敗 /
-タイムアウト / 通信失敗 / 応答不正 — を文言に載せる）。ゲートが引いたときだけ sonnet を
-1 spawn（`analyze-clarify#N`）して人間向けの質問文を作る。ゲートを通過した run は、全 AC を AC の文面と issue タイトルだけを読む
-`ac-observational#N`（dev-runner）に 1 回で渡して観測型かを判定する（正規表現・Jev で候補を絞らない。失敗・判定不能・
-応答に無い AC は観測型として扱う）。telemetry の `analyze_path` は `contract` / `jev` /
-`sonnet`（ゲート後のみ）の 3 値。
+analyze ゲートは Workflow 内では純関数の検証と上図のゲート判定で、ゲートを引かない run ではゲート自体の spawn は 0。
+issue を LLM が転写する工程が無いので provenance 突合・comment_count 突合も無い。決定論で解けない 2 つは、ゲートで判定せず
+判定に要る材料を持つ役に渡す:
+
+- **comment**: 権限のある投稿者（dev-flow を動かすアカウント・OWNER。issue 報告者・MEMBER / COLLABORATOR は書き込み権限を保証しないので含めない）の comment を、prerun が切り詰めずに
+  `.devflow-tmp/issue-comments.md` に書く（dev-flow 自身の `<!-- dev-flow` marker 付きは除く）。実装役（`dev-implementer`）は
+  書き始める前にこれを読み、要件の訂正・本文との食い違い・確認待ちの問い・判断できない comment があれば、ファイルを変えずに
+  `NEEDS_CONTEXT` を返す（needs_clarification、source=implement）。comment を要件として取り込まない。権限の無い投稿者の
+  comment は marker の有無によらず prerun が `uncertain` に積んで止め、実装役にも渡さない
+- **互換性**: title の `!` marker と本文の明記行で決まらない breaking keyword hit は `breaking_undecided` になり、lite 経路に
+  入れず、Diff triage が concern `CONCERN-COMPAT` を積んで PR のレビュー役に差分で確かめさせる。resolved（evidence 付き）だけが
+  通り、それ以外は Final reconcile が `ESC-COMPAT` を積んで merge tier を HOLD にする（fail-closed）
+
+ゲートが引いたときだけ sonnet を 1 spawn（`analyze-clarify#N`）して人間向けの質問文を作る。ゲートを通過した run は、全 AC を
+AC の文面と issue タイトルだけを読む `ac-observational#N`（dev-runner）に 1 回で渡して観測型かを判定する（正規表現で候補を
+絞らない。失敗・判定不能・応答に無い AC は観測型として扱う）。
 
 ### 1.3 Implement
 
@@ -208,6 +210,7 @@ fail-closed** で SEC seed を全 unchecked にして merge tier を HOLD へ倒
 
 - danger-grep hit / test-weakening 検出 / plan 宣言外の変更
 - green-fix が発生した / dev-implementer が null を返して task を落とした
+- 互換性が issue 本文で決まらない（`breaking_undecided`）
 
 この phase は判定をしない。判定役（PR の後の review）が確かめる項目を ledger に積むだけで、積んだ項目は nested pr-iterate の
 引数 `judgement`（AC ごとの actor・観測型・危険クラス・test-weakening の検出・concern）で review に渡る。危険クラスと
@@ -298,7 +301,7 @@ realized diff のファイル数（ephemeral・宣言外を除外した数）・
 した場合は例外なく complex へ落ちる安全弁が効く。floor を通過した run だけ、行数が全ファイル分取れていれば
 差分の中身で下げ方向に補正する（docs と対応本番ありのテストを数えない / 削除主体なら 1 段下げ / complex は
 追加 100 行超のときだけ。テストだけの run は補正しない）。micro の LITE 経路に対する意味的リスクの安全網は
-フル経路の強制条件（danger-grep / testsurf / green-fix / dropped task / 宣言外変更）が担う。
+フル経路の強制条件（danger-grep / testsurf / green-fix / dropped task / 宣言外変更 / `breaking_undecided`）が担う。
 
 ```mermaid
 flowchart TD

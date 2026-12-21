@@ -15,7 +15,7 @@
 // 1 spawn = 1 判定。1 回目の poll は ci-check（待機なし）、2 回目以降は ci-wait-check（待機してから
 // 1 回判定）。中継は stdout-relay（agents/stdout-relay.md）で、prompt の最終行の `check-ci` を 1 回実行して
 // stdout の 1 行目を 1 つの文字列のまま返す（CI_RELAY_STDOUT）。parse と形の検証は workflow 側（ciRelayResult）が行う。待機も check-ci の `--wait <秒>` が行う（内部で ci-wait.sh の短い sleep の
-// 連結 → `gh pr view` を 1 回）ので、どの prompt も Bash は 1 単文で、必要 turn は
+// 連結 → snapshot を 1 枚）ので、どの prompt も Bash は 1 単文で、必要 turn は
 // 1（check-ci）+ 1（StructuredOutput）+ CI_TURN_MARGIN = 5。stdout-relay の maxTurns を超えないこと
 // （_lib/ci-check.test.mjs が agent md を実読して pin）。CI 待ちのループは workflow script 側（pr-iterate.js）が持ち、
 // CI 所要時間は turn 会計に影響しない。待機と次の判定を 1 spawn にまとめるのは haiku spawn の固定費を
@@ -62,12 +62,12 @@ export const CI_WAIT_MISS_TOLERANCE = 2;
 export const CI_TURN_MARGIN = 3;
 
 // stdout-relay の返り値 schema（ci-check / ci-wait-check / ci-verify / ci-check-lite で共通）。
-// stdout-relay が bare `check-ci --pr <N> --repo <R>` を実行し、その stdout の 1 行目（check-ci が出す JSON 1 行）を
+// stdout-relay が `<plugin_root>/libexec/check-ci --pr <N> --repo <R>` を実行し、その stdout の 1 行目（check-ci が出す JSON 1 行）を
 // 文字列のまま stdout に入れて返す。失敗（exit 非0・stdout 空・拒否）は空文字。
 // 中継に JSON の object を組み立て直させない: hook は返り値を実 stdout との一字一句の一致に縛るので、object を写させると
 // キーの追加・欠落・型の違いで、CI が通っていても返り値が拒否されて ci_pending / ci_error になる。
-// check-ci（pr-iterate/scripts/check-ci.sh）は内部で読み取り専用の `gh pr view --json headRefOid,statusCheckRollup` を
-// 1 回実行して分類する。agent は rollup を argv に転写しないので、入力側の転写の破損で判定が変わらない。
+// check-ci（pr-iterate/scripts/check-ci.sh）は内部で head の sha に固定した読み取りの snapshot（gh-rest.sh の headRefOid,statusCheckRollup）を
+// 1 枚取って分類する。agent は rollup を argv に転写しないので、入力側の転写の破損で判定が変わらない。
 export const CI_RELAY_STDOUT = {
   type: 'object',
   required: ['stdout'],
@@ -119,12 +119,13 @@ function checkNameArgs(flag, names) {
   return (Array.isArray(names) ? names : []).map((name) => ` ${flag} '${String(name).split("'").join("'\\''")}'`).join('');
 }
 
-// CI gate の proxy（ci-check / ci-wait-check / ci-verify）が実行する check-ci の bare 単文。
+// CI gate の proxy（ci-check / ci-wait-check / ci-verify）が実行する check-ci の単文（先頭トークンは `<pluginRoot>/libexec/check-ci`。
+// hooks/pretool-stdout-relay-guard.sh はこの plugin の絶対パスと完全に一致する先頭トークンだけを通す）。
 // exclude: check-ci に --exclude で渡す check 名（ci_verify.checks。review ⇄ fix の round の CI 判定から外す）。
 // only: check-ci に --only で渡す check 名（LGTM 後の ci-verify 待ち。check-ci は check run の URL を link で返す）。
 // wait: check-ci に --wait で渡す待機秒数（0 / 省略なら待たない）。check-ci は待ってから 1 回だけ取得し slept を出す。
-export function checkCiCommand({ pr, repo, exclude = [], only = [], wait = 0 }) {
-  return `check-ci --pr ${pr}${repo ? ' --repo ' + repo : ''}${checkNameArgs('--only', only)}${checkNameArgs('--exclude', exclude)}`
+export function checkCiCommand({ pluginRoot, pr, repo, exclude = [], only = [], wait = 0 }) {
+  return `${pluginRoot}/libexec/check-ci --pr ${pr}${repo ? ' --repo ' + repo : ''}${checkNameArgs('--only', only)}${checkNameArgs('--exclude', exclude)}`
     + (Number(wait) > 0 ? ' --wait ' + wait : '');
 }
 
@@ -151,15 +152,16 @@ function ciRelayPrompt({ objective, command }) {
  * ci-check exec-proxy の prompt を組み立てる純粋関数。
  *
  * @param {object} opts
+ * @param {string} opts.pluginRoot - plugin の場所（args.plugin_root）
  * @param {number|string} opts.pr - 対象 PR 番号
  * @param {string|null} opts.repo - owner/name。null / 空なら --repo を付けない（cwd の repo を使う）
  * @param {string[]} [opts.exclude] - CI 判定から外す check 名（ci_verify.checks）
  * @returns {string} stdout-relay へ渡す prompt
  */
-export function ciCheckPrompt({ pr, repo, exclude = [] }) {
+export function ciCheckPrompt({ pluginRoot, pr, repo, exclude = [] }) {
   return ciRelayPrompt({
     objective: `PR #${pr} の head commit sha と CI ステータスを 1 回取得し、stdout を返せ。`,
-    command: checkCiCommand({ pr, repo, exclude }),
+    command: checkCiCommand({ pluginRoot, pr, repo, exclude }),
   });
 }
 
@@ -167,16 +169,17 @@ export function ciCheckPrompt({ pr, repo, exclude = [] }) {
  * ci-wait-check exec-proxy の prompt を組み立てる純粋関数（待機してから 1 回だけ判定する）。
  *
  * @param {object} opts
+ * @param {string} opts.pluginRoot - plugin の場所（args.plugin_root）
  * @param {number|string} opts.pr - 対象 PR 番号
  * @param {string|null} opts.repo - owner/name。null / 空なら --repo を付けない（cwd の repo を使う）
  * @param {number} opts.seconds - 判定前の待機秒数
  * @param {string[]} [opts.exclude] - CI 判定から外す check 名（ci_verify.checks）
  * @returns {string} stdout-relay へ渡す prompt
  */
-export function ciWaitCheckPrompt({ pr, repo, seconds, exclude = [] }) {
+export function ciWaitCheckPrompt({ pluginRoot, pr, repo, seconds, exclude = [] }) {
   return ciRelayPrompt({
     objective: `CI 完了待ちのため ${seconds} 秒待機してから PR #${pr} の CI ステータスを 1 回取得し、stdout を返せ（待機と取得は最終行のコマンドが行う）。`,
-    command: checkCiCommand({ pr, repo, exclude, wait: seconds }),
+    command: checkCiCommand({ pluginRoot, pr, repo, exclude, wait: seconds }),
   });
 }
 
@@ -193,18 +196,19 @@ export const CI_VERIFY_POLL_SECONDS = 90;
  * ci-verify exec-proxy の prompt を組み立てる純粋関数（ci_verify.checks だけを判定する。seconds > 0 なら待機してから判定）。
  *
  * @param {object} opts
+ * @param {string} opts.pluginRoot - plugin の場所（args.plugin_root）
  * @param {number|string} opts.pr - 対象 PR 番号
  * @param {string|null} opts.repo - owner/name。null / 空なら --repo を付けない
  * @param {string[]} opts.checks - 判定する check 名（ci_verify.checks）
  * @param {number} opts.seconds - 判定前の待機秒数（0 なら待機しない）
  * @returns {string} stdout-relay へ渡す prompt
  */
-export function ciVerifyPrompt({ pr, repo, checks, seconds }) {
+export function ciVerifyPrompt({ pluginRoot, pr, repo, checks, seconds }) {
   const wait = Number(seconds) > 0;
   const names = (Array.isArray(checks) ? checks : []).join(', ');
   return ciRelayPrompt({
     objective: (wait ? seconds + ' 秒待機してから ' : '') + `PR #${pr} の CI check（${names}）の状態を 1 回取得し、stdout を返せ。`,
-    command: checkCiCommand({ pr, repo, only: checks, wait: wait ? seconds : 0 }),
+    command: checkCiCommand({ pluginRoot, pr, repo, only: checks, wait: wait ? seconds : 0 }),
   });
 }
 

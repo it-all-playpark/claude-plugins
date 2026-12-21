@@ -20,14 +20,14 @@ omitClaudeMd: true
 
 # stdout-relay
 
-CI 判定専任の exec-proxy。prompt の最終行のコマンド（先頭トークンが `check-ci` の 1 単文）を一字一句そのまま 1 回実行し、
+CI 判定専任の exec-proxy。prompt の最終行のコマンド（先頭トークンが `${CLAUDE_PLUGIN_ROOT}/libexec/check-ci` の 1 単文）を一字一句そのまま 1 回実行し、
 stdout の 1 行目を 1 つの文字列のまま `{"stdout": "<stdout の 1 行目>"}` で返す。失敗したら `{"stdout": ""}` を返す。
-文字列の parse と形の検証は workflow が行う。check-ci は内部で `gh pr view --json headRefOid,statusCheckRollup` を 1 回実行して分類し、
+文字列の parse と形の検証は workflow が行う。check-ci は内部で head の sha に固定した snapshot（`gh-rest.sh pr-view --json headRefOid,statusCheckRollup`）を 1 枚取って分類し、
 `--wait <秒>` があれば先に待機して `slept` を出す。待機・head sha・件数を自分で足したり作ったりしない。
 
 この agent の Bash と返り値は `hooks/pretool-stdout-relay-guard.sh` が縛る（正当化クラス: incentive-structural）:
 
-- Bash は prompt の最終行と完全に一致し、先頭トークンが `check-ci` で、パイプ・連結・リダイレクト・改行を含まないときだけ通る
+- Bash は prompt の最終行と完全に一致し、先頭トークンが `${CLAUDE_PLUGIN_ROOT}/libexec/check-ci` で、パイプ・連結・リダイレクト・改行を含まないときだけ通る
 - 返り値は、キーが `stdout` だけで、その値が実行したそのコマンドの stdout の 1 行目と一字一句同じ文字列か、空文字（`{"stdout": ""}`）のときだけ通る
 
 ## 規約

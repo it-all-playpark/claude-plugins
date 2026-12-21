@@ -1,5 +1,5 @@
 // pr-push-routing.test.mjs — PR phase の push を切り離して待つ経路（prPhaseJob）を dev-flow.js 全体の VM 実行で見る。
-// push が最初の wait で終わる run は pr#<issue> の 1 spawn。running のときだけ wait と gh pr create の spawn が増える。
+// push が最初の wait で終わる run は pr#<issue> の 1 spawn。running のときだけ wait と PR 作成の spawn が増える。
 // 待機の累計上限・応答が読めない・spawn の throw では pr-push stop を呼ぶ。failure_reason は proxy に作文させない。
 
 import { test } from 'vitest';
@@ -47,18 +47,18 @@ async function runFlow(overrides) {
 
 const prompts = (calls, label) => calls.filter((c) => c.label === label).map((c) => c.prompt);
 
-test('[pr-push] AC-4: push が最初の wait で終わる run の PR phase の spawn は pr#1 の 1 回で、その spawn が commit・push の start と wait・gh pr create まで行う', async () => {
+test('[pr-push] AC-4: push が最初の wait で終わる run の PR phase の spawn は pr#1 の 1 回で、その spawn が commit・push の start と wait・PR の作成まで行う', async () => {
   const { calls, error, prLabels, workflowCalls } = await runFlow({ 'pr#1': PR_DONE });
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.deepEqual(prLabels, ['pr#1']);
   const [prompt] = prompts(calls, 'pr#1');
-  for (const step of ['`git commit -F ', `\`pr-push start ${PUSH_LOG}\``, `\`pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}\``, '`gh pr create ']) {
+  for (const step of ['`git commit -F ', `\`/plugin/libexec/pr-push start ${PUSH_LOG}\``, `\`/plugin/libexec/pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}\``, '`gh api -X POST repos/']) {
     assert.ok(prompt.includes(step), `pr#1 の prompt に ${step} が無い`);
   }
   assert.equal(workflowCalls[0].opts?.pr, 7);
 });
 
-test('[pr-push] AC-4: running のときだけ wait の spawn と、その後の gh pr create の spawn が増え、PR 番号と create の head_sha・epoch が後段へ渡る', async () => {
+test('[pr-push] AC-4: running のときだけ wait の spawn と、その後の PR 作成の spawn が増え、PR 番号と create の head_sha・epoch が後段へ渡る', async () => {
   const { calls, error, prLabels, workflowCalls } = await runFlow({
     'pr#1': PR_RUNNING, 'pr#1.wait-1': RUNNING, 'pr#1.wait-2': PASSED, 'pr#1.create': CREATED,
   });
@@ -67,9 +67,9 @@ test('[pr-push] AC-4: running のときだけ wait の spawn と、その後の 
   for (const label of prLabels) {
     assert.equal(calls.find((c) => c.label === label).agentType, 'dev-flow:dev-runner-haiku', label);
   }
-  assert.ok(prompts(calls, 'pr#1.wait-1')[0].endsWith(`\npr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`));
+  assert.ok(prompts(calls, 'pr#1.wait-1')[0].endsWith(`\n/plugin/libexec/pr-push wait ${PUSH_LOG} --wait-sec ${PR_PUSH_WAIT_SEC}`));
   const [create] = prompts(calls, 'pr#1.create');
-  assert.ok(/`gh pr create .*--draft .*--body-file \/tmp\/wt\/\.devflow-tmp\/pr-body\.md`/.test(create), create);
+  assert.ok(/`gh api -X POST repos\/\S+\/pulls .*-F draft=true -F body=@\/tmp\/wt\/\.devflow-tmp\/pr-body\.md --jq '\{number, html_url\}'`/.test(create), create);
   assert.ok(!create.includes('pr-push') && !create.includes('git commit'), `create の prompt が push / commit を再実行させる: ${create}`);
   const nested = workflowCalls[0].opts;
   assert.equal(nested.pr, 7);
@@ -84,7 +84,7 @@ test('[pr-push] AC-3: wait が running を返し続けると累計上限で pr-p
   assert.equal(PR_PUSH_MAX_WAIT_SEC, 3600);
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.deepEqual(prLabels, ['pr#1', ...WAIT_LABELS, 'pr#1.stop']);
-  assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\npr-push stop ${PUSH_LOG}`));
+  assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\n/plugin/libexec/pr-push stop ${PUSH_LOG}`));
   assert.equal(res.status, 'pr_phase_failed');
   assert.equal(res.error_category, 'pr_phase_failed');
   assert.equal(res.failed_step, 'push');
@@ -115,7 +115,7 @@ test('[pr-push] AC-7: push の記述がある文書は新しい起動形と上�
     assert.ok(/start( |`).*wait/.test(text) && text.includes('pr-push'), `${name} に pr-push の start / wait が無い`);
     for (const limit of ['1800', '3600']) assert.ok(text.includes(limit), `${name} に上限 ${limit} が無い`);
   }
-  assert.ok(docs['exec-proxy.md'].includes('`pr-push stop`') && docs['pipeline.md'].includes('`pr-push stop`') && docs['SKILL.md'].includes('`pr-push stop <log>`'));
+  assert.ok(docs['exec-proxy.md'].includes('`<plugin_root>/libexec/pr-push stop`') && docs['pipeline.md'].includes('`pr-push stop`') && docs['SKILL.md'].includes('`${CLAUDE_PLUGIN_ROOT}/libexec/pr-push stop <log>`'));
   assert.ok(/認証付きの network I\/O は[\s\S]{0,40}pr-push[\s\S]*?だけが例外/.test(docs['bg-job.sh']), docs['bg-job.sh'].slice(0, 800));
 });
 
@@ -185,7 +185,7 @@ test('[pr-push] AC-6: PR phase の spawn が throw した経路でも pr-push st
     const { calls, error, prLabels, workflowCalls } = await runFlow({ 'pr#1.stop': STOPPED, ...overrides });
     assert.ok(error?.message.includes('injected'), `${failedLabel}: throw が投げ直されない: ${error?.message}`);
     assert.deepEqual(prLabels, expected);
-    assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\npr-push stop ${PUSH_LOG}`));
+    assert.ok(prompts(calls, 'pr#1.stop')[0].endsWith(`\n/plugin/libexec/pr-push stop ${PUSH_LOG}`));
     assert.equal(workflowCalls.length, 0);
     const abortLog = calls.find((c) => c.label === 'journal-log-abort');
     assert.ok(abortLog?.prompt.includes(`abort@PR/${failedLabel}: injected`), `abort の記録先が ${failedLabel} でない:\n${abortLog?.prompt.slice(0, 600)}`);
@@ -213,13 +213,13 @@ test('[pr-push] commit で止まった run・pr-create で止まった run は s
   assert.equal(create.result.failure_reason, 'gh failed');
 });
 
-test('[pr-push] wait の後の gh pr create の失敗は failed_step:"pr-create" で、push から始めない回収コマンドになる', async () => {
+test('[pr-push] wait の後の PR 作成の失敗は failed_step:"pr-create" で、push から始めない回収コマンドになる', async () => {
   const { result: res, prLabels } = await runFlow({
     'pr#1': PR_RUNNING, 'pr#1.wait-1': PASSED,
-    'pr#1.create': { pr_url: '', pr_number: 0, committed: true, head_sha: HEAD, failed_step: 'pr-create', failure_reason: 'GraphQL: base branch not found' },
+    'pr#1.create': { pr_url: '', pr_number: 0, committed: true, head_sha: HEAD, failed_step: 'pr-create', failure_reason: 'gh: Validation Failed (HTTP 422)' },
   });
   assert.deepEqual(prLabels, ['pr#1', 'pr#1.wait-1', 'pr#1.create']);
   assert.equal(res.failed_step, 'pr-create');
-  assert.equal(res.failure_reason, 'GraphQL: base branch not found');
-  assert.ok(res.recovery_commands[0].startsWith('gh pr create '), res.recovery_commands[0]);
+  assert.equal(res.failure_reason, 'gh: Validation Failed (HTTP 422)');
+  assert.ok(res.recovery_commands[0].startsWith('gh api -X POST repos/'), res.recovery_commands[0]);
 });

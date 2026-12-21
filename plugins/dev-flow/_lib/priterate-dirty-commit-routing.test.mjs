@@ -25,7 +25,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const src = readFileSync(join(here, '..', '.claude/workflows/pr-iterate.js'), 'utf8');
-const BIN = join(here, '..', 'bin', 'porcelain-verdict');
+const BIN = join(here, '..', 'libexec', 'porcelain-verdict');
 
 /** buildAgentStub の戻り値（rounds と記録先 agentCalls）から pr-iterate.js の vm context を作る。 */
 function makeSandbox({ rounds, agentCalls }) {
@@ -35,7 +35,7 @@ function makeSandbox({ rounds, agentCalls }) {
 const runPrIterate = (ctx) => runWorkflowCapture(src, ctx, '.claude/workflows/pr-iterate.js');
 
 const DIGEST = PORCELAIN_BASELINE_DIGEST;
-const CHECK = `\`porcelain-verdict check ${DIGEST}\``;
+const CHECK = `\`/plugin/libexec/porcelain-verdict check ${DIGEST}\``;
 // commit-ensure の回収の add: 基準線に無い porcelain 行（新規行）のパスだけを stage する（worktree 全体の `.` は stage しない）。
 // commit-ensure-status#i（既定は fix の前が clean で fix の後に ` M a.ts`）の判定からスクリプトが組み立てた add を手順 2 に置く
 const DEFAULT_LEFTOVER = porcelainVerdictResponse([' M a.ts'], []);
@@ -48,8 +48,8 @@ const ADD_NEW_PATHS = "`git --literal-pathspecs add --ignore-removal -- 'a.ts'`"
  * fixStub(label) -> fix result（省略時は常に applied:true）
  * commitEnsureStub(label) -> commit-ensure#i result（省略時は { dirty: false, committed: false, pushed: false }）
  * dirtyCheckStub(label) -> worktree-dirty-check result（省略時は未 stub 扱い＝null、fail-open）
- * baselineStub(label) -> fix-baseline#i（`porcelain-verdict baseline`）result（省略時は digest を返す）
- * statusStub(label) -> commit-ensure-status#i（`porcelain-verdict check <digest>`）result（省略時は DEFAULT_LEFTOVER）
+ * baselineStub(label) -> fix-baseline#i（`/plugin/libexec/porcelain-verdict baseline`）result（省略時は digest を返す）
+ * statusStub(label) -> commit-ensure-status#i（`/plugin/libexec/porcelain-verdict check <digest>`）result（省略時は DEFAULT_LEFTOVER）
  */
 function buildAgentStub({ reviewerStub, ciStub, fixStub, commitEnsureStub, dirtyCheckStub, baselineStub, statusStub, agentCalls }) {
   const rounds = ({ label, agentType, prompt }) => {
@@ -62,7 +62,7 @@ function buildAgentStub({ reviewerStub, ciStub, fixStub, commitEnsureStub, dirty
     if (agentType === 'dev-flow:pr-reviewer') {
       return reviewerStub(label);
     }
-    if (agentType === 'dev-flow:stdout-relay' && prompt.includes('check-ci --pr ')) {
+    if (agentType === 'dev-flow:stdout-relay' && prompt.includes('/plugin/libexec/check-ci --pr ')) {
       return ciStub ? ciStub(label) : { status: 'passed', passed: 1, failed: 0, pending: 0, skipped: 0, failed_checks: [] };
     }
     if (label.startsWith('fix#')) {
@@ -79,7 +79,7 @@ function buildAgentStub({ reviewerStub, ciStub, fixStub, commitEnsureStub, dirty
   return { rounds, agentCalls };
 }
 
-/** commit-ensure#i の agent が手順どおりに返す応答（手順 1 / 3 の `porcelain-verdict check` の dirty を写す）。 */
+/** commit-ensure#i の agent が手順どおりに返す応答（手順 1 / 3 の `/plugin/libexec/porcelain-verdict check` の dirty を写す）。 */
 const ensureFrom = (before, after, pushed = true) => (before.dirty
   ? { dirty: true, committed: after.dirty === false, pushed }
   : { dirty: false, committed: false, pushed: false });
@@ -120,20 +120,44 @@ test('[D1][AC-3] fix applied:true + commit-ensure dirty:false -> commit-ensure#1
   const gitCmds = commitEnsurePrompt.match(/`git [^`]*`/g) ?? [];
   assert.ok(
     gitCmds.includes(ADD_NEW_PATHS) && commitEnsurePrompt.includes('`git commit -m "fix(pr-5)')
-      && commitEnsurePrompt.includes('`pr-push start /tmp/wt/.devflow-tmp/push-output.log`'),
-    `commit-ensure#1 の prompt は bare ${ADD_NEW_PATHS} / \`git commit\` / \`pr-push start\` を含むべき: ${gitCmds.join(' | ')}`,
+      && commitEnsurePrompt.includes('`/plugin/libexec/pr-push start /tmp/wt/.devflow-tmp/push-output.log`'),
+    `commit-ensure#1 の prompt は bare ${ADD_NEW_PATHS} / \`git commit\` / \`/plugin/libexec/pr-push start\` を含むべき: ${gitCmds.join(' | ')}`,
   );
   // 未ステージの削除を stage する add（-A / --all / -u 等）も worktree 全体（.）の add も使わない（issue #875 / #1201）
   assert.deepEqual(gitCmds.filter((c) => / add /.test(c)), [ADD_NEW_PATHS],
     `commit-ensure#1 の add は新規行のパスだけを stage する ${ADD_NEW_PATHS} だけ: ${gitCmds.join(' | ')}`);
   assert.deepEqual(gitCmds.filter((c) => c.includes(' push')), [], `commit-ensure#1 の push は pr-push だけで行う: ${gitCmds.join(' | ')}`);
   assert.ok(
-    commitEnsurePrompt.includes('`git -C /tmp/wt rev-list "origin/feature/x"..HEAD --count`'),
+    commitEnsurePrompt.includes("`git -C /tmp/wt rev-list 'origin/feature/x..HEAD' --count`"),
     `commit-ensure#1 の push 済み判定は origin/<head_ref> と比べるべき: ${gitCmds.join(' | ')}`,
   );
 
   assert.equal(result?.status, 'lgtm', `result.status は lgtm であるべきだが '${result?.status}' だった`);
   assert.equal(result?.fix_uncommitted_recovered, 0, `fix_uncommitted_recovered は 0 であるべきだが ${result?.fix_uncommitted_recovered} だった`);
+});
+
+test('[D1b] commit-ensure の push 済み判定は、コマンド置換や引用符を含む head_ref をシェルに評価させず 1 つの引数で渡す', async () => {
+  const headRef = `x"$(echo\${IFS}INJECTED)\`echo\${IFS}INJECTED\`'$(echo\${IFS}INJECTED)'`;
+  execFileSync('git', ['check-ref-format', '--branch', headRef], { stdio: 'ignore' });
+  const agentCalls = [];
+  const majorIssue = { severity: 'major', topic: 't1', file: 'a.ts', description: 'd1', suggestion: 's1' };
+  const reviewerStub = (label) => (label === 'review#1'
+    ? { decision: 'request-changes', issues: [majorIssue], summary: 'ng' }
+    : { decision: 'approve', issues: [], summary: 'ok' });
+  const { rounds } = buildAgentStub({ reviewerStub, agentCalls });
+  const { ctx } = makePrIterateSandbox({
+    rounds, calls: agentCalls,
+    args: { pr: 5, nested: { caller: 'dev-flow', cwd: '/tmp/wt', head_ref: headRef, base_ref: 'main', repo: 'acme/skills' } },
+  });
+  const { error } = await runPrIterate(ctx);
+  assertNoCrash(error);
+  if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
+
+  const prompt = agentCalls.find((c) => c.label === 'commit-ensure#1')?.prompt ?? '';
+  const command = stepLine(prompt, 4).match(/^`(git .*)` を実行する。/)?.[1];
+  assert.ok(command, `手順 4 のコマンドを取り出せない: ${stepLine(prompt, 4)}`);
+  const argv = execFileSync('sh', ['-c', `git() { printf '%s\\n' "$@"; }\n${command}`], { encoding: 'utf8' });
+  assert.deepEqual(argv.trimEnd().split('\n'), ['-C', '/tmp/wt', 'rev-list', `origin/${headRef}..HEAD`, '--count']);
 });
 
 // ---- D2 [AC-3 回収]: commit-ensure が dirty:true+committed+pushed -> 継続して lgtm、回収カウンタ加算 ----
@@ -256,10 +280,11 @@ function stepLine(prompt, n) {
   return m ? m[1] : '';
 }
 
-/** prompt が `porcelain-verdict` を先頭トークンとする bare 単文を指示し、porcelain 行の判定規則を持たないこと。 */
+/** prompt が plugin の libexec/porcelain-verdict の絶対パスを先頭トークンとする単文を指示し、porcelain 行の判定規則を持たないこと。 */
 function assertVerdictPrompt(prompt, where, command) {
   assert.ok(prompt.includes(`\`${command}\``), `${where} の prompt は \`${command}\` を指示すべき: ${prompt.slice(0, 600)}`);
-  assert.ok(/bare 単文（先頭トークンが porcelain-verdict[。・]/.test(prompt), `${where} の prompt は porcelain-verdict を先頭トークンとする bare 単文を指示すべき: ${prompt.slice(0, 600)}`);
+  assert.ok(!/`porcelain-verdict\b/.test(prompt), `${where} の prompt が porcelain-verdict を bare 名で指示している: ${prompt.slice(0, 600)}`);
+  assert.ok(prompt.includes('cd 前置・bash 前置・env 代入前置・&& 連結禁止'), `${where} の prompt は前置・連結を禁じるべき: ${prompt.slice(0, 600)}`);
   for (const forbidden of [
     '先頭 2 文字が状態コード', '3 文字目が空白', 'Operation not permitted', '【dirty 判定基準】', '【基準線】',
     '一字一句そのまま porcelain', '先頭の空白を含めて', 'status --porcelain', '"porcelain"', 'porcelain_after',
@@ -283,7 +308,7 @@ test('[D8][#742 AC-3] commit-ensure prompt: 手順 1 / 3 は判定スクリプ�
   if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
 
   const prompt = agentCalls.find((c) => c.label === 'commit-ensure#1')?.prompt ?? '';
-  assertVerdictPrompt(prompt, 'commit-ensure#1', `porcelain-verdict check ${DIGEST}`);
+  assertVerdictPrompt(prompt, 'commit-ensure#1', `/plugin/libexec/porcelain-verdict check ${DIGEST}`);
   const s1 = stepLine(prompt, 1);
   const s2 = stepLine(prompt, 2);
   const s3 = stepLine(prompt, 3);
@@ -347,7 +372,7 @@ test('[D11][#742 AC-3] 終端の worktree-dirty-check は判定スクリプト�
   assert.equal(result?.worktree_dirty, 'clean');
 });
 
-test('[AC-4] fix-baseline#i・commit-ensure-status#i・commit-ensure#i・worktree-dirty-check は porcelain-verdict の bare 単文を指示し、判定規則・基準線の行・porcelain 行の転記を含まない', async () => {
+test('[AC-4] fix-baseline#i・commit-ensure-status#i・commit-ensure#i・worktree-dirty-check は libexec/porcelain-verdict の絶対パスの単文を指示し、判定規則・基準線の行・porcelain 行の転記を含まない', async () => {
   const agentCalls = [];
   const majorIssue = { severity: 'major', topic: 't1', file: 'a.ts', description: 'd1', suggestion: 's1' };
   const { error } = await runPrIterate(makeSandbox(buildAgentStub({
@@ -361,10 +386,10 @@ test('[AC-4] fix-baseline#i・commit-ensure-status#i・commit-ensure#i・worktre
   if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
 
   for (const [label, command] of [
-    ['fix-baseline#1', 'porcelain-verdict baseline'],
-    ['commit-ensure-status#1', `porcelain-verdict check ${DIGEST}`],
-    ['commit-ensure#1', `porcelain-verdict check ${DIGEST}`],
-    ['worktree-dirty-check', `porcelain-verdict check ${DIGEST}`],
+    ['fix-baseline#1', '/plugin/libexec/porcelain-verdict baseline'],
+    ['commit-ensure-status#1', `/plugin/libexec/porcelain-verdict check ${DIGEST}`],
+    ['commit-ensure#1', `/plugin/libexec/porcelain-verdict check ${DIGEST}`],
+    ['worktree-dirty-check', `/plugin/libexec/porcelain-verdict check ${DIGEST}`],
   ]) {
     const call = agentCalls.find((c) => c.label === label);
     assert.ok(call, `${label} が dispatch されていない: ${agentCalls.map((c) => c.label).join(', ')}`);
@@ -389,8 +414,8 @@ test('[AC-7] commit-ensure#1 の手順 2 は `git commit -m` を bare 単文で�
   const prompt = agentCalls.find((c) => c.label === 'commit-ensure#1')?.prompt ?? '';
   const s2 = stepLine(prompt, 2);
   assert.ok(s2.includes('`git commit -m "fix(pr-5): commit leftover review fixes (iteration 1)"`'), `手順 2 に git commit -m の bare 単文が無い: ${s2}`);
-  assert.ok(s2.includes('`pr-push start /tmp/wt/.devflow-tmp/push-output.log`'), `手順 2 の push は pr-push で行う: ${s2}`);
-  assert.ok(/bare 単文（先頭トークンが porcelain-verdict・git・pr-push のいずれか/.test(prompt), `commit-ensure#1 の bare 単文の先頭トークンに git が無い: ${prompt.slice(0, 600)}`);
+  assert.ok(s2.includes('`/plugin/libexec/pr-push start /tmp/wt/.devflow-tmp/push-output.log`'), `手順 2 の push は pr-push で行う: ${s2}`);
+  assert.ok(prompt.includes('単文（先頭トークンが git か、手順に書いた porcelain-verdict・pr-push の絶対パス。'), `commit-ensure#1 の単文の先頭トークンに git が無い: ${prompt.slice(0, 600)}`);
   assert.doesNotMatch(prompt, /`git (?:[^`]* )?push[ `]/, 'commit-ensure#1 に git push がある');
 });
 
@@ -400,8 +425,8 @@ test('[AC-7] porcelain-verdict が起動する子プロセスは verify-snapshot
   const calls = cli.match(/\b(?:spawnSync|spawn|execFileSync|execFile|execSync|exec)\(/g) ?? [];
   assert.deepEqual(calls, ['spawnSync('], `子プロセスの起動は helper の 1 か所だけ: ${calls.join(', ')}`);
   assert.match(cli, /spawnSync\(cmd, args, \{[^}]*env: \{ \.\.\.process\.env, GIT_OPTIONAL_LOCKS: '0' \}/, 'helper が GIT_OPTIONAL_LOCKS=0 を付けていない');
-  const runCalls = [...cli.matchAll(/\brun\('([a-z-]+)', (\w+)\)/g)].map((m) => `${m[1]} ${m[2]}`);
-  assert.deepEqual(runCalls, ['git args', 'verify-snapshot SNAPSHOT_ARGS'], `helper に渡すコマンド: ${runCalls.join(' | ')}`);
+  const runCalls = [...cli.matchAll(/\brun\(('[a-z-]+'|[A-Z_]+), (\w+)\)/g)].map((m) => `${m[1].replaceAll("'", '')} ${m[2]}`);
+  assert.deepEqual(runCalls, ['git args', 'VERIFY_SNAPSHOT SNAPSHOT_ARGS'], `helper に渡すコマンド: ${runCalls.join(' | ')}`);
   // 引数は *_ARGS の定数だけ。作業ツリーは verify-snapshot の commit 経由で読み、git は HEAD と index・index と検証用の commit の
   // 差分（--cached。作業ツリーを読まない）・HEAD の sha（rev-parse）・追跡の有無（ls-tree）に限る
   const args = Object.fromEntries([...cli.matchAll(/^const (\w+_ARGS) = \[([^\]]*)\]/gm)].map((m) => [m[1], m[2]]));
@@ -410,7 +435,7 @@ test('[AC-7] porcelain-verdict が起動する子プロセスは verify-snapshot
   for (const name of ['STAGED_ARGS', 'UNSTAGED_ARGS']) assert.ok(args[name].includes("'--cached'"), `${name} が --cached でない（作業ツリーを読む）`);
   const gitCalls = [...cli.matchAll(/\bgit\(([^)]*)\)/g)].map((m) => m[1]);
   assert.deepEqual(gitCalls, ['STAGED_ARGS', '[...UNSTAGED_ARGS, commit]', 'HEAD_ARGS', '[...TREE_ARGS, head]'], `git の起動は *_ARGS の定数だけを渡す: ${gitCalls.join(' | ')}`);
-  for (const file of [join(here, '..', 'bin', 'porcelain-verdict'), join(here, '..', '_shared', 'scripts', 'porcelain-verdict.sh'), join(here, '..', '_shared', 'scripts', 'porcelain-verdict.mjs')]) {
+  for (const file of [join(here, '..', 'libexec', 'porcelain-verdict'), join(here, '..', '_shared', 'scripts', 'porcelain-verdict.sh'), join(here, '..', '_shared', 'scripts', 'porcelain-verdict.mjs')]) {
     assert.doesNotMatch(readFileSync(file, 'utf8'), /\bgit (?:add|commit|push)\b|\bgh\b/, `${file} が add・commit・push・gh を実行している`);
   }
 
@@ -427,12 +452,12 @@ test('[AC-7] porcelain-verdict が起動する子プロセスは verify-snapshot
     const sh = (cmd) => execFileSync('sh', ['-c', cmd], { cwd: repo, env, encoding: 'utf8' });
     const realGit = sh('command -v git').trim();
     writeFileSync(join(shim, 'git'), `#!/bin/sh\nprintf '%s %s\\n' "\${GIT_OPTIONAL_LOCKS-unset}" "$1" >> '${log}'\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
-    const realSnapshot = join(here, '..', 'bin', 'verify-snapshot');
+    const realSnapshot = join(here, '..', 'libexec', 'verify-snapshot');
     writeFileSync(join(shim, 'verify-snapshot'), `#!/bin/sh\nprintf 'verify-snapshot %s\\n' "$1" >> '${log}'\nPATH='${env.PATH}' exec '${realSnapshot}' "$@"\n`, { mode: 0o755 });
     sh('git init -q && git config user.name t && git config user.email t@example.com');
     writeFileSync(join(repo, 'fixed.txt'), 'before\n');
     sh('git add -A && git commit -q -m init');
-    const shimEnv = { ...env, PATH: `${shim}:${env.PATH}` };
+    const shimEnv = { ...env, PATH: `${shim}:${env.PATH}`, DEVFLOW_VERIFY_SNAPSHOT: join(shim, 'verify-snapshot') };
     delete shimEnv.GIT_OPTIONAL_LOCKS;
     const verdictCli = (...args) => JSON.parse(execFileSync('node', [join(here, '..', '_shared', 'scripts', 'porcelain-verdict.mjs'), ...args], { cwd: repo, env: shimEnv, encoding: 'utf8' }));
     const { baseline_digest: digest } = verdictCli('baseline');
@@ -448,7 +473,7 @@ test('[AC-7] porcelain-verdict が起動する子プロセスは verify-snapshot
 // ---- D12 (issue #875 / #1201): 手順 2 の add / commit を実 git で走らせる ----
 // 部分 checkout の worktree（取り出していないパスが ` D` で残る）で `git add -A` を走らせると、PR branch に
 // 全削除の commit が push される。worktree 全体（.）を stage すると、環境が置いた未追跡ファイルも PR に入る。
-// 一時 repo で bin/porcelain-verdict の baseline と check の stdout を fix-baseline#1 / commit-ensure-status#1 の応答にして
+// 一時 repo で libexec/porcelain-verdict の baseline と check の stdout を fix-baseline#1 / commit-ensure-status#1 の応答にして
 // workflow を回し、commit-ensure#1 の手順 2 の add / commit をそのままシェルで実行し、手順 3 の check で確かめる。
 
 /** commit-ensure#1 の prompt の手順 2 から add / commit を取り出す（スクリプトの baseline / check の stdout を応答に使う）。 */
@@ -463,7 +488,7 @@ async function commitEnsureStep2Cmds(baselineOut, statusOut) {
   assertNoCrash(error);
   if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
   const prompt = agentCalls.find((c) => c.label === 'commit-ensure#1')?.prompt ?? '';
-  assert.ok(prompt.includes(`\`porcelain-verdict check ${baselineOut.baseline_digest}\``), '手順 1 / 3 は基準線の digest で判定する');
+  assert.ok(prompt.includes(`\`/plugin/libexec/porcelain-verdict check ${baselineOut.baseline_digest}\``), '手順 1 / 3 は基準線の digest で判定する');
   const s2 = stepLine(prompt, 2);
   const cmds = [...s2.matchAll(/`(git (?:--literal-pathspecs add|commit)[^`]*)`/g)].map((m) => m[1]);
   assert.equal(cmds.length, 2, `手順 2 は add と commit を 1 つずつ持つべき: ${s2}`);
@@ -471,7 +496,7 @@ async function commitEnsureStep2Cmds(baselineOut, statusOut) {
 }
 
 /**
- * 一時 repo を作り、setup（fix の前の状態）→ `porcelain-verdict baseline` → fix（fix の変更）→ `porcelain-verdict check`
+ * 一時 repo を作り、setup（fix の前の状態）→ `/plugin/libexec/porcelain-verdict baseline` → fix（fix の変更）→ `/plugin/libexec/porcelain-verdict check`
  * の stdout から組み立てた手順 2 をシェルで実行し、実行後の HEAD・手順 3 の check・status（基準線ファイルを除く）・
  * probe に挙げた名前のファイルの有無を返す。
  */
@@ -669,7 +694,7 @@ for (const [name, baselineStub] of [
     if (error) assert.fail(`予期しない error: ${error.name}: ${error.message}`);
 
     const ensurePrompt = agentCalls.find((c) => c.label === 'commit-ensure#1')?.prompt ?? '';
-    assert.ok(stepLine(ensurePrompt, 1).includes('`porcelain-verdict check`'), `基準線なしの commit-ensure は digest を渡さない: ${stepLine(ensurePrompt, 1)}`);
+    assert.ok(stepLine(ensurePrompt, 1).includes('`/plugin/libexec/porcelain-verdict check`'), `基準線なしの commit-ensure は digest を渡さない: ${stepLine(ensurePrompt, 1)}`);
     assert.ok(!agentCalls.some((c) => c.label === 'commit-ensure-status#1'), '基準線を取れない round は回収の判定を読まない');
     assert.deepEqual(reviewers(agentCalls), ['review#1']);
     assert.equal(result?.status, 'fix_failed');
@@ -746,10 +771,10 @@ test('[D17][#1201 AC-5 / #1284 AC-8] 基準線の digest は fix-baseline の応
     assert.deepEqual(agentCalls.filter((c) => c.label.startsWith('fix-baseline#')).map((c) => c.label), ['fix-baseline#1', 'fix-baseline#2'], '基準線は fix ごとに取る');
     const promptOf = (label) => agentCalls.find((c) => c.label === label)?.prompt ?? '';
     for (const label of ['commit-ensure-status#1', 'commit-ensure#1']) {
-      assert.ok(promptOf(label).includes(`\`porcelain-verdict check ${D1}\``), `${label} は fix-baseline#1 の digest で判定する`);
+      assert.ok(promptOf(label).includes(`\`/plugin/libexec/porcelain-verdict check ${D1}\``), `${label} は fix-baseline#1 の digest で判定する`);
     }
     // 2 回目の基準線には前の round の残りが入りうる。終端は最初の基準線だけを使う
-    assert.ok(promptOf('worktree-dirty-check').includes(`\`porcelain-verdict check ${D1}\``), `worktree-dirty-check は最初の基準線の digest で判定する: ${promptOf('worktree-dirty-check').slice(0, 600)}`);
+    assert.ok(promptOf('worktree-dirty-check').includes(`\`/plugin/libexec/porcelain-verdict check ${D1}\``), `worktree-dirty-check は最初の基準線の digest で判定する: ${promptOf('worktree-dirty-check').slice(0, 600)}`);
     assert.ok(!agentCalls.some((c) => c.prompt.includes(FIXER)), 'fix agent の返り値の digest が prompt に渡った');
     return result;
   };

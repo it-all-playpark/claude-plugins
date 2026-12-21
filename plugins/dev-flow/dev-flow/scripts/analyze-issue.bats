@@ -2,9 +2,9 @@
 # Tests for dev-flow/scripts/analyze-issue.sh
 #
 # Strategy: shim out `gh` with a PATH-first stub. analyze-issue.sh fetches the issue itself
-# via `gh issue view <n> [--repo R] --json ...`; the stub records its argv to
-# a log file and prints the fixture JSON named by $GH_STUB_FIXTURE (or fails
-# with $GH_STUB_FAIL on stderr). Each test writes a fixture file and runs the
+# through gh-rest.sh (REST GETs via `gh api`); the stub records its argv to
+# a log file and answers each GET from the issue-view-shaped fixture JSON named by
+# $GH_STUB_FIXTURE (_lib/test-helpers/gh-rest-stub.sh; or fails with $GH_STUB_FAIL on stderr). Each test writes a fixture file and runs the
 # script through the `analyze <fixture> <args...>` helper below.
 #
 # Covers: breaking_keyword_scan determinism across all depths (minimal /
@@ -44,7 +44,7 @@ if [[ -n "\${GH_STUB_FAIL:-}" ]]; then
     echo "\$GH_STUB_FAIL" >&2
     exit 1
 fi
-cat "\$GH_STUB_FIXTURE"
+GH_STUB_LOG="" GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="\$GH_STUB_FIXTURE" exec bash "$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh" "\$@"
 EOF
     chmod +x "$STUB_DIR/gh"
     export PATH="$STUB_DIR:$PATH"
@@ -490,7 +490,7 @@ some code
 }
 
 # ===========================================================================
-# gh fetch contract (in-process `gh issue view`, no file relay)
+# gh fetch contract (in-process gh-rest.sh issue-view, no file relay)
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
@@ -511,28 +511,26 @@ some code
 #      --json field list (comments + author + updatedAt included: the comments
 #      guard, issue_author and issue_updated_at depend on them)
 # ---------------------------------------------------------------------------
-@test "gh stub receives issue number, --repo and the --json field list" {
+@test "the fetch is the issue GET and the comments GET of --repo" {
     FIXTURE="$FIXTURE_DIR/z2.json"
     make_fixture "$FIXTURE" "Add a button" "Just a UI tweak."
     run analyze "$FIXTURE" 32 --repo acme/skills --depth minimal
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.issue_number == 32 and .title == "Add a button"'
-    GH_LINE=$(grep "issue view" "$GH_LOG" || true)
-    [ "$GH_LINE" = "issue view 32 --repo acme/skills --json body,title,labels,assignees,milestone,state,comments,author,updatedAt" ]
-    # exactly one fetch per run
-    [ "$(wc -l < "$GH_LOG" | tr -d ' ')" -eq 1 ]
+    # exactly one fetch per run: the issue GET and its comments GET (REST, through gh-rest.sh)
+    [ "$(cat "$GH_LOG")" = "api repos/acme/skills/issues/32
+api repos/acme/skills/issues/32/comments?per_page=100&page=1" ]
 }
 
 # ---------------------------------------------------------------------------
 # (z3) --repo omitted -> gh resolves the repo from cwd; no --repo argv
 # ---------------------------------------------------------------------------
-@test "without --repo the gh invocation carries no --repo argument" {
+@test "without --repo the GETs use the repos/{owner}/{repo} placeholder" {
     FIXTURE="$FIXTURE_DIR/z3.json"
     make_fixture "$FIXTURE" "Add a button" "Just a UI tweak."
     run analyze "$FIXTURE" 33 --depth minimal
     [ "$status" -eq 0 ]
-    GH_LINE=$(grep "issue view" "$GH_LOG" || true)
-    [ "$GH_LINE" = "issue view 33 --json body,title,labels,assignees,milestone,state,comments,author,updatedAt" ]
+    [ "$(head -1 "$GH_LOG")" = 'api repos/{owner}/{repo}/issues/33' ]
 }
 
 # ---------------------------------------------------------------------------
@@ -546,7 +544,7 @@ some code
     run analyze "$FIXTURE" 34 --contract
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.contract == "t1" and .eligible == true and .issue_number == 34'
-    grep -q "^issue view 34 " "$GH_LOG"
+    grep -q "/issues/34$" "$GH_LOG"
 }
 
 @test "standard depth runs on the issue number alone (fetch inside the script)" {
@@ -555,7 +553,7 @@ some code
     run analyze "$FIXTURE" 35 --depth standard
     [ "$status" -eq 0 ]
     echo "$output" | jq -e '.issue_number == 35 and (.acceptance_criteria | length) == 1'
-    grep -q "^issue view 35 " "$GH_LOG"
+    grep -q "/issues/35$" "$GH_LOG"
 }
 
 # ---------------------------------------------------------------------------
@@ -564,10 +562,10 @@ some code
 @test "gh failure -> die_json with gh stderr in the error message" {
     FIXTURE="$FIXTURE_DIR/z5.json"
     make_fixture "$FIXTURE" "Add a button" "Just a UI tweak."
-    export GH_STUB_FAIL="GraphQL: Could not resolve to an Issue (repository.issue)"
+    export GH_STUB_FAIL="gh: Not Found (HTTP 404)"
     run analyze "$FIXTURE" 36 --repo acme/skills --contract
     [ "$status" -ne 0 ]
-    echo "$output" | jq -e '.status == "error" and (.error | contains("gh issue view 36")) and (.error | contains("Could not resolve to an Issue"))'
+    echo "$output" | jq -e '.status == "error" and (.error | contains("gh-rest issue-view 36")) and (.error | contains("Not Found (HTTP 404)"))'
 }
 
 # ===========================================================================
@@ -639,12 +637,12 @@ some code
 }
 
 # ---------------------------------------------------------------------------
-# (aa1b) contract mode always carries the raw signals prerun-analyze.sh routes to Jev
+# (aa1b) contract mode always carries the raw signals prerun-analyze.sh reads (comments for the implementer, compat signals)
 #        (issue #690): comments[] (author / author_association / created_at / body),
 #        issue_author, title_breaking_marker — independent of `eligible`.
 # ---------------------------------------------------------------------------
 @test "contract mode: comments[] / issue_author / title_breaking_marker are emitted (issue #690)" {
-    FIXTURE="$FIXTURE_DIR/contract-jev-signals.json"
+    FIXTURE="$FIXTURE_DIR/contract-judge-signals.json"
     make_fixture "$FIXTURE" "feat!: add button" "## Acceptance Criteria
 
 - [ ] item one" '[]' '[{"author":{"login":"alice"},"authorAssociation":"OWNER","createdAt":"2026-01-01T00:00:00Z","body":"訂正: 30 箇所"}]' "reporter"
@@ -653,7 +651,7 @@ some code
     echo "$output" | jq -e '.title_breaking_marker == true and .issue_author == "reporter"'
     echo "$output" | jq -e '.comments == [{"author":"alice","author_association":"OWNER","created_at":"2026-01-01T00:00:00Z","body":"訂正: 30 箇所"}]'
     # no bang / no comments / no author -> false / [] / ""
-    FIXTURE2="$FIXTURE_DIR/contract-jev-signals-empty.json"
+    FIXTURE2="$FIXTURE_DIR/contract-judge-signals-empty.json"
     make_fixture "$FIXTURE2" "feat: add button" "## Acceptance Criteria
 
 - [ ] item one"
@@ -664,7 +662,7 @@ some code
 
 # ---------------------------------------------------------------------------
 # (aa1c) contract mode carries the issue updatedAt as issue_updated_at (issue #728):
-#        prerun-analyze.sh compares it with the latest comment createdAt so Jev can
+#        prerun-analyze.sh compares it with the latest comment createdAt so the implementer can
 #        tell "issue was updated after the comment". Missing key -> "".
 # ---------------------------------------------------------------------------
 @test "contract mode: issue_updated_at mirrors gh updatedAt (missing -> \"\") (issue #728)" {
@@ -733,37 +731,36 @@ Just prose, no checkbox or numbered items here."
 }
 
 # ---------------------------------------------------------------------------
-# (aa11) fixture with no "comments" key at all -> fetch-contract violation,
+# (aa11) the comments GET fails -> the whole fetch fails (gh-rest.sh never
+#        emits an issue without the comments it was asked for),
 #        fails closed with a non-zero exit / error JSON rather than silently
 #        degrading to comment_count 0 (PR #578 review of #573/#578: a probe
 #        agent that drops "comments" from its `--json` field list must not be
 #        able to slip an eligible:true --contract result through with nothing
 #        to reconcile against the body).
 # ---------------------------------------------------------------------------
-@test "fixture without comments key -> exit non-zero, error" {
+@test "comments could not be read -> exit non-zero, error" {
     FIXTURE="$FIXTURE_DIR/contract-no-comments-key.json"
-    jq -n --arg title "feat: add button" --arg body "## Acceptance Criteria
+    make_fixture "$FIXTURE" "feat: add button" "## Acceptance Criteria
 
-- [ ] item one" \
-        '{title: $title, state: "open", body: $body, labels: [], assignees: [], milestone: null} | del(.comments)' \
-        > "$FIXTURE"
+- [ ] item one"
+    export GH_STUB_FAIL_PATH='/comments'
     run analyze "$FIXTURE" 43 --contract
     [ "$status" -ne 0 ]
     echo "$output" | jq -e '.status == "error" and (.error | contains("comments"))'
 }
 
 # ===========================================================================
-# author_association / issue_author passthrough for comment_overrides trust
-# gating (PR #578 review round 2 of #573's contract)
+# author_association / issue_author passthrough. prerun-analyze.sh decides
+# which commenters to trust; this script only passes the values on.
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
 # (ac1) standard depth: comments[].author_association is passed through
 #       verbatim from gh's authorAssociation (transparent passthrough, not a
-#       decision made by this script — the adoption decision itself lives in
-#       dev-flow.js's analyzePrompt). Mixed trust levels in one issue must
-#       each retain their own association so the consuming LLM can restrict
-#       comment_overrides adoption per-comment.
+#       decision made by this script). Mixed trust levels in one issue must
+#       each retain their own association so prerun-analyze.sh can judge
+#       each comment on its own.
 # ---------------------------------------------------------------------------
 @test "standard depth: comments[].author_association passed through verbatim" {
     FIXTURE="$FIXTURE_DIR/standard-comments-association.json"
@@ -789,8 +786,7 @@ Just prose, no checkbox or numbered items here."
 
 # ---------------------------------------------------------------------------
 # (ac3) minimal depth: issue_author reflects the issue reporter's login
-#       (gh's author.login), used downstream to scope comment_overrides
-#       adoption to the issue reporter or OWNER/MEMBER/COLLABORATOR.
+#       (gh's author.login).
 # ---------------------------------------------------------------------------
 @test "minimal depth: issue_author reflects issue reporter login" {
     FIXTURE="$FIXTURE_DIR/minimal-issue-author.json"

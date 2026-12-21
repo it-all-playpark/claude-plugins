@@ -2,8 +2,9 @@
 # Tests for _shared/scripts/merge-tier-facts.sh (issue #637 / #1311)
 #
 # Strategy: mktemp -d の隔離 git fixture repo (base branch + feature commit) を worktree として
-# 扱う。merge-tier-facts.sh は読み取り専用の `gh pr view` を 1 回だけ自分で実行するので、PATH 先頭の
-# gh スタブ (受けた argv を GH_STUB_LOG に 1 行ずつ記録し、GH_STUB_RESPONSE の fixture JSON を返す。
+# 扱う。merge-tier-facts.sh は読み取り専用の snapshot (gh-rest.sh の pr-view。`gh api` の GET) を 1 枚だけ自分で取るので、PATH 先頭の
+# gh スタブ (受けた argv を GH_STUB_LOG に 1 行ずつ記録し、GH_STUB_RESPONSE の pr view 形の fixture JSON から
+# _lib/test-helpers/gh-rest-stub.sh が各 GET の応答を作る。
 # GH_STUB_EXIT を設定すると stderr に GH_STUB_STDERR を出してその exit code で落ちる) で応答を差し替える。
 # サブ結果 (diffhash/risk/changed/pr/checks/closes) の独立性 —— 1 つの失敗が他へ波及しない —— を、
 # gh の失敗・応答の形・git object 不在・引数不正で個別に誘発して検証する。
@@ -11,7 +12,6 @@
 setup() {
     SCRIPT="$(cd "$(dirname "$BATS_TEST_FILENAME")" && pwd)/merge-tier-facts.sh"
     PLUGIN_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-    CORE_BIN_DIR="$PLUGIN_ROOT/../playpark-core/bin"
 
     REPO="$(mktemp -d)"
     git -C "$REPO" init -q -b main
@@ -34,19 +34,20 @@ setup() {
     STUB_BIN="$(mktemp -d)"
     export GH_STUB_LOG="$STUB_BIN/gh-argv.log"
     export GH_STUB_RESPONSE="$STUB_BIN/gh-response.json"
+    export GH_REST_STUB="$PLUGIN_ROOT/_lib/test-helpers/gh-rest-stub.sh"
     cat > "$STUB_BIN/gh" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >> "$GH_STUB_LOG"
 if [[ -n "${GH_STUB_EXIT:-}" ]]; then
+    printf '%s\n' "$*" >> "$GH_STUB_LOG"
     printf '%s\n' "${GH_STUB_STDERR:-}" >&2
     exit "$GH_STUB_EXIT"
 fi
-cat "$GH_STUB_RESPONSE"
+GH_STUB_EXIT=0 GH_STUB_STDERR="" GH_STUB_STDOUT="$GH_STUB_RESPONSE" exec bash "$GH_REST_STUB" "$@"
 EOF
     chmod +x "$STUB_BIN/gh"
     write_response "$(printf 'Summary\n\nCloses #824\n')"
     ORIG_PATH="$PATH"
-    PATH="$STUB_BIN:$CORE_BIN_DIR:$PATH"
+    PATH="$STUB_BIN:$PATH"
 }
 
 teardown() {
@@ -55,7 +56,7 @@ teardown() {
     unset GH_STUB_EXIT GH_STUB_STDERR
 }
 
-# write_response <body> [<rollup JSON>] [<headRefOid>]: gh pr view の応答 fixture を書く
+# write_response <body> [<rollup JSON>] [<headRefOid>]: pr view 形の応答 fixture を書く（スタブが REST の応答に写す）
 write_response() {
     jq -nc --arg body "$1" --argjson rollup "${2:-$CHECKS_JSON}" --arg sha "${3:-$HEAD_SHA}" \
         '{mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: $sha, statusCheckRollup: $rollup, body: $body}' \
@@ -67,13 +68,13 @@ run_facts() {
 }
 
 gh_call_count() {
-    if [[ -f "$GH_STUB_LOG" ]]; then wc -l < "$GH_STUB_LOG" | tr -d ' '; else echo 0; fi
+    if [[ -f "$GH_STUB_LOG" ]]; then grep -cE '/pulls/[0-9]+$' "$GH_STUB_LOG" || true; else echo 0; fi
 }
 
 # ---------------------------------------------------------------------------
 # (a) 全経路正常 -> 全サブ結果 ok:true、値が各 git/gh 結果と一致。gh はちょうど 1 回
 # ---------------------------------------------------------------------------
-@test "正常系 -> 全サブ結果 ok:true で各値が一致し、gh は pr view 42 --repo acme/skills --json で 1 回だけ呼ばれる" {
+@test "正常系 -> 全サブ結果 ok:true で各値が一致し、snapshot は repos/acme/skills の GET で 1 枚だけ取る" {
     run_facts
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e --arg tree "$HEAD_TREE" --arg sha "$HEAD_SHA" '
@@ -86,13 +87,16 @@ gh_call_count() {
         (.epoch | type) == "number"
     '
     [ "$(gh_call_count)" = "1" ]
-    [ "$(cat "$GH_STUB_LOG")" = "pr view 42 --repo acme/skills --json mergeable,mergeStateStatus,headRefOid,statusCheckRollup,body" ]
+    [ "$(cat "$GH_STUB_LOG")" = "api repos/acme/skills/pulls/42
+api repos/acme/skills/commits/$HEAD_SHA/check-runs?per_page=100&page=1
+api repos/acme/skills/commits/$HEAD_SHA/status?per_page=100&page=1
+api repos/acme/skills/actions/runs?head_sha=$HEAD_SHA&per_page=100&page=1" ]
 }
 
-@test "--repo 省略 -> gh の argv に --repo を付けない" {
+@test "--repo 省略 -> GET は repos/{owner}/{repo} の placeholder を使う" {
     run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue 824
     [ "$status" -eq 0 ]
-    [ "$(cat "$GH_STUB_LOG")" = "pr view 42 --json mergeable,mergeStateStatus,headRefOid,statusCheckRollup,body" ]
+    [ "$(head -1 "$GH_STUB_LOG")" = 'api repos/{owner}/{repo}/pulls/42' ]
 }
 
 # ---------------------------------------------------------------------------
@@ -126,19 +130,18 @@ gh_call_count() {
     printf '%s\n' "$output" | jq -e '.closes == {ok: true, value: {present: true}}'
 }
 
-@test "body が null (文字列でない) -> closes だけ ok:false (Closes 欠落と区別する)" {
+@test "本文が空の PR (REST の body は null) -> 本文は空文字として読み closes は present:false" {
     jq -nc --arg sha "$HEAD_SHA" --argjson rollup "$CHECKS_JSON" \
         '{mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: $sha, statusCheckRollup: $rollup, body: null}' > "$GH_STUB_RESPONSE"
     run_facts
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
-        .closes.ok == false and .closes.value == null and (.closes.error | test("body is not a string")) and
-        .pr.ok == true and .checks.ok == true
+        .closes == {ok: true, value: {present: false}} and .pr.ok == true and .checks.ok == true
     '
 }
 
 # ---------------------------------------------------------------------------
-# (d) gh pr view 失敗 -> pr/checks/closes だけ ok:false、ローカル git 系 3 つは ok:true
+# (d) snapshot の取得失敗 -> pr/checks/closes だけ ok:false、ローカル git 系 3 つは ok:true
 # ---------------------------------------------------------------------------
 @test "gh が非 0 exit -> pr/checks/closes だけ ok:false で error に stderr の先頭、diffhash/risk/changed は ok:true" {
     export GH_STUB_EXIT=1 GH_STUB_STDERR="HTTP 401: Bad credentials (https://api.github.com/graphql)"
@@ -153,12 +156,12 @@ gh_call_count() {
     [ "$(gh_call_count)" = "1" ]
 }
 
-@test "gh の stdout が JSON object でない -> pr/checks/closes だけ ok:false" {
+@test "GET の stdout が JSON object でない -> pr/checks/closes だけ ok:false" {
     printf 'not json\n' > "$GH_STUB_RESPONSE"
     run_facts
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
-        .pr.ok == false and (.pr.error | test("not a JSON object")) and
+        .pr.ok == false and (.pr.error | test("unexpected shape")) and
         .checks.ok == false and .closes.ok == false and
         .diffhash.ok == true and .risk.ok == true and .changed.ok == true
     '
@@ -181,19 +184,14 @@ gh_call_count() {
     printf '%s\n' "$output" | jq -e '.checks == {ok: true, value: {checks: []}}'
 }
 
-@test "rollup が配列でない / statusCheckRollup キーが無い -> checks だけ ok:false" {
+@test "check-runs の応答が check の配列でない -> snapshot 全体が失敗し pr/checks/closes が ok:false (読めた分だけで判定しない)" {
     write_response "Closes #824" '{}'
     run_facts
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
-        .checks.ok == false and (.checks.error | test("statusCheckRollup")) and
-        .pr.ok == true and .closes.ok == true and .diffhash.ok == true
+        .checks.ok == false and (.checks.error | test("check-runs")) and
+        .pr.ok == false and .closes.ok == false and .diffhash.ok == true and .risk.ok == true and .changed.ok == true
     '
-
-    jq -nc --arg sha "$HEAD_SHA" '{mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", headRefOid: $sha, body: "Closes #824"}' > "$GH_STUB_RESPONSE"
-    run_facts
-    [ "$status" -eq 0 ]
-    printf '%s\n' "$output" | jq -e '.checks.ok == false and .pr.ok == true and .closes.ok == true'
 }
 
 # ---------------------------------------------------------------------------
@@ -247,19 +245,27 @@ gh_call_count() {
 #     失敗する stub と差し替える
 # ---------------------------------------------------------------------------
 make_stub_scripts_dir() {
-    STUB_SCRIPTS="$(mktemp -d)"
+    # script は common.sh を自分の場所からの相対（../../_lib/core/）で読むので、plugin と同じ配置で複製する
+    STUB_ROOT="$(mktemp -d)"
+    STUB_SCRIPTS="$STUB_ROOT/_shared/scripts"
+    mkdir -p "$STUB_SCRIPTS" "$STUB_ROOT/_lib"
+    cp -R "$PLUGIN_ROOT/_lib/core" "$STUB_ROOT/_lib/core"
+    # 複製した worktree-diff-hash.sh は libexec/ を自分の場所から引けないので、本物の verify-snapshot を渡す
+    export DEVFLOW_VERIFY_SNAPSHOT="$PLUGIN_ROOT/libexec/verify-snapshot"
     cp "$SCRIPT" "$STUB_SCRIPTS/merge-tier-facts.sh"
     cp "$(dirname "$SCRIPT")/worktree-diff-hash.sh" "$STUB_SCRIPTS/worktree-diff-hash.sh"
     cp "$(dirname "$SCRIPT")/diff-risk-classify.sh" "$STUB_SCRIPTS/diff-risk-classify.sh"
     cp "$(dirname "$SCRIPT")/ci-rollup.jq" "$STUB_SCRIPTS/ci-rollup.jq"
     cp "$(dirname "$SCRIPT")/pr-closes.jq" "$STUB_SCRIPTS/pr-closes.jq"
+    cp "$(dirname "$SCRIPT")/gh-rest.sh" "$STUB_SCRIPTS/gh-rest.sh"
+    cp "$(dirname "$SCRIPT")/gh-stdout.sh" "$STUB_SCRIPTS/gh-stdout.sh"
 }
 
 @test "worktree-diff-hash.sh 失敗 -> diffhash.error に stderr の先頭が入り、他サブ結果は ok:true" {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\necho "fatal: Unable to create index.lock: Operation not permitted" >&2\nexit 128\n' > "$STUB_SCRIPTS/worktree-diff-hash.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .diffhash.ok == false and .diffhash.value == null and
@@ -272,7 +278,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\nprintf "%%0400d" 0 | tr 0 x >&2\nexit 1\n' > "$STUB_SCRIPTS/worktree-diff-hash.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     expected="worktree-diff-hash.sh failed (exit 1): $(printf '%0300d' 0 | tr 0 x)"
     printf '%s\n' "$output" | jq -e --arg e "$expected" '.diffhash.ok == false and .diffhash.error == $e'
@@ -282,7 +288,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\nexit 3\n' > "$STUB_SCRIPTS/worktree-diff-hash.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '.diffhash.ok == false and .diffhash.error == "worktree-diff-hash.sh failed (exit 3)"'
 }
@@ -291,7 +297,7 @@ make_stub_scripts_dir() {
     make_stub_scripts_dir
     printf '#!/usr/bin/env bash\necho "fatal: bad revision" >&2\nexit 2\n' > "$STUB_SCRIPTS/diff-risk-classify.sh"
     run bash "$STUB_SCRIPTS/merge-tier-facts.sh" --worktree "$REPO" --base origin/main --pr 42 --issue 824
-    rm -rf "$STUB_SCRIPTS"
+    rm -rf "$STUB_ROOT"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '
         .risk.ok == false and
@@ -378,7 +384,7 @@ make_stub_scripts_dir() {
         real="$(/usr/bin/which -a "$c" 2>/dev/null | head -1)"
         [[ -n "$real" ]] && ln -s "$real" "$NO_JQ_BIN/$c"
     done
-    PATH="$NO_JQ_BIN:$STUB_BIN:$CORE_BIN_DIR" run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue 824
+    PATH="$NO_JQ_BIN:$STUB_BIN" run bash "$SCRIPT" --worktree "$REPO" --base origin/main --pr 42 --issue 824
     rm -rf "$NO_JQ_BIN"
     [ "$status" -eq 0 ]
     [[ "$output" == *'"risk":{"ok":false,"value":null,"error":"jq_not_installed"}'* ]]
@@ -389,7 +395,7 @@ make_stub_scripts_dir() {
 # (l) bin/ launcher (bare 名) から同一結果が得られる
 # ---------------------------------------------------------------------------
 @test "bin/merge-tier-facts launcher 経由でも同一の JSON を返す" {
-    run "$PLUGIN_ROOT/bin/merge-tier-facts" --worktree "$REPO" --base origin/main --pr 42 --repo acme/skills --issue 824
+    run "$PLUGIN_ROOT/libexec/merge-tier-facts" --worktree "$REPO" --base origin/main --pr 42 --repo acme/skills --issue 824
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e --arg tree "$HEAD_TREE" '.diffhash.value.hash == $tree and .pr.ok == true and .closes.value.present == true'
 }

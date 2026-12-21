@@ -162,81 +162,19 @@ test('[devflow-skill-wrapper] needs_clarification 節に clarify_questions の�
 });
 
 // (m) issue #868: deps install は prerun（repo の任意コードを実行しない）の子ではなく、wrapper が別の Bash 呼び出しで
-//     `ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` として回し、その stdout を setup に渡す。
+//     `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <worktree>/.devflow-tmp/prerun-setup.json` として回し、その stdout を setup に渡す。
 //     needs_clarification の再起動でも同じ段を通す（prerun 出力は deps / epoch_end を持たない）。
 test('[devflow-skill-wrapper] deps install は手順4 の別 Bash 呼び出し（ensure-worktree-deps --setup）で回し、その stdout を setup に渡す', () => {
-  const cmd = 'ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json';
+  const cmd = '${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json';
   const step4 = src.slice(src.indexOf('4. **deps install**'), src.indexOf('5. **Workflow 起動**'));
   assert.ok(step4.includes(cmd), `dev-flow/SKILL.md 手順4 に \`${cmd}\` が無い`);
   assert.ok(step4.includes('別の'), 'dev-flow/SKILL.md 手順4 に「手順2 とは別の Bash 呼び出し」の指示が無い');
   const step5 = src.slice(src.indexOf('5. **Workflow 起動**'));
   assert.ok(step5.includes('setup: <手順4の'), 'dev-flow/SKILL.md 手順5 の setup が手順4 の stdout になっていない');
   const section = src.slice(src.indexOf('## needs_clarification'));
-  assert.ok(section.includes('ensure-worktree-deps --setup'), 'needs_clarification 節の再起動手順に deps 段（手順4）が無い');
+  assert.ok(section.includes('${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup'), 'needs_clarification 節の再起動手順に deps 段（手順4）が無い');
 });
 
-// (n) issue #898: Jev の要否・効かないときの挙動・設定方法を、作者環境（jev-broker / Keychain）に依らず書く。
-//     設定は作者の jev-classify の経路選択順（AI_GATEWAY_API_KEY → JEV_BROKER_SOCKET → Keychain service）に揃え、
-//     AI_GATEWAY_API_KEY を第一の方法に、jev-broker は任意と明記する。クライアントは plugin に同梱しないので、
-//     インターフェースの理由の先頭語は prerun-analyze.sh が見出しを付け分ける先頭語と一致させる。
-//     issue #1300: 第三者が jev-classify を自作するための仕様で wrapper の preflight の判断には関わらないので、
-//     起動ごとに全文が読まれる SKILL.md ではなく references/jev.md に置く。
-const analyzeSrc = readFileSync(join(repoRoot, 'dev-flow/scripts/prerun-analyze.sh'), 'utf8');
-const reasonPrefixes = [...analyzeSrc.matchAll(/^\s+"([a-zA-Z ]+)"\*\) label=/gm)].map((m) => m[1]).filter((p) => p !== 'not installed');
-
-test('[devflow-skill-wrapper] references/jev.md に要否・効かないときの needs_clarification・AI_GATEWAY_API_KEY 第一の設定方法を書く', () => {
-  const section = readFileSync(join(repoRoot, 'dev-flow/references/jev.md'), 'utf8');
-  for (const s of ['必須ではない', 'needs_clarification', 'DEVFLOW_JEV_DISABLE=1', 'jev-broker（**任意**）']) {
-    assert.ok(section.includes(s), `references/jev.md に '${s}' が無い`);
-  }
-  const order = ['AI_GATEWAY_API_KEY', 'JEV_BROKER_SOCKET', 'vercel-ai-gateway'].map((s) => section.indexOf(s));
-  assert.ok(order.every((i) => i >= 0), `references/jev.md に設定経路の名前が欠けている: ${JSON.stringify(order)}`);
-  assert.ok(order[0] < order[1] && order[1] < order[2], 'references/jev.md の設定方法が AI_GATEWAY_API_KEY → broker → Keychain の順になっていない');
-  assert.ok(reasonPrefixes.length >= 8, `prerun-analyze.sh から理由の先頭語を読めない: ${JSON.stringify(reasonPrefixes)}`);
-  for (const p of reasonPrefixes) {
-    assert.ok(section.includes(`\`${p}\``), `references/jev.md のインターフェースに理由の先頭語 '${p}' が無い（prerun-analyze.sh とずれている）`);
-  }
-  // 第三者が jev-classify を自作できるよう、questions / answers の形も prerun-analyze.sh が実際に送る・読むものと揃える
-  const readKeys = [...analyzeSrc.matchAll(/\.answers\.(\w+)\.(\w+)/g)].map((m) => [m[1], m[2]]);
-  assert.ok(readKeys.length >= 3, `prerun-analyze.sh から読む answers のキーを取れない: ${JSON.stringify(readKeys)}`);
-  for (const [id, field] of readKeys) {
-    assert.ok(section.includes(`\`${id}\``), `references/jev.md に質問 id '${id}' が無い（prerun-analyze.sh とずれている）`);
-    assert.ok(section.includes(`"${field}"`), `references/jev.md に応答のキー '${field}' が無い（prerun-analyze.sh とずれている）`);
-  }
-  const qTypes = new Set([...analyzeSrc.matchAll(/"type":"(\w+)"|type: "(\w+)"/g)].map((m) => m[1] ?? m[2]));
-  assert.ok(qTypes.size >= 2, `prerun-analyze.sh から質問の型を取れない: ${JSON.stringify([...qTypes])}`);
-  for (const t of qTypes) {
-    assert.ok(section.includes(`"type":"${t}"`), `references/jev.md に質問の型 '${t}' が無い（prerun-analyze.sh とずれている）`);
-  }
-  const choices = Object.keys(JSON.parse(analyzeSrc.match(/COMMENT_Q='(.*)'$/m)[1]).kind.criteria);
-  for (const c of choices) {
-    assert.ok(section.includes(`\`${c}\``), `references/jev.md に選択肢 '${c}' が無い（prerun-analyze.sh とずれている）`);
-  }
-});
-
-// (o) issue #1300: Jev の仕様は references/jev.md の 1 か所に置き、SKILL.md には写さない（写しは prerun-analyze.sh とずれる）。
-test('[devflow-skill-wrapper] SKILL.md は Jev 節を持たず、jev-classify のインターフェースを写さない', () => {
-  assert.ok(!src.includes('## Jev'), 'dev-flow/SKILL.md に `## Jev` 見出しが残っている（references/jev.md に置く）');
-  assert.ok(reasonPrefixes.length >= 8, `prerun-analyze.sh から理由の先頭語を読めない: ${JSON.stringify(reasonPrefixes)}`);
-  for (const s of ['JEV_BROKER_SOCKET', 'vercel-ai-gateway', ...reasonPrefixes.map((p) => `\`${p}\``)]) {
-    assert.ok(!src.includes(s), `dev-flow/SKILL.md に Jev のインターフェース・鍵設定の '${s}' が残っている（references/jev.md に置く）`);
-  }
-});
-
-// (p) issue #1300: Jev 判定が行われなかったときの wrapper の行動規則は手順 2 に残し、仕様は references/jev.md を指す。
-test('[devflow-skill-wrapper] 手順 2 は Jev 不使用時に鍵の取得経路を探さない規則を持ち、references/jev.md を指す', () => {
-  const step2 = src.slice(src.indexOf('2. **prerun 実行**'), src.indexOf('2b.'));
-  for (const s of ['鍵の取得経路を探さず', 'Keychain のロック解除を試しても直らない', 'references/jev.md']) {
-    assert.ok(step2.includes(s), `dev-flow/SKILL.md 手順 2 に '${s}' が無い`);
-  }
-  assert.ok(!step2.includes('「Jev（issue analyze の意味判定）」節'), 'dev-flow/SKILL.md 手順 2 が消えた「Jev（issue analyze の意味判定）」節を指している');
-});
-
-// (q) issue #1300: prerun-analyze.sh の冒頭コメントは jev-classify のインターフェースの所在として references/jev.md を指す。
-test('[devflow-skill-wrapper] prerun-analyze.sh は jev-classify のインターフェースの所在として references/jev.md を指す', () => {
-  assert.ok(analyzeSrc.includes('references/jev.md'), 'prerun-analyze.sh が references/jev.md を指していない');
-  assert.ok(!analyzeSrc.includes('SKILL.md の Jev 節'), 'prerun-analyze.sh が消えた「SKILL.md の Jev 節」を指している');
-});
 
 // (j) args.base を渡す旧形式が残存していない（base は dev-flow-prerun が解決する）
 test('[devflow-skill-wrapper] Workflow args に旧形式 base を渡さない', () => {
@@ -247,16 +185,16 @@ test('[devflow-skill-wrapper] Workflow args に旧形式 base を渡さない', 
 });
 
 // (l) PR phase 失敗（issue #823）: run は throw せず error_category=pr_phase_failed で返る。wrapper は返り値の
-//     issue_comment を Write で .devflow-tmp に保存し、top-level の bare `gh issue comment --body-file` で issue に投稿する。
+//     issue_comment を Write で .devflow-tmp に保存し、top-level の bare `gh api -X POST …/issues/<issue>/comments -F body=@<file>` で issue に投稿する。
 //     回収コマンドは .devflow-tmp に保存済みの commit message / PR body を使い、wrapper は push / PR 作成を再試行しない。
-test('[devflow-skill-wrapper] PR phase 失敗（pr_phase_failed）は issue_comment を bare gh issue comment で issue に投稿し、push / PR 作成を再試行しない', () => {
+test('[devflow-skill-wrapper] PR phase 失敗（pr_phase_failed）は issue_comment を bare gh api の POST で issue に投稿し、push / PR 作成を再試行しない', () => {
   const start = src.indexOf('## PR phase 失敗の扱い');
   assert.ok(start >= 0, 'dev-flow/SKILL.md に `## PR phase 失敗の扱い` 節が無い');
   const section = src.slice(start, src.indexOf('\n## ', start + 1));
   for (const s of [
     'pr_phase_failed', 'issue_comment', 'Write tool', '.devflow-tmp/pr-phase-failure-comment.md',
-    'bare 単文 `gh issue comment <issue> --repo <repo> --body-file', 'committed', 'failed_step',
-    'git push origin HEAD', 'gh pr create --draft --body-file .devflow-tmp/pr-body.md', '/pr-iterate <N>',
+    'bare 単文 `gh api -X POST repos/<repo>/issues/<issue>/comments -F body=@', 'committed', 'failed_step',
+    'git push origin HEAD', '-F draft=true -F body=@.devflow-tmp/pr-body.md', '/pr-iterate <N>',
     '.devflow-tmp/commit-msg.txt', '再生成しない', '再試行せず',
   ]) {
     assert.ok(section.includes(s), `dev-flow/SKILL.md「PR phase 失敗の扱い」節に '${s}' が無い`);

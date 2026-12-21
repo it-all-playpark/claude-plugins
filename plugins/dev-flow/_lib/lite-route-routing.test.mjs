@@ -313,7 +313,7 @@ test('[lite-route][E] ci-check-lite prompt が check-ci --pr を使い --checks-
 
   const ciLiteCall = calls.find((c) => c.label === 'ci-check-lite');
   assert.ok(ciLiteCall, "label 'ci-check-lite' の call が見つからない");
-  assert.ok(ciLiteCall.prompt.split('\n').at(-1).startsWith('check-ci --pr '), 'ci-check-lite prompt の最終行は check-ci --pr の単文であるべき');
+  assert.ok(ciLiteCall.prompt.split('\n').at(-1).startsWith('/plugin/libexec/check-ci --pr '), 'ci-check-lite prompt の最終行は check-ci --pr の単文であるべき');
   assert.ok(!ciLiteCall.prompt.includes('--checks-data'), 'ci-check-lite prompt に旧 --checks-data が残っているべきでない');
   assert.ok(!ciLiteCall.prompt.includes('--checks-json'), 'ci-check-lite prompt に旧 --checks-json が残っているべきでない');
   assert.ok(!ciLiteCall.prompt.includes('$TMPDIR/ci-checks'), 'ci-check-lite prompt に $TMPDIR/ci-checks への言及が残っているべきでない');
@@ -369,7 +369,7 @@ test('[lite-route][F] 対象判定は merge-base 基準（origin/<base> と作�
   const scope = calls.find((c) => c.label === 'security-scope');
   assert.ok(scope, 'Diff triage で security-scope が呼ばれていない');
   assert.equal(scope.agentType, 'dev-flow:dev-runner-haiku-ro');
-  assert.ok(scope.prompt.endsWith('\nsecurity-review-scope /tmp/wt origin/main --working-tree'), `merge-base 基準の判定になっていない:\n${scope.prompt}`);
+  assert.ok(scope.prompt.endsWith('\n/plugin/libexec/security-review-scope /tmp/wt origin/main --working-tree'), `merge-base 基準の判定になっていない:\n${scope.prompt}`);
   assert.equal(calls.filter((c) => c.label === 'pr-review-lite').length, 1, '対象外なら lite に入る');
   assert.equal(workflowCalls.length, 0);
 });

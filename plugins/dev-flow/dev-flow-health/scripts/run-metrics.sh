@@ -50,7 +50,7 @@
 #                   pr_outcome は貯めない（時間で変わるので、読むたびに --pr-outcomes で引く）
 #   --from-log      走査せず、--append-to で貯めた JSONL から窓に入る run を読む（transcript が消えた後の集計用）。
 #                   list_price_usd は貯めた token から今の単価表で計算し直す
-#   --pr-outcomes   HOLD の dev-flow run の PR を `gh pr view` で 1 回ずつ引き、その後 commit が足されたか・merge されたかを足す。
+#   --pr-outcomes   HOLD の dev-flow run の PR を gh-rest.sh の pr-view（REST の GET）で 1 回ずつ引き、その後 commit が足されたか・merge されたかを足す。
 #                   通信するので既定では行わない。gh の失敗はその run の pr_outcome を null にするだけで続ける
 #
 # 出力: stdout に JSON 1 つ {generated_at, window, source, prices_as_of, runs, summary, scan}。
@@ -413,14 +413,14 @@ if [[ -n "$APPEND_TO" ]]; then
 fi
 
 # --- HOLD の run の PR のその後（opt-in） -------------------------------------------
-# run ごとに `gh pr view` を 1 回。repo は OWNER/NAME の形、PR は数値だけを渡す（実行記録の値をそのままコマンドに入れない）。
+# run ごとに PR の snapshot（_shared/scripts/gh-rest.sh の pr-view。REST の GET だけ）を 1 枚。repo は OWNER/NAME の形、PR は数値だけを渡す（実行記録の値をそのままコマンドに入れない）。
 # gh の stdin は閉じる — 開いたままだと、ループが読んでいる残りの行を gh が読みうる
 if [[ "$PR_OUTCOMES" == "true" && -n "$ROWS" ]]; then
     : > "$TMP/outcomes.jsonl"
     while IFS=$'\t' read -r run_id repo pr ended_at; do
         [[ -n "$run_id" ]] || continue
         outcome='null'
-        if view="$(gh pr view "$pr" --repo "$repo" --json state,mergedAt,commits 2>/dev/null < /dev/null)"; then
+        if view="$(bash "$SCRIPT_DIR/../../_shared/scripts/gh-rest.sh" pr-view "$pr" --repo "$repo" --json state,mergedAt,commits 2>/dev/null < /dev/null)"; then
             outcome="$(printf '%s' "$view" | jq -c --arg ended "$ended_at" '
                 {state: (.state | if type == "string" and test("^[A-Z_]{1,20}$") then . else null end),
                  merged_at: (.mergedAt | if type == "string" and test("^[0-9TZ:.+-]{1,40}$") then . else null end),

@@ -53,7 +53,7 @@ const exempt = ({ prompt }) => securityScopeResponse({ target: false, head: secu
 const target = ({ prompt }) => securityScopeResponse({ target: true, head: securityScopeHeadOf(prompt) });
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
-async function run({ overrides = {}, args = '5' } = {}) {
+async function run({ overrides = {}, args = { pr: 5 } } = {}) {
   const { ctx, calls, logs } = makePrIterateSandbox({ overrides, args });
   const { result, error } = await runWorkflowCapture(prIterateSrc, ctx, '.claude/workflows/pr-iterate.js');
   assertNoCrash(error, 'security-review');
@@ -61,8 +61,8 @@ async function run({ overrides = {}, args = '5' } = {}) {
   return { result, calls, logs };
 }
 const labelsOf = (calls, prefix) => calls.filter((c) => c.label.startsWith(prefix)).map((c) => c.label);
-// GitHub の PR の sha を取り（pr-head）、fetch して、その sha で scope を取る中継の 3 本（round 1 の前は #0、round i は #i）
-const scopeTrio = (n) => [`security-pr-head#${n}`, `security-pr-fetch#${n}`, `security-scope#${n}`];
+// GitHub の PR の sha を取り（pr-head・pr-base）、fetch して、その sha で scope を取る中継の 4 本（round 1 の前は #0、round i は #i）
+const scopeRelays = (n) => [`security-pr-head#${n}`, `security-pr-base#${n}`, `security-pr-fetch#${n}`, `security-scope#${n}`];
 // round 1 の前の判定（security-scope#0）を対象外にする override（head は prompt の GitHub の PR head を写す）
 const EXEMPT0 = { 'security-scope#0': exempt };
 const summaryOf = (calls) => {
@@ -78,7 +78,7 @@ const NESTED_DEVFLOW = { ...NESTED_A, caller: 'dev-flow' };
 
 test('[security-review][A] security-scope#0 が対象の単体起動は、round 1 の前と round 1 の判定を中継で取って security-reviewer を spawn し、clear で lgtm', async () => {
   const { result, calls } = await run();
-  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-review#1']);
+  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1), 'security-review#1']);
   assert.equal(calls.find((c) => c.label === 'security-review#1').agentType, 'dev-flow:security-reviewer');
   assert.equal(result.status, 'lgtm');
   assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0, codex_fallback: 0 });
@@ -86,7 +86,7 @@ test('[security-review][A] security-scope#0 が対象の単体起動は、round 
 
 test('[security-review][A] security-scope#0 も LGTM 前の判定も対象外なら security-reviewer を spawn せず lgtm（対象外を返り値に出す）', async () => {
   const { result, calls } = await run({ overrides: { ...EXEMPT0, 'security-scope#1': exempt } });
-  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1)]);
+  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1)]);
   assert.equal(result.status, 'lgtm');
   assert.equal(result.security_review.status, 'not_target');
   assert.ok(summaryOf(calls).includes('**Security review**: 対象外'), '終端サマリーに対象外の行が無い');
@@ -94,7 +94,7 @@ test('[security-review][A] security-scope#0 も LGTM 前の判定も対象外な
 
 test('[security-review][A] security-scope#0 が対象なら、run 中の判定を対象外に stub しても security-reviewer が呼ばれる', async () => {
   const { result, calls } = await run({ overrides: { 'security-scope#1': exempt } });
-  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-review#1']);
+  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1), 'security-review#1']);
   assert.equal(result.status, 'lgtm');
   assert.equal(result.security_review.target, true);
 });
@@ -144,22 +144,24 @@ test('[security-review][A] security-scope#0 と security-scope#i は reviewer �
         ...codexRound(2),
       },
     });
-    const relays = calls.filter((c) => /^security-(pr-head|pr-fetch|scope)#/.test(c.label));
-    assert.deepEqual(relays.map((c) => c.label), [...scopeTrio(0), ...scopeTrio(1), ...scopeTrio(2)], name);
+    const relays = calls.filter((c) => /^security-(pr-head|pr-base|pr-fetch|scope)#/.test(c.label));
+    assert.deepEqual(relays.map((c) => c.label), [...scopeRelays(0), ...scopeRelays(1), ...scopeRelays(2)], name);
     for (const c of relays) {
       assert.equal(c.agentType, 'dev-flow:security-codex-relay', `${name}: ${c.label}`);
       assert.equal(c.model, null, `${name}: ${c.label}: 判定の中継に model override を渡さない`);
     }
     const at = (label) => calls.find((c) => c.label === label).prompt;
     for (const n of [0, 1, 2]) {
-      assert.ok(at(`security-pr-head#${n}`).endsWith('\ngh pr view 5 --repo acme/skills --json baseRefOid,headRefOid'), `${name}: ${at(`security-pr-head#${n}`)}`);
+      assert.ok(at(`security-pr-head#${n}`).endsWith(`\ngh api repos/acme/skills/pulls/5 --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'`), `${name}: ${at(`security-pr-head#${n}`)}`);
+      // base は pulls の base.sha（更新時点の古い値）でなく、branch の今の tip を取る
+      assert.ok(at(`security-pr-base#${n}`).endsWith(`\ngh api repos/acme/skills/git/ref/heads/main --jq '{baseRefOid: .object.sha}'`), `${name}: ${at(`security-pr-base#${n}`)}`);
       assert.ok(at(`security-pr-fetch#${n}`).endsWith('\ngit fetch origin main refs/pull/5/head'), `${name}: ${at(`security-pr-fetch#${n}`)}`);
-      // 最終行は `security-review-scope <wt> <40 桁 sha> <40 桁 sha> --save-diff`（手元の origin/<base>・HEAD を使わない）
-      assert.match(at(`security-scope#${n}`).split('\n').at(-1), /^security-review-scope \/tmp\/wt [0-9a-f]{40} [0-9a-f]{40} --save-diff$/, `${name}: security-scope#${n}`);
+      // 最終行は `/plugin/libexec/security-review-scope <wt> <40 桁 sha> <40 桁 sha> --save-diff`（手元の origin/<base>・HEAD を使わない）
+      assert.match(at(`security-scope#${n}`).split('\n').at(-1), /^\/plugin\/libexec\/security-review-scope \/tmp\/wt [0-9a-f]{40} [0-9a-f]{40} --save-diff$/, `${name}: security-scope#${n}`);
     }
-    assert.ok(at('security-scope#0').endsWith(`\nsecurity-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#0')}`);
-    assert.ok(at('security-scope#1').endsWith(`\nsecurity-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#1')}`);
-    assert.ok(at('security-scope#2').endsWith(`\nsecurity-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_B} --save-diff`), `${name}: 次の round は fix 後の head`);
+    assert.ok(at('security-scope#0').endsWith(`\n/plugin/libexec/security-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#0')}`);
+    assert.ok(at('security-scope#1').endsWith(`\n/plugin/libexec/security-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_A} --save-diff`), `${name}: ${at('security-scope#1')}`);
+    assert.ok(at('security-scope#2').endsWith(`\n/plugin/libexec/security-review-scope /tmp/wt ${SECURITY_PR_BASE_DEFAULT} ${SHA_B} --save-diff`), `${name}: 次の round は fix 後の head`);
   }
 });
 
@@ -170,7 +172,7 @@ test('[security-review][A] security-scope#0 が対象外を返すと、round の
   });
   // round 1 は review が request-changes（LGTM の候補でない）ので security review の中継を並列に起動しない
   assert.deepEqual(groups, [['review#1', 'ci-check#1'], ['review#2', 'ci-check#2']], JSON.stringify(groups));
-  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(2)], 'LGTM の候補の round 2 でだけ判定を取り直す');
+  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(2)], 'LGTM の候補の round 2 でだけ判定を取り直す');
   assert.ok(calls.indexOf(calls.find((c) => c.label === 'security-pr-head#2')) > calls.indexOf(calls.find((c) => c.label === 'ci-check#2')), 'CI gate の後に取り直す');
   assert.equal(result.status, 'lgtm');
   assert.equal(result.security_review.status, 'not_target');
@@ -180,10 +182,13 @@ test('[security-review][A] security-scope#0 が対象外を返すと、round の
 // （reviewer_context_changed:false）と返しても、判定を使わずに対象として扱い clear にしない。3 つ目は round の判定で止めた理由
 const failures = (n) => {
   const exemptAt = (head) => () => securityScopeResponse({ target: false, head });
-  const githubHead = (head) => ({ baseRefOid: SECURITY_PR_BASE_DEFAULT, headRefOid: head });
+  const githubHead = (head) => ({ baseRefName: 'main', headRefOid: head });
   return [
     ['pr-head が null', { [`security-pr-head#${n}`]: null }, 'pr_head_unknown'],
     ['pr-head が失敗時の JSON', { [`security-pr-head#${n}`]: SECURITY_PR_HEAD_RELAY_FAILED }, 'pr_head_unknown'],
+    ['pr-head の base branch 名が崩れている', { [`security-pr-head#${n}`]: { baseRefName: '../x', headRefOid: SHA_A } }, 'pr_head_unknown'],
+    ['pr-base が null', { [`security-pr-base#${n}`]: null }, 'pr_head_unknown'],
+    ['pr-base が失敗時の JSON', { [`security-pr-base#${n}`]: SECURITY_PR_HEAD_RELAY_FAILED }, 'pr_head_unknown'],
     ['scope が null', { [`security-scope#${n}`]: null }, 'diff_unavailable'],
     ['scope が throw', { [`security-scope#${n}`]: () => { throw new Error('StructuredOutput 未返却'); } }, 'diff_unavailable'],
     ['scope が ok:false', { [`security-scope#${n}`]: { ...securityScopeResponse({ target: false, head: SHA_A }), ok: false } }, 'diff_unavailable'],
@@ -424,7 +429,7 @@ test('[security-review][D] security-scope#0 が reviewer_context_changed:true �
       args,
       overrides: { 'security-scope#0': contextScope, 'security-scope#1': ({ prompt }) => securityScopeResponse({ head: securityScopeHeadOf(prompt), contextChanged: false }) },
     });
-    assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1)], name);
+    assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1)], name);
     assert.equal(result.status, 'security_unresolved', name);
     assert.equal(result.security_review.stop_reason, 'reviewer_context_changed', name);
   }
@@ -483,7 +488,7 @@ test('[security-review][F] Codex 経路は reviewer_context_changed でも止め
     ['run 中の判定', { 'security-scope#1': contextScope }],
   ]) {
     const { result, calls } = await run({ args: codexArgs, overrides: { ...overrides, ...codexRound(1, []) } });
-    assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-codex-prep#1', 'security-review-codex#1', 'security-codex-verdict#1'], name);
+    assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1), 'security-codex-prep#1', 'security-review-codex#1', 'security-codex-verdict#1'], name);
     assert.equal(result.status, 'lgtm', name);
     assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0, codex_fallback: 0 }, name);
   }
@@ -506,9 +511,8 @@ test('[security-review][F] reviewer_context_changed の round で Codex が判�
   }
 });
 
-const SHA_BASE = 'e'.repeat(40);
 const STANDALONE = { caller: 'standalone', cwd: '/tmp/wt', head_ref: 'feature/x', head_sha: SHA_A, base_ref: 'main', repo: 'acme/skills' };
-const prHead = (head) => ({ baseRefOid: SHA_BASE, headRefOid: head });
+const prHead = (head) => ({ baseRefName: 'main', headRefOid: head });
 
 test('[security-review][F] GitHub の PR の sha を取れない（repo 不明・sha の形の崩れ）なら scope も Codex も起動せず pr_head_unknown で止める', async () => {
   for (const [name, args, overrides] of [
@@ -570,9 +574,9 @@ test('[security-review][F] Codex 経路は prep・固定の codex exec・判定�
     assert.equal(c.model, null, `${c.label}: 品質ゲートの判定に model override を渡さない`);
   }
   assert.ok(calls.indexOf(prep) < calls.indexOf(r) && calls.indexOf(r) < calls.indexOf(v) && calls.indexOf(v) < calls.indexOf(iss), 'prep → 起動 → 判定 → 指摘の順');
-  assert.ok(prep.prompt.endsWith(`\nsecurity-review-codex-prep ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} 5`), prep.prompt);
-  assert.ok(v.prompt.endsWith(`\nsecurity-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD}`), v.prompt);
-  assert.ok(iss.prompt.endsWith(`\nsecurity-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} --issues`), iss.prompt);
+  assert.ok(prep.prompt.endsWith(`\n/plugin/libexec/security-review-codex-prep ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} 5`), prep.prompt);
+  assert.ok(v.prompt.endsWith(`\n/plugin/libexec/security-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD}`), v.prompt);
+  assert.ok(iss.prompt.endsWith(`\n/plugin/libexec/security-review-codex-result ${D} ${SECURITY_SCOPE_DEFAULT_HEAD} --issues`), iss.prompt);
   assert.ok(!r.prompt.includes('security-review-codex-result'), 'codex の出力を読んだ agent に判定を返させない');
   assert.ok(!v.prompt.includes('codex exec'), '判定の中継に codex を起動させない');
   const lines = r.prompt.split('\n');
@@ -603,7 +607,7 @@ test('[security-review][F] Codex を起動できない（prep / 起動 / 結果�
 
 test('[security-review][F] Codex を起動できず指示ファイルも変えていない PR は、Claude 経路の security-reviewer の判定で clear にできる', async () => {
   const fallback = await run({ args: codexArgs, overrides: { 'security-codex-prep#1': null } });
-  assert.deepEqual(labelsOf(fallback.calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-codex-prep#1', 'security-review#1']);
+  assert.deepEqual(labelsOf(fallback.calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1), 'security-codex-prep#1', 'security-review#1']);
   assert.equal(fallback.result.status, 'lgtm');
   assert.equal(fallback.result.security_review.rounds, 1);
   // clear と件数だけでは Codex の判定に見えるので、倒した round の数を返り値と終端サマリーに出す
@@ -617,18 +621,18 @@ test('[security-review][F] Codex の critical/major は fix に回し、次の r
   const { result, calls } = await run({
     args: codexArgs,
     overrides: {
-      'security-pr-head#1': { baseRefOid: 'e'.repeat(40), headRefOid: SHA_A },
+      'security-pr-head#1': { baseRefName: 'main', headRefOid: SHA_A },
       'security-scope#1': () => securityScopeResponse({ head: SHA_A, reviewDir: dir1 }),
       ...codexRound(1, [finding('hardlink-write'), finding('hardening', 'minor')]),
       'commit-ensure#1': { dirty: false, committed: false, pushed: false, head_sha: SHA_B },
-      'security-pr-head#2': { baseRefOid: 'e'.repeat(40), headRefOid: SHA_B },
+      'security-pr-head#2': { baseRefName: 'main', headRefOid: SHA_B },
       'security-scope#2': () => securityScopeResponse({ head: SHA_B, reviewDir: dir2 }),
       ...codexRound(2),
     },
   });
   const [p1, p2] = calls.filter((c) => c.label.startsWith('security-codex-prep#'));
-  assert.ok(p1.prompt.endsWith(`\nsecurity-review-codex-prep ${dir1} ${SHA_A} 5`), p1.prompt);
-  assert.ok(p2.prompt.endsWith(`\nsecurity-review-codex-prep ${dir2} ${SHA_B} 5 --verify-from ${dir1}`), p2.prompt);
+  assert.ok(p1.prompt.endsWith(`\n/plugin/libexec/security-review-codex-prep ${dir1} ${SHA_A} 5`), p1.prompt);
+  assert.ok(p2.prompt.endsWith(`\n/plugin/libexec/security-review-codex-prep ${dir2} ${SHA_B} 5 --verify-from ${dir1}`), p2.prompt);
   assert.ok(calls.find((c) => c.label === 'security-review-codex#2').prompt.includes(`-o ${dir2}/result.json "`), 'round ごとに新しい保存先の result.json に書かせる');
   assert.ok(calls.find((c) => c.label === 'fix#1').prompt.includes('hardlink-write'), 'Codex の指摘を fix に渡す');
   assert.equal(result.status, 'lgtm');
@@ -654,7 +658,7 @@ test('[security-review][F] Codex の結果は reviewed_sha の不一致・判定
 test('[security-review][F] args.security_reviewer が claude・省略なら Codex の経路に入らず、claude / codex 以外は agent を起動する前に明示 throw', async () => {
   for (const reviewer of ['claude', undefined, null]) {
     const { calls } = await run({ args: { pr: '5', ...(reviewer !== undefined ? { security_reviewer: reviewer } : {}) } });
-    assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-review#1'], String(reviewer));
+    assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1), 'security-review#1'], String(reviewer));
   }
   for (const bad of ['gemini', 'Codex', 1, { reviewer: 'codex' }]) {
     const { ctx, calls } = makePrIterateSandbox({ args: { pr: '5', security_reviewer: bad } });
@@ -724,7 +728,7 @@ const reviewRequestChanges = { decision: 'request-changes', issues: [{ severity:
 const pushedTo = (head) => ({ dirty: false, committed: false, pushed: false, head_sha: head });
 // parallel() 呼び出しごとに、その呼び出しで起動された agent の label を記録する（agent stub は呼び出し開始時に同期で
 // calls へ push するので、thunk を全部起動した直後の calls 差分が同じ parallel() で同時に起動された spawn になる）
-async function runWithGroups({ overrides = {}, args = '5' } = {}) {
+async function runWithGroups({ overrides = {}, args = { pr: 5 } } = {}) {
   const { ctx, calls } = makePrIterateSandbox({ overrides, args });
   const groups = [];
   ctx.parallel = async (fns) => {
@@ -744,7 +748,7 @@ test('[security-review][H] 対象の run は review#i が request-changes の ro
     args: { pr: '5', nested: NESTED_A },
     overrides: { 'review#1': reviewRequestChanges, 'commit-ensure#1': pushedTo(SHA_B) },
   });
-  // security の中継は security-pr-head#i から始まる（→ security-pr-fetch#i → security-scope#i → security-review#i）
+  // security の中継は security-pr-head#i から始まる（→ security-pr-base#i → security-pr-fetch#i → security-scope#i → security-review#i）
   assert.deepEqual(groups, [['review#1', 'ci-check#1', 'security-pr-head#1'], ['review#2', 'ci-check#2', 'security-pr-head#2']], JSON.stringify(groups));
   const at = (label) => calls.find((c) => c.label === label);
   assert.ok(at('security-review#1'), 'review が request-changes の round で security-reviewer を spawn していない');
@@ -1078,7 +1082,7 @@ test('[security-review][K] Codex の critical/major を判定役がすべて unl
       ...judge(1, [['J1', 'unlikely'], ['J2', 'out_of_boundary']]),
     },
   });
-  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeTrio(0), ...scopeTrio(1), 'security-codex-prep#1', 'security-review-codex#1', 'security-codex-verdict#1', 'security-codex-issues#1', 'security-judge#1']);
+  assert.deepEqual(labelsOf(calls, 'security-'), [...scopeRelays(0), ...scopeRelays(1), 'security-codex-prep#1', 'security-review-codex#1', 'security-codex-verdict#1', 'security-codex-issues#1', 'security-judge#1']);
   assert.ok(!calls.some((c) => c.label.startsWith('fix#')), '全件が格下げの round で fix を spawn した');
   assert.equal(result.status, 'lgtm');
   // critical / major は real の件数、downgraded は判定役が下げた件数

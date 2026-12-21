@@ -127,41 +127,14 @@ build_fixture() {
   [ -z "$output" ]
 }
 
-@test "journal 解決 (bare 名): PATH 上の playpark-core bin/journal で解決される" {
+@test "journal 解決: Stop hook は自分の plugin の libexec/journal で記録する（PATH に journal は無い）" {
   local_journal_dir="$BATS_TEST_TMPDIR/j"
   mkdir -p "$local_journal_dir/pending"
-  jq -n '{skill:"dev-flow",outcome:"success",issue:572,journal_sh:"journal",telemetry:{merge_tier:"REVIEW"}}' \
+  jq -n '{skill:"dev-flow",outcome:"success",issue:572,telemetry:{merge_tier:"REVIEW"}}' \
     >"$local_journal_dir/pending/handoff-1.json"
 
   cmd=$(jq -r '.hooks.Stop[] | select(.matcher=="") | .hooks[0].command' "$HOOKS_JSON")
 
-  run env \
-    CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" \
-    CLAUDE_JOURNAL_DIR="$local_journal_dir" \
-    PATH="$REPO_ROOT/plugins/playpark-core/bin:$PATH" \
-    HOME="$BATS_TEST_TMPDIR/h" \
-    bash -c "$cmd" </dev/null
-  echo "$output"
-  [ "$status" -eq 0 ]
-
-  pending_files=("$local_journal_dir"/pending/*.json)
-  [ ! -e "${pending_files[0]}" ]
-
-  entry_files=("$local_journal_dir"/*.json)
-  [ -e "${entry_files[0]}" ]
-  [ "${#entry_files[@]}" -eq 1 ]
-  [ "$(jq -r '.skill' "${entry_files[0]}")" = "dev-flow" ]
-}
-
-@test "journal 解決 (隣接パス): bare 名が解決しない環境では隣接 playpark-core 経由で記録される" {
-  local_journal_dir="$BATS_TEST_TMPDIR/j"
-  mkdir -p "$local_journal_dir/pending"
-  jq -n '{skill:"dev-flow",outcome:"success",issue:572,journal_sh:"journal",telemetry:{merge_tier:"REVIEW"}}' \
-    >"$local_journal_dir/pending/handoff-1.json"
-
-  cmd=$(jq -r '.hooks.Stop[] | select(.matcher=="") | .hooks[0].command' "$HOOKS_JSON")
-
-  # PATH=/usr/bin:/bin には journal (bare 名) が存在しない → 隣接 SIBLING_JOURNAL 経路のみで解決する
   run env \
     CLAUDE_PLUGIN_ROOT="$PLUGIN_ROOT" \
     CLAUDE_JOURNAL_DIR="$local_journal_dir" \

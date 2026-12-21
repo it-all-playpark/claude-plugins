@@ -1,6 +1,6 @@
 // porcelain-verdict.mjs — pr-iterate の fix-baseline・commit-ensure・worktree-dirty-check が使う porcelain 行
 // （`XY <path>`。git の status の porcelain 形式と同じ形）の組み立てと判定（純関数）。検証用の commit の取得・差分の実行・
-// 基準線ファイルの読み書き・digest は bin/porcelain-verdict（_shared/scripts/porcelain-verdict.mjs）が持ち、規則は
+// 基準線ファイルの読み書き・digest は libexec/porcelain-verdict（_shared/scripts/porcelain-verdict.mjs）が持ち、規則は
 // このファイルの 1 か所に置く。
 //
 // 行は作業ツリーからではなく、verify-snapshot が worktree の今の状態から作る検証用の commit と HEAD・index の差分から

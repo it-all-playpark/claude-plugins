@@ -30,12 +30,7 @@ setup() {
         real="$(/usr/bin/which -a "$c" 2>/dev/null | head -1)"
         [[ -n "$real" ]] && ln -s "$real" "$NO_JQ_BIN/$c"
     done
-    # CORE_BIN_DIR: common.sh locator (issue #571) resolves playpark-core's
-    # _lib/common.sh via `dirname "$(command -v journal)")/../_lib`, which needs
-    # `journal` reachable at its real bin/ location. Appended (not symlinked
-    # into NO_JQ_BIN) so jq stays absent for the has_jq==false fallback tests.
     PLUGIN_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
-    CORE_BIN_DIR="$PLUGIN_ROOT/../playpark-core/bin"
 }
 
 teardown() {
@@ -177,7 +172,7 @@ STUB
     printf 'const y = eval(other);\n' > "$REPO/wt-only.js"
     printf 'changed\n' >> "$REPO/base.txt"
 
-    run bash -c "PATH='$STUB_BIN:$ORIG_PATH' bash '$SCRIPT' '$REPO' '$BASE_REF'"
+    run bash -c "DEVFLOW_VERIFY_SNAPSHOT='$STUB_BIN/verify-snapshot' bash '$SCRIPT' '$REPO' '$BASE_REF'"
     rm -rf "$STUB_BIN"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e --arg tree "$snap_tree" '
@@ -196,7 +191,7 @@ STUB
     printf '#!/usr/bin/env bash\nexit 1\n' > "$STUB_BIN/verify-snapshot"
     chmod +x "$STUB_BIN/verify-snapshot"
 
-    run bash -c "PATH='$STUB_BIN:$ORIG_PATH' bash '$SCRIPT' '$REPO' '$BASE_REF'"
+    run bash -c "DEVFLOW_VERIFY_SNAPSHOT='$STUB_BIN/verify-snapshot' bash '$SCRIPT' '$REPO' '$BASE_REF'"
     rm -rf "$STUB_BIN"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -e '.files == null and .lines == null and .diffhash == null and .risk.ok == false and .risk.hits == []'
@@ -296,7 +291,7 @@ STUB
 # (extra) jq 不在 -> risk.ok==false(jq_not_installed) の全 degrade JSON を exit 0 で返す
 # ---------------------------------------------------------------------------
 @test "jq 不在 -> risk.ok==false(jq_not_installed) の全 degrade JSON を exit 0 で返す" {
-    run bash -c "PATH='$NO_JQ_BIN:$CORE_BIN_DIR' bash '$SCRIPT' '$REPO' '$BASE_REF'"
+    run bash -c "PATH='$NO_JQ_BIN' bash '$SCRIPT' '$REPO' '$BASE_REF'"
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | grep -q '"jq_not_installed"'
     printf '%s\n' "$output" | grep -q '"files":null'

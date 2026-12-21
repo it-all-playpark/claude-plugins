@@ -29,18 +29,19 @@ export const RUN_TESTS_MAX_WAIT_SEC = 3600
 
 // --commands: Setup で解決したテストコマンドのファイル（dev-flow-test-commands の commands_file。worktree の外）。コマンド自体は
 // argv で運ばない（issue #1278）。null は解決の工程が失敗した run で、run-tests は base の tests/run-*.sh だけを見る。
-function runTestsStartCommand(wt, base, commandsFile) {
-  return `run-tests start ${wt} --base ${base}${commandsFile ? ` --commands ${commandsFile}` : ''}`;
+function runTestsStartCommand(pluginRoot, wt, base, commandsFile) {
+  return `${pluginRoot}/libexec/run-tests start ${wt} --base ${base}${commandsFile ? ` --commands ${commandsFile}` : ''}`;
 }
 
 /**
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @param {string} base 変更ファイルの起点 ref（`origin/<base branch>`）
  * @param {string|null} commandsFile 解決したテストコマンドのファイル（null なら --commands を付けない）
  * @returns {string}
  */
-export function runTestsPrompt(wt, base, commandsFile) {
-  return runTestsCommandPrompt(runTestsStartCommand(wt, base, commandsFile));
+export function runTestsPrompt(pluginRoot, wt, base, commandsFile) {
+  return runTestsCommandPrompt(pluginRoot, runTestsStartCommand(pluginRoot, wt, base, commandsFile));
 }
 
 // Final reconcile の test#final-rerun / test#validate-rerun: 全件実行（test#final / skip の run の Validate）が落ちた
@@ -48,36 +49,39 @@ export function runTestsPrompt(wt, base, commandsFile) {
 // 全件を再実行しない — 並列負荷による flake は全件を回すと再発する。files は呼び出し側（finalTestRerunFiles）が
 // シェルで分割・展開されない文字だけのパスに絞ってから渡す。転写の契約は runTestsPrompt と同じ。
 /**
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @param {string} base ランナーの集合を決める ref（runTestsPrompt と同じ `origin/<base branch>`）
  * @param {string|null} commandsFile runTestsPrompt と同じテストコマンドのファイル
  * @param {string[]} files 再実行するテストファイル（WT 相対）
  * @returns {string}
  */
-export function runTestFilesPrompt(wt, base, commandsFile, files) {
-  return runTestsCommandPrompt(`${runTestsStartCommand(wt, base, commandsFile)} --files ${files.join(' ')}`);
+export function runTestFilesPrompt(pluginRoot, wt, base, commandsFile, files) {
+  return runTestsCommandPrompt(pluginRoot, `${runTestsStartCommand(pluginRoot, wt, base, commandsFile)} --files ${files.join(' ')}`);
 }
 
 /**
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @returns {string}
  */
-export function runTestsWaitPrompt(wt) {
-  return runTestsCommandPrompt(`run-tests wait ${wt} --wait-sec ${RUN_TESTS_WAIT_SEC}`);
+export function runTestsWaitPrompt(pluginRoot, wt) {
+  return runTestsCommandPrompt(pluginRoot, `${pluginRoot}/libexec/run-tests wait ${wt} --wait-sec ${RUN_TESTS_WAIT_SEC}`);
 }
 
 /**
+ * @param {string} pluginRoot plugin の場所（args.plugin_root。実行物は `<pluginRoot>/libexec/<name>` の絶対パスで書く）
  * @param {string} wt worktree の絶対パス
  * @returns {string}
  */
-export function runTestsStopPrompt(wt) {
-  return runTestsCommandPrompt(`run-tests stop ${wt}`, '{"ok":false,"error":"run-tests did not return JSON"}');
+export function runTestsStopPrompt(pluginRoot, wt) {
+  return runTestsCommandPrompt(pluginRoot, `${pluginRoot}/libexec/run-tests stop ${wt}`, '{"ok":false,"error":"run-tests did not return JSON"}');
 }
 
-function runTestsCommandPrompt(command, noJson = '{"tests":"error","green":false,"summary":"run-tests did not return JSON"}') {
-  return `次のコマンドを **先頭トークンが run-tests の bare 単文** で 1 回だけ実行し、`
+function runTestsCommandPrompt(pluginRoot, command, noJson = '{"tests":"error","green":false,"summary":"run-tests did not return JSON"}') {
+  return `次のコマンドを **先頭トークンが ${pluginRoot}/libexec/run-tests の単文** で 1 回だけ実行し、`
     + `**stdout の JSON 1 行だけ** を verbatim で返せ（判定や脚色をしない。キーの追加・削除・値の書き換えをしない）。`
-    + `argv は一字一句そのまま実行する — which による絶対パス解決・絶対パスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。`
+    + `argv は一字一句そのまま実行する — bare 名への短縮・別のパスへの書き換え・cd 前置・\`bash\` 前置・環境変数代入前置・&& 連結は禁止。`
     + `Bash tool の \`timeout: 600000\` を指定して実行し、\`run_in_background\` は使わない（禁止）。& や nohup を足さない（常駐化はコマンド自身が行う）。再実行しない（timeout に達した場合も含む）。`
     + `timeout に達した・stdout に JSON 1 行が無い場合だけは、`
     + `${noJson} を一字一句そのまま返せ:\n`
@@ -97,15 +101,15 @@ export const RUN_TESTS_STOP_SCHEMA = {
  *     stop を呼び、tests:'error' を返す（テストが通ったとみなさない）。
  *   - proxy が固定 JSON（status の無い tests:'error'）を返した: テストがまだ走っているかもしれないので stop を呼び、応答はそのまま返す。
  *   - spawn の throw: stop を呼んで投げ直す（throw の扱いは呼び出し側が持つ）。
- * @param {{wt: string, startPrompt: string, label: string, schema: object,
+ * @param {{pluginRoot: string, wt: string, startPrompt: string, label: string, schema: object,
  *   waitJob: Function, spawn: (prompt: string, opts: object) => Promise<unknown>,
  *   spawnStop: (prompt: string, opts: object) => Promise<unknown>}} opts
  *   schema: start / wait の応答の schema / waitJob: bg-job-wait.mjs の waitBgJob（inline 先で共有するので引数で受ける）
  *   / spawn: start / wait の spawn / spawnStop: stop の spawn（throw しない経路を渡す）
  * @returns {Promise<object>}
  */
-export async function runTestsJob({ wt, startPrompt, label, schema, waitJob, spawn, spawnStop }) {
-  const stop = () => spawnStop(runTestsStopPrompt(wt), { schema: RUN_TESTS_STOP_SCHEMA, label: `${label}.stop` });
+export async function runTestsJob({ pluginRoot, wt, startPrompt, label, schema, waitJob, spawn, spawnStop }) {
+  const stop = () => spawnStop(runTestsStopPrompt(pluginRoot, wt), { schema: RUN_TESTS_STOP_SCHEMA, label: `${label}.stop` });
   const stoppedError = async (why) => {
     const stopped = await stop();
     return { tests: 'error', green: false, summary: `${why}${stopped?.ok === true ? '' : '（テストの停止を確認できない）'}` };
@@ -114,7 +118,7 @@ export async function runTestsJob({ wt, startPrompt, label, schema, waitJob, spa
   try {
     res = await waitJob({
       start: await spawn(startPrompt, { schema, label }),
-      wait: (k) => spawn(runTestsWaitPrompt(wt), { schema, label: `${label}.wait-${k}` }),
+      wait: (k) => spawn(runTestsWaitPrompt(pluginRoot, wt), { schema, label: `${label}.wait-${k}` }),
       maxPolls: Math.ceil(RUN_TESTS_MAX_WAIT_SEC / RUN_TESTS_WAIT_SEC),
       schema,
     });

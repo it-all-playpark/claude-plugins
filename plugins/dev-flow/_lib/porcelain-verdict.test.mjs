@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 import { leftoverAddCommand, porcelainLines, porcelainVerdict, snapshotPorcelain, PORCELAIN_BASELINE_DIR } from './porcelain-verdict.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BIN = join(here, '..', 'bin', 'porcelain-verdict');
+const BIN = join(here, '..', 'libexec', 'porcelain-verdict');
 
 const ENV_FILE = '?? .worktreeinclude';
 const ADD = 'git --literal-pathspecs add --ignore-removal -- ';

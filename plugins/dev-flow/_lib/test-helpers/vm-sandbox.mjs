@@ -186,7 +186,7 @@ export function recordPrIterate(stub = prIterateStub()) {
 
 /**
  * dev-flow-prerun の analyze 段の出力（args.setup.analyze）を返す。
- * 既定は contract 経路（AC ['a','b'] / issue_type 'fix' / breaking なし / comment なし / uncertain 空）で、
+ * 既定は contract 経路（AC ['a','b'] / issue_type 'fix' / breaking なし / comment なし / uncertain 空 / 互換性は決まっている）で、
  * dev-flow.js の analyze ゲートは analyze-clarify を spawn せずに通過する（観測型の判定は通過後の分類 agent
  * ac-observational#N が行う。既定 responder は全 AC false を返す — devFlowResponder 参照）。
  *
@@ -194,10 +194,10 @@ export function recordPrIterate(stub = prIterateStub()) {
  */
 export function prerunAnalyze(overrides = {}) {
   return {
-    ok: true, analyze_path: 'contract', jev_reasons: [],
+    ok: true, analyze_path: 'contract',
     issue_title: 'stub-issue-title', issue_type: 'fix', acceptance_criteria: ['a', 'b'],
-    breaking_keyword_scan: false, breaking_change: false, breaking_evidence: '',
-    comment_count: 0, comment_overrides: [], comment_conflicts: [], uncertain: [], blockers: [],
+    breaking_keyword_scan: false, breaking_change: false, breaking_evidence: '', breaking_undecided: false,
+    comment_count: 0, impl_comment_count: 0, uncertain: [], blockers: [],
     contract: 't1', ac_heading_near_miss: [], duration_seconds: 5,
     ...overrides,
   };
@@ -230,20 +230,25 @@ export function acObservationalNone(prompt) {
 }
 
 // ============================================================
-// devFlowArgs: dev-flow.js 用 args の既定形（{issue, setup}）
+// devFlowArgs: dev-flow.js 用 args の既定形（{issue, plugin_root, setup}）
 // ============================================================
+
+/** テストが args.plugin_root に渡す plugin の場所と、prompt に現れる実行物の接頭辞（`<plugin_root>/libexec`）。 */
+export const PLUGIN_ROOT = '/plugin';
+export const LIBEXEC = `${PLUGIN_ROOT}/libexec`;
 
 /**
  * dev-flow.js 用 args の既定形を返す。setup は dev-flow-prerun の stdout JSON と同形。
  *
  * @param {number|string} [issue=1]
  * @param {Record<string, unknown>} [setupOverrides={}]
- * @returns {{issue: string, setup: Record<string, unknown>}}
+ * @returns {{issue: string, plugin_root: string, setup: Record<string, unknown>}}
  */
 export function devFlowArgs(issue = 1, setupOverrides = {}) {
   const n = String(issue);
   return {
     issue: n,
+    plugin_root: PLUGIN_ROOT,
     setup: {
       ok: true, issue: Number(n), base: 'main', base_source: 'origin/HEAD',
       worktree: '/tmp/wt', branch: `feature/issue-${n}`, head: 'a'.repeat(40),
@@ -504,7 +509,7 @@ export function testCommandsPrepareResponse(overrides = {}) {
  */
 export function testCommandsWriteEcho(patch = {}) {
   return ({ prompt }) => {
-    const m = prompt.split('\n').at(-1).match(/^test-commands-prepare --write (\S+) '(.*)'$/);
+    const m = prompt.split('\n').at(-1).match(/^\S+\/libexec\/test-commands-prepare --write (\S+) '(.*)'$/);
     if (!m) throw new Error(`unexpected write command: ${prompt.split('\n').at(-1)}`);
     return { ok: true, error: null, commands_file: m[1], record: JSON.parse(m[2]), ...patch };
   };
@@ -565,8 +570,7 @@ export function devFlowResponder(overrides = {}, { issue = 1 } = {}) {
     if (label === 'resolve-test-commands') return testCommandsPrepareResponse();
     if (label === 'rg-state-dir') return { state_dir: '/tmp/rg-state' };
     // Analyze phase は args.setup.analyze（prerunAnalyze）から REQ を組み、通常経路では spawn しない。
-    // ゲート（AC 空 / comment_conflicts / uncertain）が引いたときだけ analyze-clarify#N（dev-runner）が
-    // 人間向け missing_context を返す（issue #690）。
+    // ゲート（AC 空 / uncertain）が引いたときだけ analyze-clarify#N（dev-runner）が人間向け missing_context を返す（issue #690）。
     if (label.startsWith('analyze-clarify')) return { missing_context: ['stub-clarify-question'] };
     // ゲート通過後の観測型の分類 agent（ac-observational#N。全 AC を 1 回で渡す。issue #1259）。既定は prompt に載った
     // 全 AC を観測型でない（false）・検証コマンドなしと返す。観測型の経路を見る test は acObservationalResponse で上書きする。
@@ -622,7 +626,7 @@ export function devFlowResponder(overrides = {}, { issue = 1 } = {}) {
 
 /** security-scope 応答の head を省いたときの既定（40 桁）。 */
 export const SECURITY_SCOPE_DEFAULT_HEAD = 'c'.repeat(40);
-/** Codex 経路の security-pr-head#i の応答の baseRefOid の既定（40 桁）。 */
+/** security-pr-base#i の応答の baseRefOid の既定（40 桁）。 */
 export const SECURITY_PR_BASE_DEFAULT = 'd'.repeat(40);
 /** security-scope 応答の review_dir / diff_path の既定（PR の worktree '/tmp/wt' の外）。 */
 export const SECURITY_REVIEW_DIR = '/tmp/dev-flow-security-review-Stub01';
@@ -730,11 +734,12 @@ function defaultPrIterateResponse(overrides, rounds, prHeadNow) {
     // 単体起動がテストを実行するときのテストコマンドの解決（dev-flow-test-commands.js）
     if (label === 'resolve-test-commands') return testCommandsPrepareResponse();
     if (agentType === 'dev-flow:pr-reviewer') return { decision: 'approve', issues: [], summary: 'ok' };
-    // 敵対的 security review（issue #1063）: round 1 の前（#0）と各 round で security-pr-head#n → security-pr-fetch#n →
+    // 敵対的 security review（issue #1063）: round 1 の前（#0）と各 round で security-pr-head#n → security-pr-base#n → security-pr-fetch#n →
     // security-scope#n（GitHub の PR の sha の diff）が走り、対象なら security-review#i。既定は対象・clear（head は prompt の値を写す）
     if (label.startsWith('security-scope#')) return securityScopeResponse({ target: true, head: securityScopeHeadOf(callCtx.prompt) });
-    // GitHub の PR の head と base（gh pr view の stdout と同形）と fetch の中継
-    if (label.startsWith('security-pr-head#')) return { baseRefOid: SECURITY_PR_BASE_DEFAULT, headRefOid: prHeadNow() };
+    // GitHub の PR の head と base branch 名、base の今の tip、fetch の中継
+    if (label.startsWith('security-pr-head#')) return { baseRefName: 'main', headRefOid: prHeadNow() };
+    if (label.startsWith('security-pr-base#')) return { baseRefOid: SECURITY_PR_BASE_DEFAULT };
     if (label.startsWith('security-pr-fetch#')) return { done: true };
     if (agentType === 'dev-flow:security-reviewer') return { reviewed_sha: securityReviewHeadOf(callCtx.prompt), issues: [], summary: 'ok' };
     if (label.startsWith('fix#')) return { applied: true, files: [], summary: 'fixed', deferred_security_ids: [] };
@@ -802,10 +807,11 @@ export function prIterateRounds({ reviewer, fix, ci, commitEnsure } = {}) {
  * @param {{overrides?: Record<string, unknown>, rounds?: Function|null, args?: unknown, extra?: Record<string, unknown>, calls?: Array<object>}} [opts]
  * @returns {ReturnType<typeof makeRecordingSandbox>}
  */
-export function makePrIterateSandbox({ overrides = {}, rounds = null, args = '5', extra = {}, calls = [] } = {}) {
+export function makePrIterateSandbox({ overrides = {}, rounds = null, args = { pr: 5 }, extra = {}, calls = [] } = {}) {
   return makeRecordingSandbox(prIterateResponder(overrides, rounds, { initialHead: args?.nested?.head_sha }), {
     workflow: async () => ({ status: 'lgtm' }),
-    args,
+    // object の args には既定の plugin_root を足す（plugin_root を明示した args はその値のまま）
+    args: args !== null && typeof args === 'object' ? { plugin_root: PLUGIN_ROOT, ...args } : args,
     // pr-iterate.js は各 round で review#i と ci-check#i を parallel() で同時に起動する（issue #806）。
     // dev-flow.js 用の makeRecordingSandbox には置かない（fan-out を持たない側の偽陽性防止）。
     parallel: async (fns) => Promise.all((fns || []).map((f) => f())),

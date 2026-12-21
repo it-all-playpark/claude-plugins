@@ -6,7 +6,7 @@
 //   nested（dev-flow）・単体起動（wrapper の caller:'standalone'）で同じ扱い。
 // - ci_wait_seconds / ci_poll_attempts が script 側積算で現行と同じキー・意味（(N-1)×M / N）で return 値に載る。
 // - ceiling 到達時は ci_pending 終端（ci_error にならない）。CI failed は現行どおり fix loop へ。
-// - 1 回目の poll は ci-check 単体（待機なし）、2 回目以降は `check-ci --wait <秒>` の 1 単文を
+// - 1 回目の poll は ci-check 単体（待機なし）、2 回目以降は `/plugin/libexec/check-ci --wait <秒>` の 1 単文を
 //   1 spawn（stdout-relay）で行い、独立した ci-wait spawn は無い。
 // - 中継の返り値は check-ci の stdout の 1 行目を写した文字列 1 フィールド（{stdout}）。workflow が parse するので、
 //   ci-wait-check が slept:true・status:passed の stdout を返せば ci_pending で終わらず CI gate を passed で抜ける
@@ -59,9 +59,9 @@ test('[ci-wait-loop] pending → passed: ci-check#1 が pending、ci-wait-check#
   const wc = calls.find((c) => c.label === 'ci-wait-check#1.2');
   assert.ok(wc != null, "label==='ci-wait-check#1.2' の呼び出しが存在するべき");
   assert.equal(wc.agentType, 'dev-flow:stdout-relay', `ci-wait-check#1.2 の agentType が想定と異なる: ${wc.agentType}`);
-  assert.equal(wc.prompt, ciWaitCheckPrompt({ pr: 5, repo: 'acme/skills', seconds: 45 }), 'ci-wait-check の呼び出し側は canonical の ciWaitCheckPrompt() をそのまま使うべき');
+  assert.equal(wc.prompt, ciWaitCheckPrompt({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', seconds: 45 }), 'ci-wait-check の呼び出し側は canonical の ciWaitCheckPrompt() をそのまま使うべき');
   assert.equal(JSON.stringify(wc.schema), JSON.stringify(CI_RELAY_STDOUT), 'ci-wait-check の schema は canonical の CI_RELAY_STDOUT であるべき');
-  assert.ok(wc.prompt.endsWith(`\n${checkCiCommand({ pr: 5, repo: 'acme/skills', wait: 45 })}`), `1 spawn 内で待機と取得を check-ci --wait の 1 単文で行わせるべき。prompt: ${wc.prompt.slice(-300)}`);
+  assert.ok(wc.prompt.endsWith(`\n${checkCiCommand({ pluginRoot: '/plugin', pr: 5, repo: 'acme/skills', wait: 45 })}`), `1 spawn 内で待機と取得を check-ci --wait の 1 単文で行わせるべき。prompt: ${wc.prompt.slice(-300)}`);
 
   assert.equal(calls.filter((c) => c.label.startsWith('ci-wait#')).length, 0, '独立した ci-wait spawn を出さないべき');
 });

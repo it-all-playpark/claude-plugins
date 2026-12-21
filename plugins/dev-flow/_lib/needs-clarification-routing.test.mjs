@@ -1,7 +1,7 @@
 // needs_clarification ルーティングの振る舞いを VM sandbox で pin するテスト。
 //
-// Analyze は args.setup.analyze（prerun の決定論 analyze）から REQ を組み、3 条件ゲート
-// （AC 空 / comment_conflicts 非空 / uncertain 非空）で needs_clarification に倒す（issue #690）。
+// Analyze は args.setup.analyze（prerun の決定論 analyze）から REQ を組み、ゲート
+// （AC 空 / AC が上限超え / uncertain 非空）で needs_clarification に倒す（issue #690）。
 // Implement の NEEDS_CONTEXT は sonnet 再分析を挟まず、そのまま needs_clarification で人間へ返す。
 //
 //   T1: implementer が常に NEEDS_CONTEXT → 再分析なし（analyze 系 label 0）・dev-implementer 1 回・needs_clarification（source=implement）
@@ -11,7 +11,6 @@
 //   T5: NEEDS_CONTEXT は再試行しない（dev-implementer は 1 回で終端。回復 path は存在しない）
 //   T6: needs_clarification の返り値形状（status / source / issue / worktree / branch / missing_context / journal_log_status / note）
 //   T7: uncertain 非空 → needs_clarification + missing_context に uncertain 文言 + dev-implementer 0 回
-//   T8: comment_overrides のみ（ゲート非該当）→ PR まで完走
 //   T9: 全 needs_clarification 経路で prompt に 'worktree remove' を含まない（worktree は保持）
 //   T10: analyze-clarify が解釈の候補を返す → clarify_questions に載る（missing_context は変わらない）
 //   T11: analyze-clarify が失敗 → clarify_questions は空・missing_context はゲート理由そのまま。analyze 以外の source も空
@@ -140,29 +139,18 @@ test('[needs-clarification] T6: needs_clarification の返り値形状（analyze
 // T7: uncertain 非空
 // ============================================================
 test('[needs-clarification] T7: uncertain 非空 → needs_clarification + missing_context に uncertain 文言 + dev-implementer 0 回', async () => {
-  const uncertain = ['breaking_keyword_scan: 非互換変更 / migration の要否を Jev が低確信（p=0.55）で判定できない — issue に明記せよ'];
-  const { calls, result } = await run({ analyze: { analyze_path: 'jev', jev_reasons: ['breaking_keyword_scan true'], uncertain } });
+  const uncertain = ['comment #1 by mallory（NONE, t）: 権限の無い人の comment'];
+  const { calls, result } = await run({ analyze: { uncertain } });
   assert.equal(result?.status, 'needs_clarification');
   assert.equal(implementerCalls(calls).length, 0);
   assert.ok(result.missing_context.some((m) => m.includes(uncertain[0])), `missing_context に uncertain が無い: ${JSON.stringify(result.missing_context)}`);
 });
 
 // ============================================================
-// T8: comment_overrides のみはゲート非該当
-// ============================================================
-test('[needs-clarification] T8: comment_overrides のみ（conflicts / uncertain 空）→ ゲート通過し PR まで完走', async () => {
-  const { calls, result, workflowCalled } = await run({ impl: IMPL('DONE'), analyze: { analyze_path: 'jev', jev_reasons: ['comments present (1)'], comment_count: 1, comment_overrides: ['override: comment #1 by reporter（NONE, t）: 訂正'] } });
-  assert.notEqual(result?.status, 'needs_clarification');
-  assert.equal(implementerCalls(calls).length, 1);
-  assert.equal(prCalls(calls).length, 1);
-  assert.equal(workflowCalled, true);
-});
-
-// ============================================================
 // T9: worktree は保持
 // ============================================================
 test("[needs-clarification] T9: 全 needs_clarification 経路で prompt に 'worktree remove' を含まない", async () => {
-  for (const opts of [{ analyze: { acceptance_criteria: [] } }, { impl: NEEDS_CONTEXT }, { analyze: { comment_conflicts: ['c'] } }]) {
+  for (const opts of [{ analyze: { acceptance_criteria: [] } }, { impl: NEEDS_CONTEXT }, { analyze: { uncertain: ['u'] } }]) {
     const { calls, result } = await run(opts);
     assert.equal(result?.status, 'needs_clarification');
     assert.equal(calls.filter((c) => c.prompt.includes('worktree remove')).length, 0);

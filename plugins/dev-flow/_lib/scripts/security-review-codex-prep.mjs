@@ -1,5 +1,5 @@
 // security-review-codex-prep.mjs - Codex 経路の security review（issue #1087）の入力を保存先に用意する CLI。
-// bin/security-review-codex-prep（_shared/scripts/security-review-codex-prep.sh 経由）から呼ぶ。
+// libexec/security-review-codex-prep（_shared/scripts/security-review-codex-prep.sh 経由）から呼ぶ。
 // prompt・schema・起動形の規則は _lib/security-review.mjs の 1 か所に置き、ここは書き出すだけ。
 //
 // Usage:

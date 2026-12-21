@@ -14,7 +14,7 @@
 //     wait_ceiling_seconds}）の commands のどれかを inline code で書いた AC、または label に言及した AC。
 //     判定役は判定しない。PR に label を付け、pr-iterate の LGTM 後に
 //     checks の完了を待って、その結果で satisfied を決める。未完了は Merge tier の 'ac_ci_pending'。
-//     判定は repo が宣言した規則だけを使う（汎用の E2E 語の正規表現・Jev は使わない — 語彙の違う repo で
+//     判定は repo が宣言した規則だけを使う（汎用の E2E 語の正規表現・判定役は使わない — 語彙の違う repo で
 //     誤判定を語の追加で直す方式は収束しないため）。
 // 判定できない AC は 'agent' に倒す。human への誤分類は実装の未達を「人手で確かめる作業」として案内して見落とさせるが、
 // agent への誤分類は HOLD 理由に取りこぼしとして残るだけのため。

@@ -11,7 +11,7 @@
 setup() {
     PLUGIN_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)"
     SCRIPT="$PLUGIN_ROOT/pr-iterate/scripts/ci-wait.sh"
-    BIN="$PLUGIN_ROOT/bin/ci-wait"
+    BIN="$PLUGIN_ROOT/libexec/ci-wait"
 }
 
 @test "ci-wait: zero seconds returns slept:true immediately" {

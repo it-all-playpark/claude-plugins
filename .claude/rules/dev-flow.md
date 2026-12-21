@@ -22,7 +22,6 @@ paths:
 - `exec-proxy.md` — exec-proxy の失敗ポリシー表
 - `analyze-issue.md` — analyze の出力キー
 - `capability-bound.md` — 能力しだいの判断と sunset トリガ
-- `jev.md` — analyze の意味判定（Jev）の前提とインターフェース
 - `justification-classes.md` — 正当化クラスごとの機構の一覧
 
 ## 構造
@@ -43,7 +42,7 @@ paths:
 - 軸A invariant: deterministic oracle / seed / critical は全 gate_policy で blocking。danger-grep の fail-closed と決定論ゲートを policy で緩めない。記録専用 telemetry は gate 入力にしない
 - Merge tier は pr-iterate の後（fix 後の最終 tree で danger 再 reconcile）。fixes_applied>0 は Final reconcile で test 再実行、red / 再検証不能は HOLD（PR の CI は PR が書き換えうるため代替しない）。flake も外さない: `failed_files` 非空の red（skip の run は Validate）は落ちたファイルだけ 1 回再実行し、green は `final_test_flaky` で開示のみ（単体再実行の green は PR が書いたテストの出力）。全件・2 回目の再実行・LLM 判定はしない
 - danger-grep 失敗は fail-closed（全 SEC seed unchecked → HOLD）。決定論 gate の入力の失敗は fail-safe（安全側 floor・HOLD）、advisory 信号は fail-open（proxy ごとの割り当ては `exec-proxy.md`）。理由: 決定論 gate の入力不明を通過と同一視しない
-- analyze ゲート（Setup 末尾）は prerun の決定論 analyze（`analyze-issue --contract` + Jev）の検証とゲートのみ。spawn は引いたら `analyze-clarify#N`、通過後は全 AC を渡す `ac-observational#N` の 1 回ずつ（観測型は絞らずこれだけが判定）。LLM に issue を転写させない。AC 空・comment_conflicts / uncertain 非空は needs_clarification で終端（意味的矛盾の要否は決定論で決まらず、LLM が黙って片方を採ると訂正が反映されない）
+- analyze ゲート（Setup 末尾）は prerun の決定論 analyze（`analyze-issue --contract`）の検証とゲートのみ。spawn は引いたら `analyze-clarify#N`、通過後は全 AC を渡す `ac-observational#N` の 1 回ずつ（観測型は絞らずこれだけが判定）。LLM に issue を転写させない。AC 空・uncertain 非空は needs_clarification。comment は実装役が先に読み訂正・確認待ちは NEEDS_CONTEXT（本文に無い要件が入るため）。無権限の comment は prerun が止める。未定の互換性はレビュー役が差分で確かめ resolved 以外 HOLD
 - empty-diff gate は fail-closed（cross-repo は人間ラベル opt-in + 決定論 dirty 検証が揃った場合のみ graceful 終端）
 - block_class は `approach_mismatch` / `guard_blocked` の閉じた enum。guard_blocked は replan ループから除外し判定役へ直行
 - isolation probe: `written:false` は fail-closed（throw）。probe 自体の失敗は fail-open。`bgIsolation:"none"` による guard 無効化は採らない（共有 checkout 汚染は blast-radius。設定緩和で sunset しない）
@@ -61,11 +60,11 @@ paths:
 
 ## exec-proxy（起動形の制約）
 
-- script は `bin/` の bare 名を**先頭トークン**にする。絶対パス・`bash`/`cd`/env 前置は書かない。人が起動する `security-review-isolated` は workflow・subagent から呼ばない
-- dev-flow の `bin/` は sandbox 内で動かし excludedCommands に登録しない（子の hook・テストが sandbox 外で走る。blast-radius）。sandbox で揃わない pre-push の前提は hook で skip。prerun は repo の任意コードを実行しない
+- script は絶対パス `<plugin_root>/libexec/<name>` を**先頭トークン**にする。bare 名・`bash`/`cd`/env 前置は書かない。人が起動する `security-review-isolated` は workflow・subagent から呼ばない
+- `libexec/` は sandbox 内で動かし excludedCommands に登録しない（子の hook・テストが sandbox 外で走る。blast-radius）。sandbox で揃わない pre-push の前提は hook で skip。prerun は repo の任意コードを実行しない
 - 起動元 repo の `.git/config` を書く git / gh（`push -u`・`--track`・`gh pr checkout`）を使わない（sandbox 内で書けない）。push は `pr-push`（`git push origin HEAD`）、済みかは `origin/<branch>` と比べる。hook 失敗と確定した push だけ 1 回差し戻す。`redgreen-verify` / `run-tests` は index を書く git も使わない
 
-> GitHub I/O の規範の適用範囲は workflow の subagent が起動する `bin/` のスクリプト（skill wrapper の preflight の `dev-flow-prerun`・`pr-iterate-prerun` は範囲の外）。スクリプトが持てる認証付き network I/O は、読み取り専用の gh を 1 回（snapshot 1 枚。失敗は error / ok:false に倒し成功を合成しない）と、`pr-push` の push（`start` / `wait` / `stop` で切り離す。lock 1800 秒・待機累計 3600 秒）の 2 つに限り、その外に**例外はない**。書き込み系の gh は subagent の bare 単文に置く（先頭トークンが gh・--repo 付き、cd &&・bash・env 前置禁止）。prompt に sandbox / excludedCommands / 特定パス起動の理由を書いてはならない — exec-proxy prompt は決定論スクリプトへの verbatim 転写契約であり、起動形の正しさは設定側（`bin/` の PATH・isolation guard）の不変条件。設定の正当化は本ファイルにだけ置き、per-prompt で再説明しない（再説明は転写契約に判断余地を持ち込み、下流の prompt へ引用・増幅される）
+> GitHub I/O の適用範囲は workflow の subagent が起動する `libexec/` のスクリプト（skill wrapper の preflight の `dev-flow-prerun`・`pr-iterate-prerun` は範囲の外）。gh は REST（`gh api`）だけ（GraphQL は cloud session で 403）。スクリプトの認証付き network I/O は、最初に読んだ head sha に固定した読み取り GET の組（snapshot 1 枚と数える。失敗は error / ok:false に倒し成功を合成しない）と、`pr-push` の push（`start` / `wait` / `stop` で切り離す。lock 1800 秒・待機累計 3600 秒）の 2 つに限り、その外に**例外はない**。書き込み系の gh は subagent の bare 単文に置く（先頭が `gh api`・`repos/<repo>` 付き、前置禁止）。prompt に sandbox / excludedCommands / 特定パス起動の理由を書いてはならない — exec-proxy prompt は verbatim 転写契約で、起動形の正しさは設定側（isolation guard）の不変条件。設定の正当化は本ファイルにだけ置き、prompt で説明しない（転写契約に判断余地を持ち込み、下流へ増幅される）
 
 ## inline 生成区間
 

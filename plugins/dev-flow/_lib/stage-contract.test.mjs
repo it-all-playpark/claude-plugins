@@ -1,6 +1,6 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { EVALUATE_ARGS_SPEC, EVALUATE_RESULT_SPEC, stageShapeErrors, validateStageArgs } from './stage-contract.mjs';
+import { EVALUATE_ARGS_SPEC, EVALUATE_RESULT_SPEC, requirePluginRoot, stageShapeErrors, validateStageArgs } from './stage-contract.mjs';
 
 const SPEC = { issue: 'string', repo: 'string|null', pr: { pr_number: 'string|number' }, iterate: 'object|null', list: 'array' };
 const OK = { issue: '1', repo: null, pr: { pr_number: 5 }, iterate: { status: 'lgtm' }, list: [] };
@@ -32,10 +32,10 @@ test('[stage-contract] 違反は全部まとめて返す', () => {
 
 // dev-flow-evaluate.js（Diff triage）の受け渡し。子は引数を validateStageArgs で、親は返り値を stageShapeErrors で確かめる。
 const EVALUATE_ARGS = {
-  base: 'main', worktree: '/tmp/wt', gate_policy: 'llm-major-advisory',
+  plugin_root: '/plugin', base: 'main', worktree: '/tmp/wt', gate_policy: 'llm-major-advisory',
   state: {
     req: { acceptance_criteria: ['a'] }, plan: { serial: [] }, concerns: [],
-    dhPrompt: 'worktree-diff-hash /tmp/wt origin/main',
+    dhPrompt: '/plugin/libexec/worktree-diff-hash /tmp/wt origin/main',
     greenFixCount: 0, implDroppedCount: 0,
     baseFailing: { env: [] },
   },
@@ -93,4 +93,11 @@ test('[stage-contract] EVALUATE_RESULT_SPEC: PR 工程が読む state を検証�
   // runEval は evalForced の代わりにならない
   const { evalForced: _e, ...stateWithoutForced } = EVALUATE_RESULT.state;
   assert.deepEqual(stageShapeErrors({ ...EVALUATE_RESULT, state: { ...stateWithoutForced, runEval: true } }, EVALUATE_RESULT_SPEC), ['state.evalForced: 欠落']);
+});
+
+test('[stage-contract] requirePluginRoot: 絶対パスの plugin_root はその値を返し、無い・相対・文字列でない値は throw する', () => {
+  assert.equal(requirePluginRoot('dev-flow', { plugin_root: '/opt/plugins/dev-flow' }), '/opt/plugins/dev-flow');
+  for (const bad of [undefined, null, '5', {}, { plugin_root: '' }, { plugin_root: 'plugins/dev-flow' }, { plugin_root: './dev-flow' }, { plugin_root: '${CLAUDE_PLUGIN_ROOT}' }, { plugin_root: 7 }]) {
+    assert.throws(() => requirePluginRoot('dev-flow', bad), /^Error: dev-flow: args\.plugin_root が無い・絶対パスでない/, JSON.stringify(bad));
+  }
 });

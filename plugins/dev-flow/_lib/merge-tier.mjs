@@ -185,10 +185,10 @@ export function classifyCiChecks(ciChecks) {
   return { state, failedNames, pendingNames, error: null };
 }
 
-// PR body の Closes 行決定論検証（issue #661）の状態 enum。'verified': gh pr view --json body に
-// Closes #<issue> 行を確認済み。'reinjected': 欠落を検出し gh pr edit --body-file で再投入し確認済み。
+// PR body の Closes 行決定論検証（issue #661）の状態 enum。'verified': PR の body に
+// Closes #<issue> 行を確認済み。'reinjected': 欠落を検出し本文の PATCH（gh api）で再投入し確認済み。
 // 'missing': 欠落を検出し再投入も失敗（または再投入後も欠落）— fail-closed で HOLD 理由に載せる。
-// 'unverified': gh pr view 自体が失敗（fail-open、警告のみ）。canonical は `_lib/pr-artifacts.mjs`
+// 'unverified': PR の読み取り自体が失敗（fail-open、警告のみ）。canonical は `_lib/pr-artifacts.mjs`
 // の PR_CLOSES_STATUS_VALUES（同値性は merge-tier.test.mjs が pin する）。本ファイルでは top-level
 // named export を持たない — pr-artifacts.mjs と本ファイルは両方とも dev-flow-evaluate.js と dev-flow-finalize.js へ inline されるため、
 // 同名 export const を重複宣言すると tools/sync-inlines.mjs の top-level declaration collision 検知に
@@ -210,7 +210,7 @@ export function aggregateHoldKind(holdReasons) {
   return 'deterministic_recheck';
 }
 
-// gh pr view --json mergeable,mergeStateStatus の生出力を 3 値 enum に写像する pure 関数。
+// PR の mergeable / mergeStateStatus（gh pr view --json と同じ語）を 3 値 enum に写像する pure 関数。
 // 'conflicting': base branch と conflict（mergeable=CONFLICTING もしくは mergeStateStatus=DIRTY）。
 // 'clean': mergeable=MERGEABLE かつ conflict なし。
 // 'unknown': proxy 失敗（ok!==true / null）または GitHub が mergeability 未計算（UNKNOWN 等）。
@@ -302,7 +302,7 @@ export function classifyMergeableState(meta) {
 //   partitionUncheckedBlocking の testsurf_uncleared）。非空なら 'testsurf_uncleared'（human_judgment）で HOLD する。
 //   未指定/空 = reason 追加なし。
 // s.mergeableState (optional 'clean'|'conflicting'|'unknown'): classifyMergeableState() が
-//   gh pr view --json mergeable,mergeStateStatus を写像した結果（issue #405）。'conflicting' は
+//   PR の mergeable / mergeStateStatus を写像した結果（issue #405）。'conflicting' は
 //   他条件によらず無条件 HOLD reason を追記する（blast-radius クラス、gate_policy に依らず不変 —
 //   base branch と conflict した状態で REVIEW を出すと merge 不能な PR を出荷することになる）。
 //   'clean'/'unknown'/未指定は reason 追加なし（fail-open no-op、regression なし）。'unknown' は
@@ -311,7 +311,7 @@ export function classifyMergeableState(meta) {
 // s.prClosesStatus (optional 'verified'|'reinjected'|'missing'|'unverified'): PR body の
 //   `Closes #<issue>` 行の決定論検証結果（issue #661、PR_CLOSES_STATUS_VALUES）。'missing'
 //   （欠落を検出し再投入も失敗）のときのみ専用 HOLD reason（deterministic_recheck）を追記する
-//   （gh pr edit --body-file の再投入で解消しうるため human_judgment ではない）。
+//   （本文の再投入で解消しうるため human_judgment ではない）。
 //   'verified'/'reinjected'/'unverified'/未指定は reason 追加なし（fail-open no-op、regression なし）。
 //   out-of-enum は明示 error（後方互換 scaffolding 禁止規約）。
 // s.ciChecks (optional {ok:true, checks:Array}|{ok:false, error}): merge-tier-facts の checks サブ結果

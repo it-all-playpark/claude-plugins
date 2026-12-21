@@ -8,7 +8,7 @@ bats_require_minimum_version 1.5.0
 # claude の stub は起動時の cwd・argv・stdin（prompt）と、prompt の diff_path が起動時に読めたかを記録し、
 # CLAUDE_STUB_RESPONSE の内容を stdout に出す。
 
-BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/bin/security-review-isolated"
+BIN="$(cd "$(dirname "$BATS_TEST_FILENAME")/../.." && pwd)/libexec/security-review-isolated"
 
 setup() {
     ORIGIN="$BATS_TEST_TMPDIR/origin.git"
@@ -43,8 +43,7 @@ setup() {
     mkdir -p "$STUB_DIR"
     cat >"$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$GH_STUB_LOG"
-cat "$GH_STUB_FIXTURE"
+GH_STUB_STDERR="" GH_STUB_EXIT=0 GH_STUB_STDOUT="$GH_STUB_FIXTURE" exec bash "$GH_REST_STUB" "$@"
 STUB
     cat >"$STUB_DIR/claude" <<'STUB'
 #!/usr/bin/env bash
@@ -61,6 +60,7 @@ STUB
     export PATH="$STUB_DIR:$PATH"
     export GH_STUB_LOG="$BATS_TEST_TMPDIR/gh.log"
     export GH_STUB_FIXTURE="$BATS_TEST_TMPDIR/pr.json"
+    export GH_REST_STUB="$BATS_TEST_DIRNAME/../../_lib/test-helpers/gh-rest-stub.sh"
     export CLAUDE_STUB_DIR="$BATS_TEST_TMPDIR/claude-rec"
     export CLAUDE_STUB_RESPONSE="$BATS_TEST_TMPDIR/claude-response.json"
     mkdir -p "$CLAUDE_STUB_DIR"
@@ -85,7 +85,7 @@ MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","l
     run bash "$BIN" 5
     [ "$status" -eq 0 ]
 
-    grep -qxF 'pr view 5 --json headRefOid,baseRefName' "$GH_STUB_LOG"
+    grep -qxF 'api repos/{owner}/{repo}/pulls/5' "$GH_STUB_LOG"
 
     cwd="$(cat "$CLAUDE_STUB_DIR/cwd")"
     [[ "$(basename "$cwd")" == dev-flow-security-review-cwd-* ]]
@@ -125,12 +125,12 @@ MAJOR_ISSUE='[{"severity":"major","topic":"hook-injection","file":"CLAUDE.md","l
     [ -z "$(ls -A "$TMPDIR")" ]
 }
 
-@test "--repo owner/repo は gh pr view に渡す" {
+@test "--repo owner/repo は PR の読み取りに渡す" {
     respond '[]'
     cd "$ROOT"
     run bash "$BIN" 5 --repo acme/skills
     [ "$status" -eq 0 ]
-    grep -qxF 'pr view 5 --repo acme/skills --json headRefOid,baseRefName' "$GH_STUB_LOG"
+    grep -qxF 'api repos/acme/skills/pulls/5' "$GH_STUB_LOG"
 }
 
 @test "一時ディレクトリが checkout の中なら claude を起動せず exit 2" {

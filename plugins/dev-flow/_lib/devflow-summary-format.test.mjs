@@ -2163,7 +2163,7 @@ test('PR#662 レビュー: mergeable_conflicting 単独 HOLD でも結論行が�
   assert.ok(body.includes('| base branch と conflict | PR を直す | base branch と conflict | conflict を解消して push する |'), 'HOLD 理由テーブルの対応列');
 });
 
-test('issue #661: pr_closes_missing 単独 HOLD で現状/対応表示と gh pr edit の再投入手順が出る（結論行は修正作業が必要）', () => {
+test('issue #661: pr_closes_missing 単独 HOLD で現状/対応表示と本文の再投入手順が出る（結論行は修正作業が必要）', () => {
   const body = buildDevflowSummaryBody({
     ...BASE_INPUT,
     mergeTier: 'HOLD',
@@ -2176,8 +2176,8 @@ test('issue #661: pr_closes_missing 単独 HOLD で現状/対応表示と gh pr 
     '現状列に Closes 欠落の説明が出る',
   );
   assert.ok(
-    body.includes('`gh pr edit 42 --body-file <本文ファイル>` で Closes 行を含む本文を再投入する'),
-    '対応列に gh pr edit の再投入手順が出る（pr 番号は入力値）',
+    body.includes('`gh api -X PATCH repos/{owner}/{repo}/pulls/42 -F body=@<本文ファイル>` で Closes 行を含む本文を再投入する'),
+    '対応列に本文の再投入手順が出る（pr 番号は入力値）',
   );
   assert.ok(!body.includes('修正作業は不要'), '結論行は「修正作業は不要」ではない');
 });
@@ -2374,10 +2374,10 @@ test('issue #1082: security_review_unresolved は stop_reason=reviewer_context_c
   }).split('\n').find((l) => l.startsWith(`| ${REASON} |`));
   const changed = rowOf({ target: true, status: 'unresolved', stop_reason: 'reviewer_context_changed', rounds: 0, critical: 0, major: 0, minor: 0 });
   // 対応列: 変わった指示ファイルの一覧コマンドと、隔離した security review（issue #1083）の実行案内
-  const ISOLATED = 'Anthropic API に通信できるシェル（plugin の bin/ が PATH に載る Claude Code のセッション等）で `security-review-isolated 42` を実行すると、PR の worktree に入らない別プロセスで security review を回せる（結果は gate に戻らない — merge 判断の材料）';
+  const ISOLATED = 'Anthropic API に通信できるシェルで、dev-flow plugin を置いた場所の `libexec/security-review-isolated 42` を絶対パスで実行すると、PR の worktree に入らない別プロセスで security review を回せる（結果は gate に戻らない — merge 判断の材料）';
   assert.equal(changed, `| ${REASON} | 人が確かめる | 指示ファイルを変える PR なので自動 review をしていない（review 0 回） | \`gh pr diff 42 --name-only \\| grep -iE '(^\\|/)(claude(\\.local)?\\|agents)\\.md$\\|^\\.claude/'\` で変わった指示ファイルを一覧し、人が中身と diff を確認する（\`@\` import 先も確かめる）。${ISOLATED} |`);
   for (const want of ['自動 review をしていない', '指示ファイルを変える PR', 'review 0 回']) assert.ok(changed.includes(want), want);
-  for (const want of ['`security-review-isolated 42`', 'Anthropic API に通信できるシェル', 'plugin の bin/ が PATH に載る Claude Code のセッション', 'gate に戻らない', 'merge 判断の材料']) assert.ok(changed.includes(want), want);
+  for (const want of ['`libexec/security-review-isolated 42`', 'Anthropic API に通信できるシェル', 'dev-flow plugin を置いた場所の', 'gate に戻らない', 'merge 判断の材料']) assert.ok(changed.includes(want), want);
   assert.ok(!changed.includes('clear になっていない（'), '現状に「clear になっていない」を出さない');
   // 確認コマンドと実行案内は固定で、差し込むのは PR 番号だけ（PR が決めた文字列 — ファイル名・branch 名 — は入らない）
   const other = buildDevflowSummaryBody({
@@ -2385,7 +2385,7 @@ test('issue #1082: security_review_unresolved は stop_reason=reviewer_context_c
     holdReasons: [{ code: 'security_review_unresolved', reason: REASON, kind: 'human_judgment' }], holdKind: 'human_judgment',
     securityReview: { target: true, status: 'unresolved', stop_reason: 'reviewer_context_changed', rounds: 0 },
   }).split('\n').find((l) => l.startsWith(`| ${REASON} |`));
-  assert.equal(other, changed.replace('gh pr diff 42 ', 'gh pr diff 7 ').replace('`security-review-isolated 42`', '`security-review-isolated 7`'));
+  assert.equal(other, changed.replace('gh pr diff 42 ', 'gh pr diff 7 ').replace('`libexec/security-review-isolated 42`', '`libexec/security-review-isolated 7`'));
 
   // review を実行して critical / major が残った・review 前の別の前提チェックで止めた・review に到達しなかった run は従来の文面
   const ACTION = '`/pr-iterate 42` で回収するか、人が diff を確認する（指摘の本文は公開コメントに載せない）';
@@ -3386,7 +3386,7 @@ test('issue #1359 AC-2: HOLD_REASON_CODES の全 code について HOLD の表�
 // 機械の確認が 4 項目とも ✅ で、ほかの出どころも空の入力（判断カードは「なし」）
 const CLEAN_1406 = () => ({ ...BASE_INPUT, acResults: VERIFIED_AC, blockingItems: cleanSec1359() });
 const CLOSES_REASON_1406 = 'PR body に Closes 行なし';
-const CLOSES_ACTION_1406 = '`gh pr edit 42 --body-file <本文ファイル>` で Closes 行を含む本文を再投入する';
+const CLOSES_ACTION_1406 = '`gh api -X PATCH repos/{owner}/{repo}/pulls/42 -F body=@<本文ファイル>` で Closes 行を含む本文を再投入する';
 const FOLLOWUP_1406 = { severity: 'major', topic: 'out', file: 'docs/outside.md', line: 3, description: 'worktree の外の設定が要る', suggestion: '人間が足す' };
 const REVIEW_POINT_1406 = '追加した直後は一覧に名前が並ばない（変更前は即時に表示）';
 const CI_CHECK_1406 = 'マージ前: PR の CI（`full-ci` ラベルで走る build / docker-build / 全 unit テスト等）の結果を確認する — ci の AC はローカル実行で判定済みで、run は check の結果を待っていない';
