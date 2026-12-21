@@ -52,7 +52,7 @@ export const SECURITY_REVIEW_SCHEMA = {
 //     （merge tier が green の根拠から外す）・Final reconcile の再テスト・evaluator・pr-reviewer（テストの起動経路の変更を確かめる）・
 //     人間の merge が持つ
 //   - issue 本文を通じた prompt injection: dev-flow は人がその issue を読んで選び、起動する（外部の人の issue は起動前に人が本文を読む）。
-//     起動した人が GitHub の画面で読める本文は、その人の入力として扱う（利用者の決定）。画面に出ない HTML コメントと、権限の無い
+//     起動した人が GitHub の画面で読める本文は、その人の入力として扱う（利用者の決定）。画面に出ない文（HTML コメント等）と、権限の無い
 //     投稿者の comment は起動した人が読んでいないので境界の内側に残す
 // 文面を変えたら tools/security-boundary-canary.mjs を回す（境界を引き直すきっかけになった指摘と、内側に残す攻撃の対照を
 // 判定役に通し、期待どおりに分けるかを見る。LLM の判定なので CI には入れない）。

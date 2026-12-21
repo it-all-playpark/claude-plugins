@@ -214,7 +214,7 @@ BODY-ONLY-MARKER" "[$(comment mallory NONE 'COMMENT-ONLY-MARKER')]"
     fixture "$WORK/i.json" "feat: x" "$AC_BODY"
     run_analyze "$WORK/i.json" --repo acme/skills
     [ "$status" -eq 0 ]
-    grep -qx -- 'api repos/acme/skills/issues/7' "$GH_LOG"
+    grep -qx -- 'api repos/acme/skills/issues/7 -H Accept: application/vnd.github.full+json' "$GH_LOG"
 }
 
 @test "gh 到達不能 -> ok:false + reason（exit 0）" {

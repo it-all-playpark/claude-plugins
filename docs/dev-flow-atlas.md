@@ -55,8 +55,8 @@ flowchart TD
 
     S -.->|"fail-closed"| AB["throw / workflow abort"]
     V -.->|"空 diff が 2 回連続"| AB
-    S -.->|"analyze ゲート（Setup 末尾）:<br/>prerun analyze 失敗 / AC 空 /<br/>comment の訂正・矛盾 / 判定役が未確定"| NC["needs_clarification<br/>worktree は保持"]
-    I -.->|"NEEDS_CONTEXT"| NC
+    S -.->|"analyze ゲート（Setup 末尾）:<br/>prerun analyze 失敗 / AC 空・上限超え /<br/>権限の無い人の comment / repo 内外が混ざった AC"| NC["needs_clarification<br/>worktree は保持"]
+    I -.->|"NEEDS_CONTEXT<br/>（comment の訂正・食い違い・確認待ちを含む）"| NC
     SF -.->|"risk 欠落・実行不能"| FC["fail-closed<br/>merge tier HOLD 強制"]
     SF -.->|"dev-flow-evaluate-run の throw /<br/>返り値の形が不正"| EH["HOLD・PR は作らない<br/>(handoff は親が 1 回)"]
 ```
