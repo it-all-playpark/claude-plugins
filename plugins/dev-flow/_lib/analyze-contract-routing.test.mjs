@@ -14,7 +14,7 @@
 //   (d) clarify agent の null / throw は fail-open（ゲート理由をそのまま missing_context にする）
 //   (e) 通常経路の isolation-probe は Analyze ゲート後（分類 agent の後）・Implement 前に 1 回（needs_clarification 経路では 0 回）
 //   (f) args.setup.analyze が ok:true だが whitelist 不合格 → fail-closed throw（推測で REQ を組まない）
-//   (g) clarify prompt はゲート理由を verbatim で含み、issue は analyze-issue の直接実行（切断時は dump を Read）で読ませ、
+//   (g) clarify prompt はゲート理由を verbatim で含み、issue は prerun が書いた本文のファイルの Read で読ませ、
 //       issue 転写（gh の直接実行 / sandbox 語）を指示しない
 //   (h) REQ が prerun の analyze から組まれる: breaking_change / AC が dev-implementer prompt と shape に届く
 //   (i) open な blocker（issue #744）: needs_clarification（source=blocked_by）で journal handoff 以外の spawn 0、
