@@ -70,6 +70,15 @@ if ! ISSUE_JSON=$(bash "$SCRIPT_DIR/../../_shared/scripts/gh-rest.sh" "${GH_ARGS
     die_json "gh-rest issue-view ${ISSUE_NUMBER}${REPO:+ (--repo $REPO)} failed: ${GH_STDERR:-exit non-zero}"
 fi
 
+# 本文から GitHub の画面に出ない HTML コメントを除き、以降はこの本文だけを使う（AC・互換性の手がかり・issue_body の
+# どれからも、起動した人が読んでいない文を後段の agent に渡さない）。除けなければ止める。
+# NODE_USE_SYSTEM_CA は sandbox の中の node が stderr に ERROR 行を出す原因になるので外す（この node は network に出ない）
+if jq -e '(.body // "") | contains("<!--")' >/dev/null <<<"$ISSUE_JSON"; then
+    require_cmd "node" "node not installed (required to strip HTML comments from the issue body)"
+    ISSUE_JSON=$(env -u NODE_USE_SYSTEM_CA node "$SCRIPT_DIR/../../_lib/scripts/visible-issue-body.mjs" <<<"$ISSUE_JSON") \
+        || die_json "failed to strip HTML comments from the issue body"
+fi
+
 # Extract fields
 TITLE=$(echo "$ISSUE_JSON" | jq -r '.title // ""')
 STATE=$(echo "$ISSUE_JSON" | jq -r '.state // "unknown"')
@@ -77,13 +86,12 @@ BODY=$(echo "$ISSUE_JSON" | jq -r '.body // ""')
 LABELS=$(echo "$ISSUE_JSON" | jq -c '[.labels[].name] // []')
 MILESTONE=$(echo "$ISSUE_JSON" | jq -r '.milestone.title // null')
 # Issue reporter login (fixture / gh output missing "author" -> "" 扱い, plain jq
-# null-safety, not a legacy fallback branch). Used downstream (dev-flow prerun-analyze.sh)
-# as one of the trust signals for commenter permission alongside author_association
-# (issue #573 review on PR #578): an issue's own reporter may correct their own request
-# in a follow-up comment even without elevated repo permissions.
+# null-safety, not a legacy fallback branch). prerun-analyze.sh does not use it to trust
+# commenters: anyone can open an issue on a public repo, so being the reporter does not
+# prove write permission.
 # Emitted with json_escape (NOT json_str): json_str maps an empty string to JSON
 # `null` (correct for milestone, where "absent" is the meaning), but issue_author
-# must stay a string so the consumer compares login-to-login and never conflates
+# must stay a string so a consumer never conflates
 # "unknown reporter" with a JSON null of some other origin.
 ISSUE_AUTHOR=$(echo "$ISSUE_JSON" | jq -r '.author.login // ""')
 # Issue updatedAt (body edit / comment / label change のいずれかの最終時刻。gh の issue
@@ -399,7 +407,7 @@ run_contract_mode() {
     ac_items_json=$(printf '%s\n' "$ac_items" | grep -v '^[[:space:]]*$' | json_array || true)
     [[ -z "$ac_items_json" ]] && ac_items_json="[]"
 
-    # issue_body is the raw body in full (AC section included, never capped): prerun-analyze.sh
+    # issue_body is the body in full minus HTML comments (AC section included, never capped): prerun-analyze.sh
     # writes it to the worktree and feeds it to its judgements. jq reads it from the issue JSON on
     # stdin, not from --arg: a long multibyte body exceeds Linux's 128KiB per-argument limit.
     # comments come through stdin (the second JSON value) for the same reason.
@@ -501,7 +509,7 @@ if (( BODY_TOTAL_CHARS > BODY_PREVIEW_MAX_CHARS )); then
 fi
 
 # --dump-body <file> (standard / comprehensive depth only): when any excerpt above was
-# truncated, write the raw body verbatim to <file> and report its absolute path as
+# truncated, write the whole body (HTML comments removed) to <file> and report its absolute path as
 # body_dump_path so the consumer can Read the full text without re-fetching the issue.
 # Nothing is written (body_dump_path: null) when no excerpt was cut — the excerpts already
 # carry the whole body, and a stray file per run would only accumulate.

@@ -21,7 +21,7 @@ script を変えるたびにずれる。
 
 `--contract` の出力のうち prerun が読むのは、次の意味を持つ生シグナル:
 
-- **要件**: AC 節の項目（`acceptance_criteria`）と、AC 節を含む本文の全文（`issue_body`。切らない）。AC 見出しが
+- **要件**: AC 節の項目（`acceptance_criteria`）と、AC 節を含む本文の全文（`issue_body`。HTML コメントを除き、長さでは切らない）。AC 見出しが
   許容表記に一致しないときは `acceptance_criteria` を空のまま、その見出し行を `ac_heading_near_miss` に載せる
 - **互換性の手がかり**: title + body の決定論 keyword scan（`breaking_keyword_scan`）と、title の
   conventional prefix の `!`（`title_breaking_marker`）
@@ -112,7 +112,11 @@ comment は全件を渡し、件数でも長さでも切らない。総量に上
 
 ## 本文の全文の渡し方
 
-prerun（`dev-flow-prerun`）は本文の全文を長さに関わらず `<worktree>/.devflow-tmp/issue-body.md` へ byte 一致で
+`analyze-issue` は取得した本文から HTML コメント（`<!-- ... -->`、閉じていないものは末尾まで）を除き、AC・互換性の手がかり・
+`issue_body` をすべてその本文から作る。起動した人は GitHub の画面で本文を読んで issue を選ぶので、画面に出ない文を実装役・
+質問作成役に渡さない。コードとして表示される `<!--` は残す（残す条件は `_lib/scripts/visible-issue-body.mjs`）。
+
+prerun（`dev-flow-prerun`）はその本文の全文を長さに関わらず `<worktree>/.devflow-tmp/issue-body.md` へ
 書く（`.devflow-tmp` の clean の後なので、再利用 worktree の再実行では最新の本文になる。clean の後に追跡済みの
 ファイル・symlink が残る worktree では、書き込みが worktree の外に届くか、配下の CLAUDE.md 等が本文を読む agent に指示として
 届くので prerun が書く前に `ok:false` で止まる）。dev-implementer は

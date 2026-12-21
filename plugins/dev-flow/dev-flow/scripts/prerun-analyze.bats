@@ -596,6 +596,14 @@ path_without_node() {
     echo "$output" | jq -e '.uncertain == []'
 }
 
+@test "HTML コメントのある本文は、除くための node が無ければ本文を書かずに ok:false" {
+    fixture "$WORK/i.json" "feat: add button" "$AC_BODY"$'\n''<!-- HIDDEN -->'
+    PATH="$(path_without_node)" run_analyze "$WORK/i.json" --body-file "$WORK/issue-body.md"
+    [ "$status" -eq 0 ]
+    echo "$output" | jq -e '.ok == false and (.reason | test("node not installed"))'
+    [ ! -e "$WORK/issue-body.md" ]
+}
+
 # ---- 引数 ----
 
 @test "--issue 欠落 / 非数値 -> exit 2" {

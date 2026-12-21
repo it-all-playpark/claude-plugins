@@ -751,17 +751,16 @@ Just prose, no checkbox or numbered items here."
 }
 
 # ===========================================================================
-# author_association / issue_author passthrough for comment_overrides trust
-# gating (PR #578 review round 2 of #573's contract)
+# author_association / issue_author passthrough. prerun-analyze.sh decides
+# which commenters to trust; this script only passes the values on.
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
 # (ac1) standard depth: comments[].author_association is passed through
 #       verbatim from gh's authorAssociation (transparent passthrough, not a
-#       decision made by this script — the adoption decision itself lives in
-#       dev-flow.js's analyzePrompt). Mixed trust levels in one issue must
-#       each retain their own association so the consuming LLM can restrict
-#       comment_overrides adoption per-comment.
+#       decision made by this script). Mixed trust levels in one issue must
+#       each retain their own association so prerun-analyze.sh can judge
+#       each comment on its own.
 # ---------------------------------------------------------------------------
 @test "standard depth: comments[].author_association passed through verbatim" {
     FIXTURE="$FIXTURE_DIR/standard-comments-association.json"
@@ -787,8 +786,7 @@ Just prose, no checkbox or numbered items here."
 
 # ---------------------------------------------------------------------------
 # (ac3) minimal depth: issue_author reflects the issue reporter's login
-#       (gh's author.login), used downstream to scope comment_overrides
-#       adoption to the issue reporter or OWNER.
+#       (gh's author.login).
 # ---------------------------------------------------------------------------
 @test "minimal depth: issue_author reflects issue reporter login" {
     FIXTURE="$FIXTURE_DIR/minimal-issue-author.json"
@@ -991,10 +989,10 @@ ${PAD}"
 }
 
 # ---------------------------------------------------------------------------
-# issue_body (contract mode only): the raw body in full, AC section included.
+# issue_body (contract mode only): the body in full (HTML comments removed), AC section included.
 # prerun-analyze.sh writes it to the worktree and feeds it to its judgements.
 # ---------------------------------------------------------------------------
-@test "contract mode: issue_body is the raw body verbatim (AC section included), never capped" {
+@test "contract mode: issue_body is the body verbatim when it has no HTML comment (AC section included), never capped" {
     FIXTURE="$FIXTURE_DIR/issue-body-long.json"
     LONG=$(printf 'x%.0s' $(seq 1 4500))
     BODY="## 背景"$'\n'"${LONG}"$'\n\n'"## 受け入れ基準"$'\n'"- [ ] AC one"$'\n'
@@ -1005,5 +1003,25 @@ ${PAD}"
         .issue_body == $body and
         (.scope_truncated == true) and
         (.scope | contains("## 受け入れ基準") | not)
+    '
+}
+
+@test "contract mode: HTML コメントの中の文は AC・互換性の手がかり・issue_body のどれにも出ず、コードの <!-- の後の AC は残る" {
+    FIXTURE="$FIXTURE_DIR/issue-html-comment.json"
+    BODY='## 受け入れ基準
+- [ ] AC one（目印 `<!-- dev-flow`）
+<!--
+- [ ] HIDDEN breaking
+-->
+- [ ] AC two
+<!-- HIDDEN'
+    make_fixture "$FIXTURE" "feat: add thing" "$BODY"
+    run analyze "$FIXTURE" 669 --contract
+    [ "$status" -eq 0 ]
+    [[ "$output" != *HIDDEN* ]]
+    echo "$output" | jq -e '
+        .acceptance_criteria == ["AC one（目印 `<!-- dev-flow`）", "AC two"] and
+        .breaking_keyword_scan == false and
+        (.issue_body | contains("AC two"))
     '
 }
