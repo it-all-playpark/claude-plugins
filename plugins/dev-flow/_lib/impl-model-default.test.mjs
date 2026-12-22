@@ -1,13 +1,13 @@
-// dev-implementer の既定 model が frontmatter（fable）であることを dev-flow.js 全体の VM 実行で pin する（issue #705）。
+// dev-implementer の既定 model が frontmatter（opus）であることを dev-flow.js 全体の VM 実行で pin する（issue #705）。
 //
 //   (b) call site: Implement（impl）・BLOCKED 再実装（reimpl-blocked#b）・local-verify の差し戻し（reimpl-local-verify#i）・
 //       empty-diff 差し戻し（reimpl-empty-diff）の dev-implementer call は opts に model キーを持たない
 //       （frontmatter 既定で起動）。model を渡すのは green-fix#i / green-fix#retry-i の 'sonnet' だけ
 //   (c) implementer の null は再試行されず 1 回で drop に計上される
 //   (d) micro / standard / complex の spawn 数・evaluator の spawn 数が shape 別経路の実測値と一致する
-//   (e) telemetry: impl_model_config は成功 / failure / abort の 3 経路で 'fable'
+//   (e) telemetry: impl_model_config は成功 / failure / abort の 3 経路で 'opus'
 //
-// frontmatter 値（model: fable / effort: medium）と impl_model_config リテラルの一致は review-model-frontmatter.test.mjs (d)。
+// frontmatter 値（model: opus / effort: medium）と impl_model_config リテラルの一致は review-model-frontmatter.test.mjs (d)。
 
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
@@ -60,7 +60,7 @@ const IMPL_ROUTES = {
 };
 
 for (const [label, route] of Object.entries(IMPL_ROUTES)) {
-  test(`[impl-model-default] (b) ${label} は dev-implementer を model 指定なし（frontmatter 既定 fable）で spawn する`, async () => {
+  test(`[impl-model-default] (b) ${label} は dev-implementer を model 指定なし（frontmatter 既定 opus）で spawn する`, async () => {
     const { calls, error } = await runFlow(route.overrides, route.extra ?? {});
     assert.equal(error, null, `run が throw した: ${error?.message}`);
     const hit = byLabel(calls, label);
@@ -164,12 +164,12 @@ const TELEMETRY_ROUTES = {
 };
 
 for (const [route, cfg] of Object.entries(TELEMETRY_ROUTES)) {
-  test(`[impl-model-default] (e) ${route} run の telemetry: impl_model_config は fable`, async () => {
+  test(`[impl-model-default] (e) ${route} run の telemetry: impl_model_config は opus`, async () => {
     const { journalPrompts, error } = await runFlow(cfg.overrides);
     assert.equal(error != null, cfg.throws, `throw の有無が想定と違う: ${error?.message}`);
     const payload = lastTelemetry(journalPrompts);
     if (route === 'failure') assert.equal(payload.outcome, 'failure');
     if (route === 'abort') assert.equal(payload.error_category, 'abort');
-    assert.equal(payload.telemetry.impl_model_config, 'fable');
+    assert.equal(payload.telemetry.impl_model_config, 'opus');
   });
 }

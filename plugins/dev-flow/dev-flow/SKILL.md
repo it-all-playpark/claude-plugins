@@ -220,7 +220,7 @@ NEEDS_CONTEXT で止まり、互換性が本文で決まらない issue は PR �
 needs_clarification で終端する）。ゲートを通過したら、全 AC を AC の文面と issue タイトルだけを読む分類 agent
 （`ac-observational#N`）に 1 回で渡し、観測型の判定と AC が指定した検証コマンドを受け取る（判定できない AC・agent の
 失敗は観測型として扱う）。ゲート直後に issue から単一 task の plan を合成するだけ（Plan phase は
-持たず、planner 系 agent は起動しない）で、Implement で `dev-implementer`（plan+impl 統合、fable / medium）を
+持たず、planner 系 agent は起動しない）で、Implement で `dev-implementer`（plan+impl 統合、opus / medium）を
 1 spawn する。BLOCKED 再実装（`reimpl-blocked#b`）・Validate の green-fix・パイプラインが実行して確かめた失敗の差し戻し
 （`reimpl-ac-verify#n`・`reimpl-local-verify#n`・`reimpl-push-hook`）も同じ agent への再 spawn。受入条件の判定は PR の後の
 review が返し、未達や指摘は pr-iterate の fix に回る（PR の前に判定して実装へ差し戻すループは持たない）。
