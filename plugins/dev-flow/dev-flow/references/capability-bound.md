@@ -133,15 +133,45 @@ report と比べて読む。
   test script の修正が中心で implementer と同じ推論を要さず、green-fix が入った run はフル経路になり、判定役の concern にテスト弱体化監査が入る。
   `maxTurns` は API リクエスト数で数え、opts では変えられないので frontmatter に置く
 - **sunset トリガ**: major モデルリリースごとの dry-run
-- **次のモデル世代での測り直し方**: 変える agent の frontmatter だけを新しい model・effort にして merge 済みの過去 run を同じ入力で
-  回し直し、verdict と critical/major 指摘の再現・結果を返さずに打ち切られた spawn の数・所要とコストを比べる。品質を落とさずに
-  所要かコストが下がるなら frontmatter を変える issue を立てる。品質ゲート agent に `opts.model` を渡さない不変条件は変えない。
+- **次のモデル世代での測り直し方**: 測る agent だけを新しい ID（割り当てを変える候補を測るときは frontmatter の model・effort）にし、
+  下の役割ごとの入力を前の ID の spawn と揃えて回し直す。入力は spawn の transcript（prompt と Read の結果）から取る。
+  全役割で、役割ごとの指標に加えて、結果を返さずに打ち切られた spawn の数・所要とコストを比べる。指標が劣化しなければ今の割り当てを保ち、
+  劣化するなら frontmatter の model・effort を変える issue を立てる。品質を落とさずに所要かコストが下がる割り当てが見つかったときも
+  同じ issue を立てる。品質ゲート agent に `opts.model` を渡さない不変条件は変えない
+  - 判定役（`evaluator`・`pr-reviewer`・`security-reviewer`・`security-judge`）: merge 済みの過去 run の判定を、同じ head と base の diff・
+    同じ受入条件（`security-judge` は同じ diff と同じ Codex の指摘）で回し直す。verdict と critical/major 指摘の再現が劣化しないこと。
+    `security-judge` は、前の ID が real とした指摘を unlikely / out_of_boundary に下げないこと（下げたものは diff に照らして正しいかを見る）
+  - 実装・修正役（`dev-implementer`・`pr-fixer`）: 判定を返さないので、出した変更を受け取る側の結果で比べる。`dev-implementer` は merge 済みの
+    過去 issue を同じ base commit から最初の review まで回し直し、review#1 の受入条件の判定・critical/major 指摘の件数・Validate が
+    green-fix なしで green になるかが劣化しないこと。`pr-fixer` は merge 済みの過去 run の fix を同じ PR head と同じ指摘（review・CI・
+    security review）から回し直し、次の round の review で渡した指摘が解消し、新しい critical/major 指摘とテストの red が増えないこと、
+    `deferred_security_ids` に入れて人に返した指摘が前の ID と食い違うなら、その理由が正しいこと
+  - 分類・質問役（`dev-runner`）: `ac-observational` は merge 済みの過去 run の issue タイトルと全 AC の文面で回し直し、AC ごとの観測型の判定と
+    AC が指定した検証コマンドが前の ID と一致すること。食い違う AC は文面に照らして正誤を決め、誤りと、判定できない（null）AC が増えないこと。
+    `analyze-clarify` は、ゲートで止まり、本文を直した後に merge まで進んだ issue の、止まった時点の本文とゲート理由で回し直し、全部の
+    ゲート理由に質問があること、issue の作成者が本文を直せばゲートを通る具体的な質問であること、本文に無い前提を足していないこと
+  - コマンド解決役（`test-command-resolver`）: merge 済みの過去 run の同じファイルの束から回し直す。解決できた束では `dir` と
+    そこで起動する全件用・ファイル指定用のコマンドの組が前の ID と一致すること。食い違う組は base の tree で起動し、対象のテストが漏れなく走るかで
+    正誤を決める。`unresolved` を返した束では新しい ID も `unresolved` を返すこと。推測で埋めたコマンド（束に根拠が無い・workflow の照合で
+    落ちる）と、解決できていた束での `unresolved` が増えないこと
+  - 中継役（`dev-runner-haiku`・`dev-runner-haiku-ro`・`dev-runner-haiku-wo`・`stdout-relay`・`security-codex-relay`）: merge 済みの過去 run の prompt を、
+    同じ出力になる tree で回し直す。push・PR 作成・コメント投稿のように外へ書く prompt は、検証用の repo と PR に宛先を替えて回す。
+    実行したコマンド（`dev-runner-haiku-wo` は書いたファイル）が prompt の指定と一字一句同じこと、返り値が実際の stdout・エラー文と同じで
+    schema を通ること、失敗を成功として返さないこと、hook に拒否された回数が増えないこと
+  - issue 本文の判定役（`issue-plan-reviewer`）: dev-flow の run では起動されないので、入力は過去の `issue-plan-reviewer` の transcript に残る
+    判定時の issue 本文にする。`blocking` が 1 件以上付いた本文と 0 件の本文の両方を使う（起票済みの本文は直した後のもので、それだけでは
+    見逃しが分からない）。チェックリストと対象コードの commit、兄弟の本文があればそれも新旧の ID で揃える。比べるのは次の 3 つ:
+    前の ID が `blocking` にした項目を新しい ID も `blocking` にするか（しなければ見逃し）、前の ID が `non-blocking` にした項目を新しい ID が
+    `blocking` にしたとき、引用と理由が本文と対象コードに照らして正しいか（正しい指摘か誤検知か）、返り値が Blocking Categories の
+    全項目の判定を持つか。見逃しと誤検知が増えず全項目の判定が揃えば今の割り当てを保ち、そうでなければ frontmatter の model・effort を
+    変える issue を立てる
+
   green-fix の override は frontmatter に無いので別に測る。override の別名（`'sonnet'`）が解決された ID の変化を dev-flow-health が
   起票したら（`model_changes` の `dev-flow:dev-implementer` のうち、transcript の prompt が green-fix のもの）、green-fix が入った
   merge 済みの過去 run の green-fix を同じ失敗の入力（同じ commit・同じ失敗したテストの出力）から新しい ID で回し直し、前の ID の
   結果と比べる — green-fix の後に Validate が green になるか・判定役のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
   打ち切られた spawn の数・所要とコスト。劣化しなければ override の別名を保ち、劣化するなら別名を変える issue を立てる
-- **直近の測定**: 2026-12-10、Claude Code 2.1.340: 解決後の model ID に変化なし（dev-flow-health の model_changes が空）で測り直しの合図なし。据え置き
+- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。解決後の model ID が変わった `dev-runner`・`test-command-resolver`（`claude-sonnet-5-6`）と `pr-reviewer`・`issue-plan-reviewer`（`claude-opus-5-6`）は、新しい ID でまだ測っていない。据え置き
 
 ### security-reviewer の cwd
 

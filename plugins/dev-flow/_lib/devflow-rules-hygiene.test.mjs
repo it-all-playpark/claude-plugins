@@ -216,6 +216,21 @@ test('(j2) model・effort の測り直し方は、green-fix の override の別�
   assert.deepEqual(overrideRemeasureErrors(withHow(how.replace('テスト弱体化監査', '監査'))), ['green-fix の override の測り直し方に「テスト弱体化監査」が無い']);
 });
 
+// どの agent の model ID が変わっても測り方が決まっているように、測り直し方は agents/ の全 agent を役割ごとの項目
+// （"- <役割>（`<agent>`・…）: ..."）のどれか 1 つに挙げる。指標の文言は照合しない
+const AGENT_NAMES = readdirSync(join(PLUGIN_ROOT, 'agents')).filter((f) => f.endsWith('.md')).map((f) => f.replace(/\.md$/, '')).sort();
+
+function remeasureRoleAgents(items) {
+  const how = items.find(({ title }) => title === MODEL_ITEM)?.fields[REMEASURE_FIELD] ?? '';
+  return [...how.matchAll(/ - [^（）`]+（((?:`[\w-]+`・?)+)）: /g)]
+    .flatMap(([, names]) => [...names.matchAll(/`([\w-]+)`/g)].map(([, n]) => n)).sort();
+}
+
+test('(j3) model・effort の測り直し方の役割分けは agents/ の全 agent を過不足なく 1 回ずつ挙げる', () => {
+  assert.ok(AGENT_NAMES.length > 0, 'agents/ に agent が無い');
+  assert.deepEqual(remeasureRoleAgents(capItems), AGENT_NAMES, '測り直し方の役割分けと agents/ の agent が食い違う');
+});
+
 // exec-proxy.md は proxy ごとの失敗ポリシー表だけを持つ。label は workflow に実在し、agent の担当・tools・maxTurns は書き写さない
 const EXEC_PROXY_MAX_BYTES = 30 * 1024;
 const EXEC_PROXY_HEADER = '| proxy と label | 失敗の検出 | ポリシー | 理由 |';
