@@ -572,6 +572,8 @@ const EXPECTED_PR_ITERATE = {
   'security-pr-base#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
   'security-pr-fetch#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。返り値は使わず、fetchの失敗はscopeがshaのobjectを読めないことで対象に倒れる' },
   'security-pr-head#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
+  // 終端で clear を捨てたままの run だけが読む PR head（issue #1524）
+  'security-pr-head#end': { config: PR_B5, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは終端のPR headを確かめられないとしてsecurity_reviewをnot_runのまま返すfail-closed' },
   'security-pr-base#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱いpr_head_unknownでsecurity_unresolvedへ（LGTMにしない）' },
   'security-pr-fetch#2': { config: PR_B2, policy: 'continue', reason: 'failOpenAgent経由。返り値は使わず、fetchの失敗はscopeがshaのobjectを読めないことで対象に倒れる' },
   'security-scope#1': { config: PR_B1, policy: 'continue', reason: 'failOpenAgent経由。throw/nullは対象として扱い、diffが無いのでreviewできずsecurity_unresolvedで終端（LGTMにしない）' },
