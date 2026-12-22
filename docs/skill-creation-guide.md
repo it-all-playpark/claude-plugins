@@ -28,7 +28,7 @@ allowed-tools:                      # 許可ツール（省略時はデフォル
   - Skill
   - Task
 model: sonnet                       # 実行モデル（省略可）
-effort: max                         # 推論深度（省略時 session 設定を継承）
+effort: high                        # 推論深度（省略時 session の effort を継承）
 context: fork                       # fork で別コンテキスト（省略可）
 agent: general-purpose              # context:fork 時のエージェント型（省略可）
 disable-model-invocation: false     # true で自動呼び出し禁止
@@ -48,7 +48,7 @@ user-invocable: true                # false でメニュー非表示（backgroun
 | `paths` | No | glob リスト。指定パス配下でのみ自動呼び出し有効化（省略時は全パス） |
 | `shell` | No | SKILL.md 本文中の `` !`command` `` 実行ブロックのシェル（`bash`（既定）/ `powershell`） |
 | `allowed-tools` | No | 許可ツールリスト |
-| `model` | No | 実行モデル指定。`/model` と同じ値か `inherit`: エイリアス（`default` / `best` / `fable` / `sonnet` / `opus` / `haiku` / `sonnet[1m]` / `opus[1m]` / `opusplan`）または完全な model ID（例: `claude-opus-5-5`） |
+| `model` | No | 実行モデル指定。`/model` と同じ値か `inherit`: エイリアス（`default` / `best` / `fable` / `sonnet` / `opus` / `haiku` / `sonnet[1m]` / `opus[1m]` / `opusplan`）または完全な model ID（例: `claude-opus-5-6`） |
 | `effort` | No | 推論深度（`low` / `medium` / `high` / `xhigh` / `max`）。session 設定を override |
 | `context` | No | `fork` で分離サブエージェント |
 | `agent` | No | `context:fork` 時のサブエージェントタイプ |
@@ -60,20 +60,23 @@ user-invocable: true                # false でメニュー非表示（backgroun
 
 ### effort の選び方
 
-`effort` は skill 実行時の推論深度（reasoning depth）を指定する。省略時は session の
-`effortLevel`（settings.json）を継承。Opus 4.7 は 5 段階全対応、Opus 4.6 / Sonnet 4.6 は
-`xhigh` 非対応で fallback する。
+`effort` は skill 実行時の推論深度（reasoning depth）を指定し、その skill が動くターンの終わりまで効く。
+省略時は session の effort を継承する。session の既定はモデルごとに決まり、Opus 5.5 以降・Sonnet 5.5 以降・
+Haiku 5.5・Fable 5.2 は `medium`。これらのモデルでは user の `~/.claude/settings.json` の top-level `effortLevel` は
+無視されるので、session の値を変えるときは `/effort` か `modelSettings.<model id>.effortLevel` を使う。
+
+同じ段階名でも深さはモデルごとに違う。モデルが変わったら前のモデルの値をそのまま正しいとみなさず、`medium` から測って決める。
 
 | 値 | 用途 | 例 |
 |---|------|-----|
 | `low` | 決定論的処理・CLI wrapper・フォーマット変換 | `zernio` |
-| `medium` | 軽度の判断を伴う処理 | `sns-announce` |
-| `high` | 標準的なコード生成・通常ワークフロー / 計画・レビュー・批判的分析（A/B 実測で max と精度同等） | デフォルト推奨。dev-flow の pr-reviewer と dev-implementer はこれ（evaluator は medium） |
-| `xhigh` | 長時間 agentic / 大規模コーディング（Opus 4.7 限定） | 複雑な実装タスク |
-| `max` | 熟考・長大推論が必要な処理（quality-gate agent の effort 固定には通常 high を推奨） | `skill-creator` |
+| `medium` | 範囲のはっきりした実装・軽度の判断を伴う処理 | `reply-watch`。dev-flow の dev-implementer・evaluator |
+| `high` | 検証や端のケースが効く処理（レビュー・批判的分析・計画・既存コードのバグ修正） | `skill-creator`。dev-flow の pr-reviewer |
+| `xhigh` | `high` より深い推論が要る長い処理（token も増える） | `git-issue` |
+| `max` | 上限を測るとき。考えすぎて効果が頭打ちになりやすいので常用しない | なし |
 
-**判断基準**: 推論の質が出力品質を決定する skill（planning, review, critique, strategy）は `high` が品質標準ライン（A/B 実測で max と精度同等・より高速）。
-決定論的 tool wrapper は `low`。迷ったら省略して session 設定に委ねる。
+**判断基準**: 迷ったら省略して session の effort に委ねる。推論の質が出力品質を決める skill は `high`、
+決定論的 tool wrapper は `low`。`xhigh` 以上は 1 つ下の段階との差を測ってから使う。
 
 参照: [Claude Code docs — effort](https://code.claude.com/docs/en/skills#frontmatter-reference) /
 [model-config](https://code.claude.com/docs/en/model-config#adjust-effort-level)
