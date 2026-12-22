@@ -150,7 +150,7 @@ Setup 末尾の analyze ゲート直後に issue から単一 task の plan を�
 shape はこの時点では決まっていない — Diff triage で realized diff から決める）。
 合成 task の `file_changes` は空で始まり、Implement の返却 `files` を宣言として取り込む。
 
-`dev-implementer`（plan+impl 統合、frontmatter fable）を単一 worktree に 1 spawn する。parallel fan-out・
+`dev-implementer`（plan+impl 統合、frontmatter opus）を単一 worktree に 1 spawn する。parallel fan-out・
 issue 分割・integration branch は使わない。
 
 ```mermaid
@@ -508,7 +508,7 @@ pr-iterate の `MAX`（review ⇄ fix 反復、既定 10）は `args.max_iterati
 
 | agent | 役割 | model / effort |
 | --- | --- | --- |
-| `dev-implementer` | plan+impl 統合実装（全 shape の唯一の実装 agent。Implement・BLOCKED 再実装・green-fix・Validate と PR phase の差し戻しを担う） | opus / high |
+| `dev-implementer` | plan+impl 統合実装（全 shape の唯一の実装 agent。Implement・BLOCKED 再実装・green-fix・Validate と PR phase の差し戻しを担う） | opus / medium |
 | `evaluator` | 最終 tree の判定（`final-ac-reconcile`: review の判定を使えない run の受入条件 / `security-clearance-final`: Merge tier の danger 再 reconcile） | opus / medium |
 | `pr-reviewer` | PR レビューと、dev-flow から頼まれた判定（受入条件・seed の解除・concern・図の照合・人間が決める論点） | opus / high |
 | `security-reviewer` | 敵対的 security review（LGTM の前。PR 全 diff を worktree の外で読み取り専用に読む） | opus / high |

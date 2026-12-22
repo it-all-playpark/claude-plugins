@@ -34,14 +34,14 @@ function frontmatter(md, label) {
   return { name: field('name'), model: field('model'), effort: field('effort') };
 }
 
-// ---- (a) agent 定義: dev-implementer.md（model / effort は fable / medium）----
+// ---- (a) agent 定義: dev-implementer.md（model / effort は opus / medium）----
 
-test('[implementer-naming] (a) agents/dev-implementer.md の name・見出しが dev-implementer で、model fable / effort medium', () => {
+test('[implementer-naming] (a) agents/dev-implementer.md の name・見出しが dev-implementer で、model opus / effort medium', () => {
   assert.ok(!existsSync(join(pluginRoot, 'agents', `${OLD_AGENT}.md`)), `agents/${OLD_AGENT}.md が残っている`);
   const md = readFileSync(join(pluginRoot, 'agents', 'dev-implementer.md'), 'utf8');
   const fm = frontmatter(md, 'dev-implementer.md');
   assert.equal(fm.name, 'dev-implementer');
-  assert.equal(fm.model, 'fable');
+  assert.equal(fm.model, 'opus');
   assert.equal(fm.effort, 'medium');
   assert.ok(/^# dev-implementer$/m.test(md), 'dev-implementer.md の見出しが # dev-implementer でない');
 });

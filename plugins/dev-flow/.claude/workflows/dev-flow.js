@@ -1360,7 +1360,7 @@ async function writeFailureTelemetry({ error_category, error_msg, phase, outcome
     telemetry: {
       eval_model_config: 'opus',
       review_model_config: 'opus',
-      impl_model_config: 'fable',
+      impl_model_config: 'opus',
       plugin_version: PLUGIN_VERSION,
       plugin_commit: PLUGIN_COMMIT,
     },
@@ -3739,7 +3739,7 @@ if (evaluateError) {
       merge_tier: 'HOLD',
       eval_model_config: 'opus',
       review_model_config: 'opus',
-      impl_model_config: 'fable',
+      impl_model_config: 'opus',
       plugin_version: PLUGIN_VERSION,
       plugin_commit: PLUGIN_COMMIT,
       ...(evalFailDurations.duration_seconds != null ? { duration_seconds: evalFailDurations.duration_seconds } : {}),
@@ -3873,7 +3873,7 @@ if (prFailure) {
       shape: state.EFFECTIVE_SHAPE,
       eval_model_config: 'opus',
       review_model_config: 'opus',
-      impl_model_config: 'fable',
+      impl_model_config: 'opus',
       plugin_version: PLUGIN_VERSION,
       plugin_commit: PLUGIN_COMMIT,
       ...(pushHook?.reimpl ? { push_hook_reimpl: true } : {}),
@@ -4082,7 +4082,7 @@ const telemetryHandoff = buildJournalHandoffPayload({
     route,  // PR phase 経路識別子（'lite'|'full'）。常時出力
     eval_model_config: 'opus',  // evaluator の 2 call site（final-ac-reconcile / security-clearance-final）の model。override を渡さないので agents/evaluator.md frontmatter の値（一致は review-model-frontmatter.test.mjs が pin）
     review_model_config: 'opus',  // pr-reviewer（pr-review-lite / nested pr-iterate の review#i）の model。override を渡さないので agents/pr-reviewer.md frontmatter の値（一致は review-model-frontmatter.test.mjs が pin）
-    impl_model_config: 'fable',  // dev-implementer の既定 model（agents/dev-implementer.md frontmatter の値、一致は review-model-frontmatter.test.mjs が pin）。green-fix の sonnet override は固定値なのでキーを持たない（世代は plugin_version）
+    impl_model_config: 'opus',  // dev-implementer の既定 model（agents/dev-implementer.md frontmatter の値、一致は review-model-frontmatter.test.mjs が pin）。green-fix の sonnet override は固定値なのでキーを持たない（世代は plugin_version）
     plugin_version: PLUGIN_VERSION,  // _lib/plugin-version.mjs 定数。plugin.json との一致は plugin-version.sync.test.mjs が pin
     plugin_commit: PLUGIN_COMMIT,  // dev-flow-prerun が決めた plugin の commit（12 桁 hex / null）。記録専用
     // push_hook_reimpl: PR phase の push の pre-push hook 失敗を dev-implementer に差し戻した run だけ載せる（_lib/pre-push-hook.mjs）
@@ -4142,7 +4142,7 @@ return { ...finalizeResult, journal_log_status: journalLogStatus, note: finalize
           ...(ABORT_CTX.shape ? { shape: ABORT_CTX.shape } : {}),
           eval_model_config: 'opus',
           review_model_config: 'opus',
-          impl_model_config: 'fable',
+          impl_model_config: 'opus',
           plugin_version: PLUGIN_VERSION,
           plugin_commit: PLUGIN_COMMIT,
         },

@@ -1,5 +1,5 @@
 {
-  "as_of": "2026-12-10",
+  "as_of": "2026-12-22",
   "unit": "USD per 1M tokens",
   "notes": [
     "run-metrics.sh の list_price_usd の既定の単価。公開されている API の定価の写しで、定額プランの請求額とは対応しない",
@@ -10,7 +10,9 @@
   ],
   "models": [
     {"prefix": "claude-fable-5-2", "input": 8, "output": 40, "cache_read": 0.2, "cache_write_5m": 10, "cache_write_1h": 16},
+    {"prefix": "claude-opus-5-6", "input": 4, "output": 20, "cache_read": 0.2, "cache_write_5m": 5, "cache_write_1h": 8},
     {"prefix": "claude-opus-5-5", "input": 4, "output": 20, "cache_read": 0.2, "cache_write_5m": 5, "cache_write_1h": 8},
+    {"prefix": "claude-sonnet-5-6", "input": 2, "output": 10, "cache_read": 0.1, "cache_write_5m": 2.5, "cache_write_1h": 4},
     {"prefix": "claude-sonnet-5-5", "input": 2, "output": 10, "cache_read": 0.1, "cache_write_5m": 2.5, "cache_write_1h": 4},
     {"prefix": "claude-haiku-5-5", "input": 0.1, "output": 0.5, "cache_read": 0.01, "cache_write_5m": 0.125, "cache_write_1h": 0.2}
   ]
