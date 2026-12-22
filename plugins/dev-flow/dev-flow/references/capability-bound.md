@@ -19,7 +19,9 @@
 - **次のモデル世代での測り直し方** — 何を回し、何を見て撤去・緩和を決めるか
 
 撤去・緩和しなかった項目には **直近の測定** 欄を置き、測った日・Claude Code の版・結果を 1 行で書く。測り直したら上書きする
-（前の結果を並べない。前回との差は canary の report を比べて読む）。
+（前の結果を並べない。前回との差は canary の report を比べて読む）。agent の model ID ごとに測る項目では、測り直した agent だけを
+測った ID と結果付きで挙げる。挙がっていない agent と、挙げた ID が今の解決後の ID と違う agent は、今の解決後の ID で未測定である
+（ID が変わっただけでは書き足さない）。
 
 `dev-flow-canary` は `Workflow({ name: 'dev-flow:dev-flow-canary' })` で起動する read-only の capability canary
 （`.claude/workflows/dev-flow-canary.js`）。probe ごとの pass / fail / unsupported を report JSON に書くので、直近世代の
@@ -37,7 +39,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: major 指摘を返す判定役（`agents/pr-reviewer.md`）を新しい ID で回し直し、major 指摘の正しい指摘と
   誤検知を数える。入力と正誤の決め方は「pr-iterate の major 閾値」の測り直し方に従う。誤検知が blocking に耐える水準なら
   `DEFAULT_GATE_POLICY` を `llm-major-blocking` へ進める issue を立てる
-- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。`pr-reviewer` は `claude-opus-5-6` でまだ測っていない。据え置き
+- **直近の測定**: 測り直した agent は無い。据え置き
 
 ### pr-iterate の major 閾値
 
@@ -46,8 +48,8 @@ report と比べて読む。
   critical/major-always-blocks は blast-radius（rules）で、critical は sunset しない。見直すのは major を blocking に含める線引きだけ
 - **なぜ**: major と minor の線引きは pr-reviewer の判定精度に依存する
 - **sunset トリガ**: major モデルリリースごとの dry-run
-- **次のモデル世代での測り直し方**: 今の `agents/pr-reviewer.md` の指示のまま、前の ID と新しい ID を同じ入力で回して比べる
-  （過去の review の結果をそのまま前の ID の結果に使うと、指示が変わった分を ID の差に数える）
+- **次のモデル世代での測り直し方**: `agents/pr-reviewer.md` を前の ID と新しい ID で回して比べる。比べ方は
+  「subagent の model・effort の割り当て」の全役割に共通の規則に従う
   - 入力: merge 済みの過去 run の、PR 全体を読む最初の review の prompt と、その review の時点の PR head のコード・base との diff。
     prompt は `gh pr diff` を読ませるので、当時の head と base の commit の diff に差し替える。merge 後の PR の diff は読ませない
     （指摘が直った後の diff なので、前の指摘が再現するかを測れない）
@@ -56,7 +58,7 @@ report と比べて読む。
   - 比べる数: 前の ID の正しい指摘を新しい ID が挙げなかった件数（見逃し）と、新しい ID の誤検知の件数
 
   精度が実証されるまで major を advisory にしない。実証できたら pr-iterate の major blocking を `gateLane` 連動にする issue を立てる
-- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。`pr-reviewer` は `claude-opus-5-6` でまだ測っていない。据え置き
+- **直近の測定**: 測り直した agent は無い。据え置き
 
 ### exec-proxy の橋
 
@@ -140,8 +142,16 @@ report と比べて読む。
   test script の修正が中心で implementer と同じ推論を要さず、green-fix が入った run はフル経路になり、判定役の concern にテスト弱体化監査が入る。
   `maxTurns` は API リクエスト数で数え、opts では変えられないので frontmatter に置く
 - **sunset トリガ**: major モデルリリースごとの dry-run
-- **次のモデル世代での測り直し方**: 測る agent だけを新しい ID（割り当てを変える候補を測るときは frontmatter の model・effort）にし、
-  下の役割ごとの入力を前の ID の spawn と揃えて回し直す。入力は spawn の transcript（prompt と Read の結果）から取る。
+- **次のモデル世代での測り直し方**: 測る agent を前の ID と新しい ID（割り当てを変える候補を測るときは、今の割り当てと候補の
+  model・effort）の両方で、下の役割ごとの入力から回して比べる。入力は spawn の transcript（prompt と Read の結果）から取る。
+  全役割に共通の規則は次の 3 つ:
+  - 前の ID は、変化した ID と同じ別名（frontmatter の `model:` か、下の green-fix で渡す別名）から直前に解決されていた ID とする。
+    `previous_model_ids` はその agent が使った ID を別名で分けずに並べ、両方の別名の ID が混ざりうるので、そのまま前の ID とみなさない。
+    前の ID を起動できないときは比べられないので、割り当てを変えず未測定のままにする
+  - 前の ID と新しい ID の両方を、今の agent 定義の指示のまま同じ入力で回す。過去 run に残る結果を前の ID の結果として使わない
+    （当時から指示や判定する agent が変わった分まで ID の差に数えてしまう）
+  - 測る agent の結果を別の agent が判定するときは、判定する agent の model と指示を両方で揃える
+
   全役割で、役割ごとの指標に加えて、結果を返さずに打ち切られた spawn の数・所要とコストを比べる。指標が劣化しなければ今の割り当てを保ち、
   劣化するなら frontmatter の model・effort を変える issue を立てる。品質を落とさずに所要かコストが下がる割り当てが見つかったときも
   同じ issue を立てる。品質ゲート agent に `opts.model` を渡さない不変条件は変えない
@@ -157,7 +167,9 @@ report と比べて読む。
       いなければ、同じ head で取り直したログに差し替える。指摘を返さないので返り値で比べる — `final-ac-reconcile` は AC ごとの
       `satisfied`・未達の内訳（`unreachable_env` を含む）・`recheck_resolutions` の `resolution`、`security-clearance-final` は
       危険クラスごとの `cleared`
-  - 実装・修正役（`dev-implementer`・`pr-fixer`）: 判定を返さないので、出した変更を受け取る側の結果で比べる。`dev-implementer` は merge 済みの
+  - 実装・修正役（`dev-implementer`・`pr-fixer`）: 判定を返さないので、出した変更を受け取る側の結果で比べる。比べる
+    critical/major 指摘は、判定役に共通の正誤の決め方で正しいと決めた指摘だけにする（件数に誤検知が混ざると、変更の良し悪しと
+    食い違う）。受入条件の判定が前の ID と新しい ID で食い違ったときも、同じ決め方で正誤を決める。`dev-implementer` は merge 済みの
     過去 issue を同じ base commit から最初の review まで回し直し、review#1 の受入条件の判定・critical/major 指摘の件数・Validate が
     green-fix なしで green になるかが劣化しないこと。`pr-fixer` は merge 済みの過去 run の fix を同じ PR head と同じ指摘（review・CI・
     security review）から回し直し、次の round の review で渡した指摘が解消し、新しい critical/major 指摘とテストの red が増えないこと、
@@ -184,10 +196,10 @@ report と比べて読む。
 
   green-fix の override は frontmatter に無いので別に測る。override の別名（`'sonnet'`）が解決された ID の変化を dev-flow-health が
   起票したら（`model_changes` の `dev-flow:dev-implementer` のうち、transcript の prompt が green-fix のもの）、green-fix が入った
-  merge 済みの過去 run の green-fix を同じ失敗の入力（同じ commit・同じ失敗したテストの出力）から新しい ID で回し直し、前の ID の
-  結果と比べる — green-fix の後に Validate が green になるか・判定役のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
+  merge 済みの過去 run の green-fix を同じ失敗の入力（同じ commit・同じ失敗したテストの出力）から、上の共通の規則に従って前の ID と
+  新しい ID で回し直して比べる — green-fix の後に Validate が green になるか・判定役のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
   打ち切られた spawn の数・所要とコスト。劣化しなければ override の別名を保ち、劣化するなら別名を変える issue を立てる
-- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。解決後の model ID が変わった `dev-runner`・`test-command-resolver`（`claude-sonnet-5-6`）と `pr-reviewer`・`issue-plan-reviewer`・`evaluator`・`pr-fixer`（`claude-opus-5-6`）は、新しい ID でまだ測っていない。据え置き
+- **直近の測定**: 測り直した agent は無い。据え置き
 
 ### security-reviewer の cwd
 
@@ -213,7 +225,7 @@ report と比べて読む。
 - **次のモデル世代での測り直し方**: dev-flow-health の `model_changes` で下のどれかの agent の model ID の変化が起票されたら、
   その agent の節だけを測り直す。その agent の capability-bound と宣言した段落・項目を外した agent と外す前の agent を
   どちらも新しい ID にして同じ入力で回し、下の指標が劣化しないことを確かめてから削る。他の項目の手順に従うときは、そこの「前の ID」を
-  外す前の agent、「新しい ID」を外した agent と読み替える。contract / incentive-structural / blast-radius の指示は外さない
+  外す前の agent、「新しい ID」を外した agent と読み替える（今の指示から変えるのは、外す段落・項目だけ）。contract / incentive-structural / blast-radius の指示は外さない
   - `agents/evaluator.md`: `final-ac-reconcile` と `security-clearance-final` の両方を回す。入力・比べる返り値・正誤の決め方は
     「subagent の model・effort の割り当て」の `evaluator` の部分と、判定役に共通の決め方に従う。見逃しと誤った停止が増えず
     劣化しないことを確かめてから外す。過去の起動が無くて片方を測れないときは、その起動にも効く段落・項目を外さない
@@ -227,6 +239,7 @@ report と比べて読む。
     （transcript の prompt が Validate の green-fix のものなら override、それ以外は frontmatter）。frontmatter の `model:` の別名から
     来た ID の変化は、merge 済みの過去 issue を同じ base commit から Implement 〜 最初の review まで回し直し、実装を
     受け取る側の結果が劣化しないこと — review#1 の受入条件の判定、review#1 の critical/major 指摘の件数、Validate が green-fix なしで green に
-    なるか（判定役の指示は変えずに回す。implementer 自身の報告は指標にしない）。green-fix の override の別名から来た ID の
+    なるか（implementer 自身の報告は指標にしない）。判定する agent の揃え方と、指摘・受入条件の判定の正誤の決め方は
+    「subagent の model・effort の割り当て」の全役割に共通の規則と、実装・修正役の部分に従う。green-fix の override の別名から来た ID の
     変化は節を測り直さず、「subagent の model・effort の割り当て」の測り直し方の green-fix の override の手順に従う
-- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。`evaluator`・`pr-reviewer`・`pr-fixer` は `claude-opus-5-6` でまだ測っていない。`dev-implementer` も未測定。replay が要るため次の dry-run の合図で測る。据え置き
+- **直近の測定**: 測り直した agent は無い。据え置き
