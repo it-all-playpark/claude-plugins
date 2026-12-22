@@ -34,16 +34,19 @@ need_value() {
 }
 
 # `gh api` の一覧を per_page=100 で $3 ページまで読み、1 つの配列にして $2 に書く。
-# --paginate は途中で黙って止まることがあるので使わない
+# --paginate は途中で黙って止まることがあるので使わない。応答はファイルで jq に渡す — PR の一覧は 1 ページで数 MB になり、
+# 引数に載せると OS の上限を超える。読めないページは捨てずに止める（欠けた一覧を「参照なし」と読ませない）
 fetch_pages() {
-  local path="$1" out="$2" max_pages="$3" page sep body n
+  local path="$1" out="$2" max_pages="$3" page sep n
   sep='?'
   [[ "$path" == *\?* ]] && sep='&'
   printf '[]' >"$out"
   for ((page = 1; page <= max_pages; page++)); do
-    body="$(gh api "${path}${sep}per_page=100&page=${page}")" || die 3 "gh api に失敗しました: $path (page $page)"
-    n="$(jq 'length' <<<"$body")" || die 3 "gh api の応答が配列ではありません: $path"
-    jq --argjson b "$body" '. + $b' "$out" >"$out.tmp" && mv "$out.tmp" "$out"
+    gh api "${path}${sep}per_page=100&page=${page}" >"$out.page" || die 3 "gh api に失敗しました: $path (page $page)"
+    n="$(jq -e 'if type == "array" then length else error("not an array") end' "$out.page")" \
+      || die 3 "gh api の応答が配列ではありません: $path (page $page)"
+    jq -s '.[0] + .[1]' "$out" "$out.page" >"$out.tmp" || die 3 "gh api の応答を結合できません: $path (page $page)"
+    mv "$out.tmp" "$out"
     ((n == 100)) || break
   done
 }
