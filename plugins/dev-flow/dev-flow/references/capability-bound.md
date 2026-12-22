@@ -140,7 +140,9 @@ report と比べて読む。
   同じ issue を立てる。品質ゲート agent に `opts.model` を渡さない不変条件は変えない
   - 判定役（`evaluator`・`pr-reviewer`・`security-reviewer`・`security-judge`）: merge 済みの過去 run の判定を、同じ head と base の diff・
     同じ受入条件（`security-judge` は同じ diff と同じ Codex の指摘）で回し直す。verdict と critical/major 指摘の再現が劣化しないこと。
-    `security-judge` は、前の ID が real とした指摘を unlikely / out_of_boundary に下げないこと（下げたものは diff に照らして正しいかを見る）
+    `security-judge` は、前の ID が real とした指摘を unlikely / out_of_boundary に下げないこと（下げたものは diff に照らして正しいかを見る）。
+    `evaluator` は指摘を返さないので返り値で比べる。`final-ac-reconcile` は AC ごとの `satisfied` と未達の内訳、`security-clearance-final` は
+    同じ `requirements`・`security_focus` を渡したときの危険クラスごとの `cleared` の再現が劣化しないこと
   - 実装・修正役（`dev-implementer`・`pr-fixer`）: 判定を返さないので、出した変更を受け取る側の結果で比べる。`dev-implementer` は merge 済みの
     過去 issue を同じ base commit から最初の review まで回し直し、review#1 の受入条件の判定・critical/major 指摘の件数・Validate が
     green-fix なしで green になるかが劣化しないこと。`pr-fixer` は merge 済みの過去 run の fix を同じ PR head と同じ指摘（review・CI・
