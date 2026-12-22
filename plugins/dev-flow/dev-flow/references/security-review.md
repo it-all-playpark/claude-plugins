@@ -17,7 +17,9 @@
 - R2 判定は今の PR head に対するもの — workflow が security-scope の取った diff の head_sha を GitHub の PR head（縛った `gh api` の GET の
   stdout）と今の PR head（`shaNow`）の両方と照合し、食い違えば対象として扱い review せず止める。diff は head ごとに新しく作る保存先に書き、前の head の diff・結果を
   読ませない。手で回す経路は `security-review-isolated` が scope の head_sha と PR head を照合する。`shaNow` が取れない
-  round は GitHub の PR head とだけ照合する。head が変わりうる時点で cleared を捨てる。返り値の
+  round は GitHub の PR head とだけ照合する。head が変わりうる時点で cleared を捨てる。捨てたまま
+  LGTM 以外で終わる run は終端で 1 回だけ、push の停止を確認できていて、同じ中継（`security-pr-head#end`）で読んだ GitHub の PR head が
+  clear にした head と一致すれば cleared に戻す（確かめられなければ `not_run`）。返り値の
   `reviewed_sha` は渡した head_sha の写しかを見る出力の整合で、R2 の根拠にしない（reviewer は渡された値を写せるだけ）
 - R3 review の仕組みが、PR に制御される入力を sandbox の外で実行しない — Codex 経路の codex も Claude の sandbox の中で動かす前提にし、
   中継の Bash は固定形の allowlist に限る（flag を変えた codex・別のコマンドを中継に実行させない）
@@ -100,7 +102,8 @@ pr-iterate      → 対象の run は各 round で、review#i（・ci-check#i）
                       どれか 1 回でも true なら run の終わりまで true）→ LGTM の候補の round で status: security_unresolved
                       （review が request-changes の round はその fix へ進み、次の round で取り直す）
                   clear はその round の head についての結果。fix・conflict の自動解消で head が変わりうる時点で返り値の
-                  status を cleared のまま残さず、次の round の security review が新しい head で取り直す
+                  status を cleared のまま残さず、次の round の security review が新しい head で取り直す（round の途中で戻さない。
+                  終端の照合は上の R2）
 Merge tier      → 対象（Diff triage か pr-iterate のどちらか）かつ security_review.status が 'cleared' でなければ
                   HOLD（security_review_unresolved）。pr-iterate の終端 status は混ぜない（LGTM 以外は iterate_non_lgtm が HOLD）
 ```

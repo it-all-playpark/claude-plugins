@@ -3097,7 +3097,8 @@ async function stopPush(label) {
     prPushCommandPrompt(`${PLUGIN_ROOT}/libexec/pr-push stop ${PR_PUSH_LOG}`, '{"ok":false,"error":"pr-push did not return JSON"}'),
     { agentType: 'dev-runner-haiku', schema: PR_PUSH_STOP_SCHEMA, label: `${label}.stop`, phase: 'Iterate' },
   )
-  if (stopped?.ok !== true) log(`⚠️ ${label}.stop で push の停止を確認できない — 切り離した push は pr-push 側の打ち切りで止まる`)
+  pushStopConfirmed = stopped?.ok === true
+  if (!pushStopConfirmed) log(`⚠️ ${label}.stop で push の停止を確認できない — 切り離した push は pr-push 側の打ち切りで止まる`)
 }
 // commit-ensure・conflict-resolve の応答の push を確定させた応答を返す（push_result があれば pushed は最後の pr-push の status で決める）。
 //   - 最初の push_result が passed: 応答の pushed も要る（push の後に確かめた値。走っていた push に start が合流して新しい commit が未 push なら false）
@@ -3330,6 +3331,9 @@ let shaNow = isDeltaSha(prMeta?.head_sha) ? prMeta.head_sha.trim() : null
 // head を変えうる操作を始めてから、その後の head を確かめる（shaNow を更新する）までの間 true。true のまま終えた run（fix_failed 等）は
 // shaNow が PR head のままとは言えないので、終了レポートの回収状況で観測を終端 head のものと扱わない
 let endHeadUnsettled = false
+// head を変えうる操作を始めた後に、push が走っていないことを pr-push stop で確かめたか。確かめていない run は、終端で読んだ
+// GitHub の PR head がその後の push で変わりうる
+let pushStopConfirmed = false
 let shaPrev = null
 let pendingDeltaLines = null
 let criticalPending = false
@@ -3362,6 +3366,7 @@ async function callFixAgent(prompt, i) {
     retried = true
     fixNullRetries++
     log(`⚠️ fix#${i} が null（schema 不一致/技術的失敗）— 同一 findings で 1 回だけ再試行する（fix-null-retry）`)
+    pushStopConfirmed = false  // 再試行の fix が新しい push を起動しうる
     try {
       fix = await trackedAgent(prompt, { agentType: 'pr-fixer', schema: FIX, label: `fix#${i}-retry`, phase: 'Iterate' })
     } catch (e) {
@@ -3591,7 +3596,14 @@ async function recaptureVisualSnapshotsOnce(iteration) {
 // critical/major を 1 回の fix#i にまとめる（major が 1 件ずつ見つかるたびに「fix → 再 review → CI 待ち → security review」の
 // cycle を足さない）。対象でない run は LGTM の候補の round でだけ判定を取り直す。security review の結果は件数だけを
 // 返り値・終端サマリーに出し、指摘の本文（攻撃経路）は公開コメントにも history にも載せない（fix の prompt にだけ渡す）。
-//
+
+// GitHub の PR の head の sha と base branch 名（prHeadOf の形。取れなければ null）。run の終端の照合は n に 'end' を渡す
+async function readPrHead(n) {
+  return prHeadOf(await failOpenAgent(
+    securityPrHeadPrompt({ pr: PR, repo: REPO }),
+    { agentType: 'security-codex-relay', schema: SECURITY_PR_HEAD_SCHEMA, label: `security-pr-head#${n}`, phase: 'Iterate' },
+  ))
+}
 // GitHub の PR の head の sha と base branch 名（security-pr-head#<n>）、base の今の tip（security-pr-base#<n>）を取り、その object を fetch して（security-pr-fetch#<n>）、scope も
 // その 2 つの sha で取る（security-scope#<n>）。中継はすべて security-codex-relay（hook がコマンドを prompt の最終行に、返り値を
 // 実 stdout に縛る — PR の worktree を cwd に起動しても、PR が書いた指示文で判定を偽れない）。手元の HEAD・origin/<base>・shaNow は
@@ -3603,10 +3615,7 @@ async function securityScopeOf(n) {
     log(`⚠️ security-scope#${n}: ${!base ? 'base branch 名' : 'repo'}が不明 — GitHub の PR の sha を取れず、対象として扱う`)
     return { prHead: null, scope: null }
   }
-  const prHead = prHeadOf(await failOpenAgent(
-    securityPrHeadPrompt({ pr: PR, repo: REPO }),
-    { agentType: 'security-codex-relay', schema: SECURITY_PR_HEAD_SCHEMA, label: `security-pr-head#${n}`, phase: 'Iterate' },
-  ))
+  const prHead = await readPrHead(n)
   if (prHead == null) return { prHead: null, scope: null }
   const baseTip = prBaseOf(await failOpenAgent(
     securityPrBasePrompt({ base: prHead.baseRef, repo: REPO }),
@@ -3640,10 +3649,11 @@ let securityTarget = !(securityScope0Ok && isSecurityScopeExempt(securityScope0.
 // diff が reviewer の指示ファイルを変えるか。security-scope#0 と run 中の判定のどれか 1 回でも true なら run の終わりまで true
 // （後の判定で戻さない — 一度変えた PR の判定を、後の diff の書き換えですり抜けさせない）
 let reviewerContextChanged = !securityScope0Ok || isReviewerContextChanged(securityScope0.scope)
-let securityStatus = null   // 'cleared' | 'unresolved'（null は今の head の review に到達していない。cleared は fix の前に null に戻す）
+let securityStatus = null   // 'cleared' | 'unresolved'（null は今の head の review に到達していない。cleared は fix の前に null に戻し、終端の照合を通ったときだけ戻す）
 // security review の結果（対象外の判定を含む）を観測した head。security-scope#0 の対象外はその scope の head（GitHub の PR head と照合済み）。
 // reviewer の結果を読めない・reviewed_sha が渡した head_sha の写しでない（出力の整合違反）round は null（その件数を信用できない）
 let securityReviewHead = securityTarget ? null : securityScope0.scope.head_sha.trim()
+let securityDroppedClearHead = null  // securityHeadMayChange が捨てた clear の head（終端の照合 restoreDroppedClear だけが読む）
 let securityRounds = 0      // review の回数（security-reviewer の spawn と、結果を読めた Codex の review の合計）
 // review の前提チェックで clear にできずに止めた理由（閉じた enum の固定 code。PR 由来の文字列は載せない）:
 // 'diff_unavailable' / 'head_unknown' / 'head_mismatch' / 'review_dir_invalid' / 'reviewer_context_changed' /
@@ -3738,8 +3748,33 @@ async function endWithDeferredSecurity(fix, deferred) {
 // head を変えうる操作（fix・conflict の自動解消）の前に呼ぶ。clear は review した head についての結果なので、head が
 // 変わりうる時点で返り値の status を cleared のまま残さない（LGTM はその round の review と同じ head の clear でだけ確定する）
 function securityHeadMayChange() {
-  if (securityStatus === 'cleared') securityStatus = null
+  if (securityStatus === 'cleared') {
+    securityStatus = null
+    securityDroppedClearHead = securityReviewHead
+  }
   endHeadUnsettled = true
+  pushStopConfirmed = false
+}
+// run の終端で 1 回だけ呼ぶ: LGTM 以外で終わり、最後の security review の clear を捨てたままの run（securityStatus が null）で、
+// head が実際には変わっていなければ clear を戻す。根拠は push の停止の確認と、その後に中継で読んだ GitHub の PR head が clear に
+// した head と完全一致することだけ — fix の自己申告・worktree の HEAD・CI は使わない（incentive-structural）。確かめられない入力は
+// 捨てたまま（not_run。fail-closed）。push の停止を確かめていない run（applied:true の fix の後に上限で終えた等）も戻さない。
+// 一致した head はこの run の終端 head なので、終了レポートの終端 head（shaNow / endHeadUnsettled）も確定させる
+async function restoreDroppedClear() {
+  if (lgtm || securityStatus !== null || securityDroppedClearHead == null) return
+  if (!pushStopConfirmed) {
+    log('⚠️ security review: clear の後の push の停止を確認できない — clear に戻さない')
+    return
+  }
+  const prHead = await readPrHead('end')
+  if (prHead == null || prHead.head !== securityDroppedClearHead.toLowerCase()) {
+    log(`⚠️ security review: 終端の GitHub の PR head（${prHead == null ? '取得失敗' : prHead.head.slice(0, 7)}）が clear にした head ${securityDroppedClearHead.slice(0, 7)} と一致しない — clear に戻さない`)
+    return
+  }
+  securityStatus = 'cleared'
+  shaNow = prHead.head
+  endHeadUnsettled = false
+  log(`security review: 終端の GitHub の PR head が clear にした head ${prHead.head.slice(0, 7)} と同じ — clear を戻す`)
 }
 // security review の 1 回（今の PR head の security-scope#i → 対象なら security-review#i）。
 // 対象の run では review#i と並列に、round の開始時に対象でなかった run では LGTM の候補の round で呼ぶ。fix と terminal は
@@ -4316,8 +4351,9 @@ for (i = 1; i <= MAX; i++) {
 
 const status = lgtm ? 'lgtm' : (terminal ?? 'max_reached')
 log(`pr-iterate 終端: status=${status}（iterations=${Math.min(i, MAX)}）`)
+await restoreDroppedClear()
 // 敵対的 security review の結果（件数だけ。指摘の本文は載せない）。status: 'not_target' / 'cleared' / 'unresolved' /
-// 'not_run'（対象だが最後の head の review に到達しなかった — clear の後の fix で head が変わりうる run を含む）。stop_reason: review の前提チェックで止めた理由（securityStopReason）。
+// 'not_run'（対象だが最後の head の review に到達しなかった — clear の後の fix で head が変わった・変わっていないと確かめられない run を含む）。stop_reason: review の前提チェックで止めた理由（securityStopReason）。
 // deferred: fix が直さずに人の判断に返した security の指摘の件数（topic は載せない）。
 // downgraded: 最後の review で判定役が unlikely / out_of_boundary に下げた critical/major の件数（本文・topic は載せない）。
 // codex_fallback: rounds のうち、Codex 経路の run で Codex で判定できずに security-reviewer（Claude）が判定した round の数。

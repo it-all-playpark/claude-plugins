@@ -345,12 +345,96 @@ test('[security-review][C] 対象の run が ci_pending / ci_error で終われ�
   }
 });
 
-test('[security-review][C] clear の後に fix へ進んで fix_failed で終われば、clear を返さず未完了を表示', async () => {
-  const blocking = { decision: 'request-changes', issues: [{ severity: 'major', topic: 't', file: 'a.js', description: 'd', suggestion: 's' }], summary: 'ng' };
-  const { result, calls } = await run({ overrides: { 'review#1': blocking, 'fix#1': { applied: false, summary: 'できない' } } });
+// ---- clear の後の fix が head を変えずに終わった run の終端の照合（issue #1524）----
+
+const FIX_NOT_APPLIED = { applied: false, files: [], summary: 'できない', deferred_security_ids: [] };
+const CI_FAILED = { status: 'failed', passed: 0, failed: 1, pending: 0, skipped: 0, failed_checks: [{ name: 'bats', bucket: 'fail', state: 'FAILURE' }], head_sha: SHA_A };
+const NOT_RUN_LINE = '**Security review**: ❌ 未完了（LGTM の前の review に到達していない）';
+const CLEAR_LINE = '**Security review**: ✅ clear（敵対的 review 1 回・最終 critical 0 / major 0 / minor 0）';
+const endHeadReads = (calls) => labelsOf(calls, 'security-pr-head#end');
+const runEnd = (overrides, args = {}) => run({ args: { pr: '5', nested: NESTED_A, ...args }, overrides });
+
+test('[security-review][C] clear の後の fix が applied:false で終わっても、push の停止を確認できて終端の GitHub の PR head が clear にした head と同じなら cleared で返す', async () => {
+  for (const [name, overrides] of [
+    ['review の指摘の fix', { 'review#1': reviewRequestChanges }],
+    ['CI 失敗の fix', { 'ci-check#1': CI_FAILED }],
+  ]) {
+    const { result, calls } = await runEnd({ ...overrides, 'fix#1': FIX_NOT_APPLIED });
+    assert.equal(result.status, 'fix_failed', name);
+    assert.equal(result.fix_terminal_reason, 'applied_false', name);
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'cleared', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0, codex_fallback: 0 }, name);
+    assert.ok(summaryOf(calls).includes(CLEAR_LINE), `${name}: ${summaryOf(calls)}`);
+    // round の照合と同じ中継で、push を止めた後に読む
+    const end = calls.find((c) => c.label === 'security-pr-head#end');
+    const round = calls.find((c) => c.label === 'security-pr-head#1');
+    assert.equal(end.agentType, 'dev-flow:security-codex-relay', name);
+    assert.equal(end.prompt, round.prompt, name);
+    assert.ok(calls.indexOf(end) > calls.findIndex((c) => c.label === 'fix#1.stop'), `${name}: push の停止の前に head を読んだ`);
+  }
+});
+
+test('[security-review][C] clear の後の fix が 2 回とも結果を返さない run（null_after_retry）も、同じ照合を通れば cleared で返す', async () => {
+  const { result, calls } = await runEnd({ 'review#1': reviewRequestChanges, 'fix#1': null, 'fix#1-retry': null });
   assert.equal(result.status, 'fix_failed');
-  assert.deepEqual(plain(result.security_review), { target: true, status: 'not_run', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0, codex_fallback: 0 });
-  assert.ok(summaryOf(calls).includes('**Security review**: ❌ 未完了（LGTM の前の review に到達していない）'));
+  assert.equal(result.fix_terminal_reason, 'null_after_retry');
+  assert.equal(result.security_review.status, 'cleared');
+  assert.ok(summaryOf(calls).includes(CLEAR_LINE));
+
+  // 1 回目の fix の停止を確認できても、再試行の fix の push の停止を確認できなければ戻さない
+  const unstopped = await runEnd({ 'review#1': reviewRequestChanges, 'fix#1': null, 'fix#1-retry': null, 'fix#1-retry.stop': null });
+  assert.equal(unstopped.result.security_review.status, 'not_run');
+});
+
+test('[security-review][C] 終端の PR head が clear にした head と違う・読めない・push の停止を確認できない run は not_run のまま未完了を表示', async () => {
+  const cases = [
+    ['終端の PR head が違う', { 'security-pr-head#end': { baseRefName: 'main', headRefOid: SHA_B } }],
+    ['終端の PR head が null', { 'security-pr-head#end': null }],
+    ['終端の PR head が失敗時の JSON', { 'security-pr-head#end': SECURITY_PR_HEAD_RELAY_FAILED }],
+    ['終端の PR head が短い sha', { 'security-pr-head#end': { baseRefName: 'main', headRefOid: SHA_A.slice(0, 7) } }],
+    ['push の停止が ok:false', { 'fix#1.stop': { ok: false, error: 'pr-push did not return JSON' } }],
+    ['push の停止が null', { 'fix#1.stop': null }],
+  ];
+  for (const [name, overrides] of cases) {
+    const { result, calls } = await runEnd({ 'review#1': reviewRequestChanges, 'fix#1': FIX_NOT_APPLIED, ...overrides });
+    assert.equal(result.status, 'fix_failed', name);
+    assert.deepEqual(plain(result.security_review), { target: true, status: 'not_run', stop_reason: null, rounds: 1, critical: 0, major: 0, minor: 0, deferred: 0, downgraded: 0, codex_fallback: 0 }, name);
+    assert.ok(summaryOf(calls).includes(NOT_RUN_LINE), name);
+  }
+});
+
+test('[security-review][C] 最後の security review が unresolved の run は、終端の PR head が review した head と同じでも unresolved のまま', async () => {
+  const blockingSecurity = { 'security-review#1': reviewWith([finding('hardlink-write')]) };
+  const reviewed = await runEnd({ ...blockingSecurity, 'fix#1': FIX_NOT_APPLIED });
+  assert.equal(reviewed.result.status, 'fix_failed');
+  assert.equal(reviewed.result.security_review.status, 'unresolved');
+
+  const deferred = await runEnd({ ...blockingSecurity, 'fix#1': { ...FIX_NOT_APPLIED, deferred_security_ids: ['S1'] } });
+  assert.equal(deferred.result.status, 'security_unresolved');
+  assert.equal(deferred.result.security_review.status, 'unresolved');
+
+  // round 1 の clear を捨てた後、round 2 の review が unresolved なら、終端の PR head が round 1 の head に戻っていても戻さない
+  const later = await runEnd({
+    'review#1': reviewRequestChanges,
+    'commit-ensure#1': pushedTo(SHA_B),
+    'security-review#2': reviewWith([finding('hardlink-write')]),
+    'fix#2': FIX_NOT_APPLIED,
+    'security-pr-head#end': { baseRefName: 'main', headRefOid: SHA_A },
+  });
+  assert.equal(later.result.security_review.rounds, 2);
+  assert.equal(later.result.security_review.status, 'unresolved');
+  for (const { calls } of [reviewed, deferred, later]) assert.deepEqual(endHeadReads(calls), []);
+});
+
+test('[security-review][C] 前回 security_review_unresolved で HOLD の PR の単体起動は、終端の照合を通れば回収状況で解消、通らなければ未確認と表示する', async () => {
+  const prior = { prior_devflow: { tier: 'HOLD', codes: ['security_review_unresolved'], url: 'https://github.com/acme/skills/pull/5#issuecomment-1', head_sha: null } };
+  const rowOf = (calls) => summaryOf(calls).split('\n').find((l) => l.startsWith('- `security_review_unresolved`'));
+  const overrides = { 'review#1': reviewRequestChanges, 'fix#1': FIX_NOT_APPLIED };
+  const ok = await runEnd(overrides, prior);
+  assert.equal(ok.result.status, 'fix_failed');
+  assert.equal(rowOf(ok.calls), '- `security_review_unresolved` — ✅ 解消 — この run の security review: cleared');
+
+  const moved = await runEnd({ ...overrides, 'security-pr-head#end': { baseRefName: 'main', headRefOid: SHA_B } }, prior);
+  assert.ok(rowOf(moved.calls).includes('❔ 未確認'), rowOf(moved.calls));
 });
 
 // ---- (D) worktree の外・DATA・agent 定義 ----
