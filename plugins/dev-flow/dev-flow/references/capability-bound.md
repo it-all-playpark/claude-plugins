@@ -34,10 +34,10 @@ report と比べて読む。
   policy に依らず blocking で、ここの対象外（軸A）。review の critical / major が LGTM を止めるのは下の項目で、ここの対象外
 - **なぜ**: LLM judge の major 判定は誤検知が多く、blocking にすると正しい変更を HOLD で止め続ける。判定精度はモデル世代で上がる
 - **sunset トリガ**: major モデルリリースごとの dry-run
-- **次のモデル世代での測り直し方**: 判定役（`agents/pr-reviewer.md`・`agents/evaluator.md`）の frontmatter model を新世代にして merge 済みの過去 run を replay し、major 指摘の
-  うち人が merge 前後に直したもの（正しい指摘）と直さず merge したもの（誤検知）を数える。誤検知が blocking に耐える水準なら
+- **次のモデル世代での測り直し方**: major 指摘を返す判定役（`agents/pr-reviewer.md`）を新しい ID で回し直し、major 指摘の正しい指摘と
+  誤検知を数える。入力と正誤の決め方は「pr-iterate の major 閾値」の測り直し方に従う。誤検知が blocking に耐える水準なら
   `DEFAULT_GATE_POLICY` を `llm-major-blocking` へ進める issue を立てる
-- **直近の測定**: 未測定（2026-12-10、Claude Code 2.1.340）。replay が要るため次の dry-run の合図で測る。据え置き
+- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。`pr-reviewer` は `claude-opus-5-6` でまだ測っていない。据え置き
 
 ### pr-iterate の major 閾値
 
@@ -46,10 +46,17 @@ report と比べて読む。
   critical/major-always-blocks は blast-radius（rules）で、critical は sunset しない。見直すのは major を blocking に含める線引きだけ
 - **なぜ**: major と minor の線引きは pr-reviewer の判定精度に依存する
 - **sunset トリガ**: major モデルリリースごとの dry-run
-- **次のモデル世代での測り直し方**: pr-reviewer の frontmatter model を新世代にして過去 PR を replay し、major 判定と人の merge
-  判断（直した / そのまま merge した）を突き合わせる。精度が実証されるまで major を advisory にしない。実証できたら pr-iterate の
-  major blocking を `gateLane` 連動にする issue を立てる
-- **直近の測定**: 未測定（2026-12-10、Claude Code 2.1.340）。replay が要るため次の dry-run の合図で測る。据え置き
+- **次のモデル世代での測り直し方**: 今の `agents/pr-reviewer.md` の指示のまま、前の ID と新しい ID を同じ入力で回して比べる
+  （過去の review の結果をそのまま前の ID の結果に使うと、指示が変わった分を ID の差に数える）
+  - 入力: merge 済みの過去 run の、PR 全体を読む最初の review の prompt と、その review の時点の PR head のコード・base との diff。
+    prompt は `gh pr diff` を読ませるので、当時の head と base の commit の diff に差し替える。merge 後の PR の diff は読ませない
+    （指摘が直った後の diff なので、前の指摘が再現するかを測れない）
+  - 正誤: critical/major 指摘は、指摘した不具合が review の時点のコードで実際に起きるかで決める。直されたか・そのまま merge されたか
+    だけでは決めない（critical/major は LGTM の前に `pr-fixer` が直すので、誤検知も直されていることがある）
+  - 比べる数: 前の ID の正しい指摘を新しい ID が挙げなかった件数（見逃し）と、新しい ID の誤検知の件数
+
+  精度が実証されるまで major を advisory にしない。実証できたら pr-iterate の major blocking を `gateLane` 連動にする issue を立てる
+- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。`pr-reviewer` は `claude-opus-5-6` でまだ測っていない。据え置き
 
 ### exec-proxy の橋
 
@@ -139,10 +146,17 @@ report と比べて読む。
   劣化するなら frontmatter の model・effort を変える issue を立てる。品質を落とさずに所要かコストが下がる割り当てが見つかったときも
   同じ issue を立てる。品質ゲート agent に `opts.model` を渡さない不変条件は変えない
   - 判定役（`evaluator`・`pr-reviewer`・`security-reviewer`・`security-judge`）: merge 済みの過去 run の判定を、同じ head と base の diff・
-    同じ受入条件（`security-judge` は同じ diff と同じ Codex の指摘）で回し直す。verdict と critical/major 指摘の再現が劣化しないこと。
-    `security-judge` は、前の ID が real とした指摘を unlikely / out_of_boundary に下げないこと（下げたものは diff に照らして正しいかを見る）。
-    `evaluator` は指摘を返さないので返り値で比べる。`final-ac-reconcile` は AC ごとの `satisfied` と未達の内訳、`security-clearance-final` は
-    同じ `requirements`・`security_focus` を渡したときの危険クラスごとの `cleared` の再現が劣化しないこと
+    同じ受入条件（`security-judge` は同じ diff と同じ Codex の指摘）で回し直す。正誤の決め方は 4 つに共通で、前の ID と新しい ID で
+    食い違った判定の正誤を、その起動の時点の head のコード（AC の判定では、関係するテストの実行結果も）で決める。前の ID の判定を正解と
+    みなさない。比べる数は、通してはいけないものを通した件数（見逃し）と、通してよいものを止めた件数（誤った停止）の 2 つで、
+    どちらも増えなければ劣化しないとする
+    - `pr-reviewer`: 入力と critical/major 指摘の正誤の決め方は「pr-iterate の major 閾値」の測り直し方に従う
+    - `security-judge`: 前の ID が real とした指摘を unlikely / out_of_boundary に下げたものも、diff に照らして正しいかを見る
+    - `evaluator`: 入力は、過去の `evaluator` の transcript に残る prompt と、その起動の時点の PR head・base の commit。prompt の
+      `origin/<base>` は当時の base の commit に固定し、merge 後の base branch との diff を読ませない。prompt が指すテストログが残って
+      いなければ、同じ head で取り直したログに差し替える。指摘を返さないので返り値で比べる — `final-ac-reconcile` は AC ごとの
+      `satisfied`・未達の内訳（`unreachable_env` を含む）・`recheck_resolutions` の `resolution`、`security-clearance-final` は
+      危険クラスごとの `cleared`
   - 実装・修正役（`dev-implementer`・`pr-fixer`）: 判定を返さないので、出した変更を受け取る側の結果で比べる。`dev-implementer` は merge 済みの
     過去 issue を同じ base commit から最初の review まで回し直し、review#1 の受入条件の判定・critical/major 指摘の件数・Validate が
     green-fix なしで green になるかが劣化しないこと。`pr-fixer` は merge 済みの過去 run の fix を同じ PR head と同じ指摘（review・CI・
@@ -173,7 +187,7 @@ report と比べて読む。
   merge 済みの過去 run の green-fix を同じ失敗の入力（同じ commit・同じ失敗したテストの出力）から新しい ID で回し直し、前の ID の
   結果と比べる — green-fix の後に Validate が green になるか・判定役のテスト弱体化監査で弱体化と判定されないか・結果を返さずに
   打ち切られた spawn の数・所要とコスト。劣化しなければ override の別名を保ち、劣化するなら別名を変える issue を立てる
-- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。解決後の model ID が変わった `dev-runner`・`test-command-resolver`（`claude-sonnet-5-6`）と `pr-reviewer`・`issue-plan-reviewer`（`claude-opus-5-6`）は、新しい ID でまだ測っていない。据え置き
+- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。解決後の model ID が変わった `dev-runner`・`test-command-resolver`（`claude-sonnet-5-6`）と `pr-reviewer`・`issue-plan-reviewer`・`evaluator`・`pr-fixer`（`claude-opus-5-6`）は、新しい ID でまだ測っていない。据え置き
 
 ### security-reviewer の cwd
 
@@ -193,18 +207,26 @@ report と比べて読む。
   が検査する）、capability-bound を宣言した節は `agents/evaluator.md` の「進め方」「書き方」、
   `agents/pr-reviewer.md` の「ワークフロー」「Step 1-2: 情報・context 収集」「Step 3: 系統的レビュー（dimension）」
   「文体ルール（日本語主体）」「原則」、`agents/dev-implementer.md` の「守ること」「Bash の書き方（worktree 隔離ガード）」
-  「進め方の目安」。対象は節のうち capability-bound と宣言した段落・項目だけで、同じ節にある他のクラスの宣言は外さない
+  「進め方の目安」、`agents/pr-fixer.md` の「規約」。対象は節のうち capability-bound と宣言した段落・項目だけで、同じ節にある他のクラスの宣言は外さない
 - **なぜ**: frontier モデルなら指示なしでも同じ品質が出る指示は、残すほど prompt が膨らむ
 - **sunset トリガ**: major モデルリリースごとの dry-run
 - **次のモデル世代での測り直し方**: dev-flow-health の `model_changes` で下のどれかの agent の model ID の変化が起票されたら、
   その agent の節だけを測り直す。その agent の capability-bound と宣言した段落・項目を外した agent と外す前の agent を
-  同じ入力で回し、下の指標が劣化しないことを確かめてから削る。contract / incentive-structural / blast-radius の指示は外さない
-  - `agents/evaluator.md`: merge 済みの過去 run の final-ac-reconcile を replay し、受入条件の判定と未達の内訳の再現が劣化しないこと
-  - `agents/pr-reviewer.md`: 過去 PR の review を replay し、受入条件の判定と critical/major 指摘の再現が劣化しないこと
+  どちらも新しい ID にして同じ入力で回し、下の指標が劣化しないことを確かめてから削る。他の項目の手順に従うときは、そこの「前の ID」を
+  外す前の agent、「新しい ID」を外した agent と読み替える。contract / incentive-structural / blast-radius の指示は外さない
+  - `agents/evaluator.md`: `final-ac-reconcile` と `security-clearance-final` の両方を回す。入力・比べる返り値・正誤の決め方は
+    「subagent の model・effort の割り当て」の `evaluator` の部分と、判定役に共通の決め方に従う。見逃しと誤った停止が増えず
+    劣化しないことを確かめてから外す。過去の起動が無くて片方を測れないときは、その起動にも効く段落・項目を外さない
+  - `agents/pr-reviewer.md`: 入力と critical/major 指摘の正誤の決め方は「pr-iterate の major 閾値」の測り直し方に従う。
+    受入条件の判定の再現（食い違いの正誤は判定役に共通の決め方で決める）と、critical/major 指摘の見逃し・誤検知の件数が劣化しないこと
+  - `agents/pr-fixer.md`: 入力は、`visual_snapshots` を宣言した repo の merge 済みの過去 run のうち、画面の表示を変えた fix の PR head と
+    prompt。撮影シナリオの項目を外した `pr-fixer` と外す前の `pr-fixer` を新しい ID で回し、表示を変えた画面とその状態を写す撮影シナリオが
+    fix の後にあるか・基準画像の PNG を `pr-fixer` が書いていないかの 2 つが劣化しないこと。該当する過去の fix が無ければ測れないので、
+    項目を外さない
   - `agents/dev-implementer.md`: `dev-flow:dev-implementer` の新しい ID がどの別名から解決されたものかで従う項目を分ける
     （transcript の prompt が Validate の green-fix のものなら override、それ以外は frontmatter）。frontmatter の `model:` の別名から
     来た ID の変化は、merge 済みの過去 issue を同じ base commit から Implement 〜 最初の review まで回し直し、実装を
     受け取る側の結果が劣化しないこと — review#1 の受入条件の判定、review#1 の critical/major 指摘の件数、Validate が green-fix なしで green に
     なるか（判定役の指示は変えずに回す。implementer 自身の報告は指標にしない）。green-fix の override の別名から来た ID の
     変化は節を測り直さず、「subagent の model・effort の割り当て」の測り直し方の green-fix の override の手順に従う
-- **直近の測定**: 未測定（2026-12-10、Claude Code 2.1.340）。replay が要るため次の dry-run の合図で測る。据え置き
+- **直近の測定**: 未測定（2026-12-22、Claude Code 2.1.354）。`evaluator`・`pr-reviewer`・`pr-fixer` は `claude-opus-5-6` でまだ測っていない。`dev-implementer` も未測定。replay が要るため次の dry-run の合図で測る。据え置き

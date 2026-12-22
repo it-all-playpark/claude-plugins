@@ -498,7 +498,9 @@ test('(u) 信頼境界の文を含む段落・リスト項目は incentive-struc
 });
 
 // capability-bound と宣言した節は capability-bound.md の「agent 指示の capability-bound な部分」の「何をするか」に
-// `agents/<file>` の「<見出し>」で挙げる（sunset で外す指示をここから特定する）。挙げた節は宣言と一致させる
+// `agents/<file>` の「<見出し>」で挙げる（sunset で外す指示をここから特定する）。挙げた節は宣言と一致させる。
+// 宣言は全節に義務づけた agent 以外にも書かれうるので、agents/ の全 agent から集める
+const allAgentSrc = Object.fromEntries(AGENT_NAMES.map((n) => [`${n}.md`, readFileSync(join(AGENTS_ABS, `${n}.md`), 'utf8')]));
 const AGENT_CAP_ITEM = 'agent 指示の capability-bound な部分';
 
 function declaredCapabilitySections(srcByFile) {
@@ -515,11 +517,13 @@ function listedCapabilitySections(items) {
 
 test('(v) capability-bound と宣言した節は capability-bound.md の agent 指示の項目に「何をするか」で全件挙がる', () => {
   assert.ok(capItems.some(({ title }) => title === AGENT_CAP_ITEM), `capability-bound.md に「${AGENT_CAP_ITEM}」の項目が無い`);
-  const declared = declaredCapabilitySections(agentSrc);
+  const declared = declaredCapabilitySections(allAgentSrc);
   assert.ok(declared.length > 0, 'capability-bound と宣言した節が 1 つも無い');
   assert.deepEqual(listedCapabilitySections(capItems), declared, 'capability-bound.md の一覧と agents/ の capability-bound 宣言が食い違う');
-  const added = { ...agentSrc, 'dev-implementer.md': `${agentSrc['dev-implementer.md']}\n## 追加の手順\n\n細部（正当化クラス: capability-bound）\n` };
-  assert.notDeepEqual(listedCapabilitySections(capItems), declaredCapabilitySections(added));
+  for (const file of Object.keys(allAgentSrc)) {
+    const added = { ...allAgentSrc, [file]: `${allAgentSrc[file]}\n## 追加の手順\n\n細部（正当化クラス: capability-bound）\n` };
+    assert.notDeepEqual(listedCapabilitySections(capItems), declaredCapabilitySections(added), `${file} の書き漏れが通った`);
+  }
 });
 
 // 節を挙げた agent のどれの model ID が変わっても、その agent の節を何で測り直すかが決まっているようにする。
