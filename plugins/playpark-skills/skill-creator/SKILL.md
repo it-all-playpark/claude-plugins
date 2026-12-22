@@ -13,7 +13,7 @@ allowed-tools:
   - Edit
   - Skill
 model: opus
-effort: max
+effort: high
 ---
 
 # Skill Creator
