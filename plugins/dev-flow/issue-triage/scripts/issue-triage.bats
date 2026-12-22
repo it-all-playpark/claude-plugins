@@ -98,3 +98,37 @@ STUB_EOF
   grep -q 'repos/acme/widgets/issues?state=open&labels=good%20first%20issue&per_page=100&page=1' "$GH_LOG"
   grep -q 'repos/acme/widgets/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1' "$GH_LOG"
 }
+
+# closed PR の一覧だけ $CLOSED_JSON を返し、issue は #10 の 1 件、ほかは空を返す gh を PATH の先頭に置く
+stub_closed_pulls() {
+  STUB="$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$STUB"
+  cat >"$STUB/gh" <<'STUB_EOF'
+#!/usr/bin/env bash
+case "$2" in
+  *"/issues?"*) echo '[{"number": 10, "title": "t", "html_url": "u", "user": {"login": "a"}, "labels": [], "assignees": [], "comments": 0, "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z", "body": ""}]' ;;
+  *"/pulls?state=closed"*) cat "$CLOSED_JSON" ;;
+  *) echo '[]' ;;
+esac
+STUB_EOF
+  chmod +x "$STUB/gh"
+  export CLOSED_JSON="$BATS_TEST_TMPDIR/closed.json"
+}
+
+@test "closed PR の応答が 2MB を超えても、merge 済み PR の参照を落とさない" {
+  stub_closed_pulls
+  jq '[.[] | select(.number == 9) | . + {padding: ("x" * 2200000)}]' "$FIX/closed_pulls.json" >"$CLOSED_JSON"
+  [ "$(wc -c <"$CLOSED_JSON")" -gt 2097152 ]
+  PATH="$STUB:$PATH" run bash "$SCRIPT" collect --out "$OUT" --repo acme/widgets
+  [ "$status" -eq 0 ]
+  [ "$(data '[.issues[] | [.number, [.merged_prs[].number]]]')" = "[[10,[9]]]" ]
+}
+
+@test "一覧の応答が配列でなければ理由を出して exit 3 で止まり、triage.json を書かない" {
+  stub_closed_pulls
+  echo '{"message": "x"}' >"$CLOSED_JSON"
+  PATH="$STUB:$PATH" run bash "$SCRIPT" collect --out "$OUT" --repo acme/widgets
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"配列ではありません: repos/acme/widgets/pulls?state=closed"* ]]
+  [ ! -e "$OUT/triage.json" ]
+}
