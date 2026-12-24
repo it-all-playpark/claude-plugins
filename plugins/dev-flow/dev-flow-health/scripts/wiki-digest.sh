@@ -10,10 +10,14 @@
 # 書く中身は数と識別子だけ:
 #   - 窓に generated_at が入るレポート（<out-dir>/YYYY-MM-DDTHHMMSSZ*.json）の new / regressed の signature
 #     （skill・category・phase・status・件数・issue id）と model_changes（agentType と model ID）、最新レポートの件数
+#   - HOLD の signature（category hold）だけ、その HOLD 理由の code（health-report.sh が template に入れる
+#     `ac_human_pending` / `iterate_non_lgtm status=stuck` などの決まった形）。形が違えば載せない
+#   - <out-dir>/classifications.jsonl のうち窓のレポートに付いた振り分け（dev_flow / target_repo / environment / transient）と
+#     起票した issue 番号。cloud から「再発が振り分けられたか・起票されたか」を読めるようにする。reason は LLM の文なので書かない
 #   - <out-dir>/run-metrics.jsonl を run-metrics.sh --from-log で読んだ workflow ごとの件数・所要の中央値・定価換算の合計・
 #     merge tier と HOLD 理由の件数
 # signature の template・recent_runs の message・PR の文は書かない（PR 由来の文が wiki に入り、後で読む agent への指示に
-# 化けるのを防ぐ）。識別子は [A-Za-z0-9._:/-] 以外を含めば "?" にする。
+# 化けるのを防ぐ）。識別子は [A-Za-z0-9._:/-] の語を 1 つの空白でつないだ形（phase の `Merge tier` など）以外なら "?" にする。
 # run も new / regressed も model_changes も無い日はファイルを作らない（status: empty）。
 #
 # git: pull --rebase → ファイルと log/<YYYY-MM>.md の 1 行を commit → push。push が拒否されたら pull --rebase してもう 1 回だけ。
@@ -85,7 +89,8 @@ done
 HEALTH='{"reports": 0, "latest": null, "signatures": [], "model_changes": []}'
 if [[ ${#REPORTS[@]} -gt 0 ]]; then
     HEALTH="$(jq -s --arg since "$SINCE" --arg now "$NOW" '
-        def id: if type == "string" and test("^[A-Za-z0-9._:/-]{1,120}$") then . else "?" end;
+        def id: if type == "string" and test("^[A-Za-z0-9._:/-]+( [A-Za-z0-9._:/-]+)*$") and length <= 120 then . else "?" end;
+        def code: if type == "string" and test("^[a-z][a-z_]{0,60}( [a-z_]{1,40}=[A-Za-z0-9_.-]{1,60}){0,3}$") then . else null end;
         [ .[] | select(type == "object" and (.generated_at | type) == "string"
                        and .generated_at > $since and .generated_at <= $now) ]
         | sort_by(.generated_at) as $r
@@ -93,10 +98,24 @@ if [[ ${#REPORTS[@]} -gt 0 ]]; then
            latest: (if ($r | length) > 0 then ($r | last | .summary) else null end),
            signatures: ([ $r[] | .signatures[]? | select(.status == "new" or .status == "regressed")
                           | {key: (.signature // ""), skill: (.skill | id), category: (.category | id), phase: (.phase | id),
-                             status: (.status | id), count: (.count // 0), id: (.id | id)} ]
+                             status: (.status | id), count: (.count // 0), id: (.id | id),
+                             code: (if .category == "hold" then (.template | code) else null end)} ]
                         | group_by(.key) | map(last | del(.key))),
            model_changes: ([ $r[] | .model_changes[]? | {agent_type: (.agent_type | id), model: (.model_id | id)} ]
                            | unique)}' "${REPORTS[@]}" 2>/dev/null)" || HEALTH='{"reports": 0, "latest": null, "signatures": [], "model_changes": []}'
+fi
+
+# --- 窓のレポートに付いた振り分け ------------------------------------------------------
+# 同じ signature を何度も振り分けていれば最後の 1 件。壊れた行は飛ばす（記録用なので止めない）
+if [[ -f "$OUT_DIR/classifications.jsonl" ]]; then
+    CLASSIFIED="$(jq -c --slurpfile c <(jq -cR 'fromjson? | select(type == "object")' "$OUT_DIR/classifications.jsonl" 2>/dev/null) \
+        --arg since "$SINCE" --arg now "$NOW" '
+        ([ $c[] | select((.generated_at | type) == "string" and .generated_at > $since and .generated_at <= $now)
+                | select(.classification | IN("dev_flow", "target_repo", "environment", "transient"))
+                | {id: (.id | tostring), classification, issue: (if (.issue | type) == "number" then .issue else null end)} ]
+         | group_by(.id) | map({key: .[0].id, value: last}) | from_entries) as $m
+        | .signatures |= map(. + {classified: $m[.id]})' <<<"$HEALTH" 2>/dev/null)" || CLASSIFIED=""
+    [[ -z "$CLASSIFIED" ]] || HEALTH="$CLASSIFIED"
 fi
 
 # --- 窓に終わった run ----------------------------------------------------------------
@@ -111,7 +130,9 @@ NOTABLE="$(jq -n --argjson h "$HEALTH" '($h.signatures | length) + ($h.model_cha
 [[ "$TOTAL_RUNS" -gt 0 || "$NOTABLE" -gt 0 ]] || result empty
 
 BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --arg host "$HOST" --arg since "$SINCE" --arg now "$NOW" '
-    def id: if type == "string" and test("^[A-Za-z0-9._:/-]{1,120}$") then . else "?" end;
+    def id: if type == "string" and test("^[A-Za-z0-9._:/-]+( [A-Za-z0-9._:/-]+)*$") and length <= 120 then . else "?" end;
+    def class: if .classified == null then "振り分けの記録なし"
+               else "振り分け \(.classified.classification)" + (if .classified.issue == null then "" else "、issue #\(.classified.issue)" end) end;
     def counts: if (. // {}) == {} then "なし" else (to_entries | map("\(.key | id) \(.value)") | join(", ")) end;
     def num: if . == null then "-" else tostring end;
     "# dev-flow-health \($day) \($host)",
@@ -126,7 +147,7 @@ BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --a
     "",
     "## 失敗の型（new / regressed）",
     (if ($h.signatures | length) == 0 then "- なし" else
-        ($h.signatures[] | "- \(.status) \(.skill) / \(.category) / \(.phase): \(.count) 回（id \(.id)）") end),
+        ($h.signatures[] | "- \(.status) \(.skill) / \(.category) / \(.phase)\(if .code == null then "" else " / \(.code)" end): \(.count) 回（id \(.id)、\(class)）") end),
     (if $h.latest == null then empty else
         "- 最新のレポートの件数: new \($h.latest.new) / regressed \($h.latest.regressed) / ongoing \($h.latest.ongoing) / resolved \($h.latest.resolved)" end),
     "",
@@ -137,7 +158,7 @@ BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --a
 mkdir -p "$WIKI_DIR/raw/dev-flow-health" "$WIKI_DIR/log"
 printf '%s\n' "$BODY" > "$WIKI_DIR/$REL"
 LOG_REL="log/${DAY:0:7}.md"
-printf -- '- %s ingest dev-flow-health %s — run %s 本、new / regressed %s 件、model の変化 %s 件\n' \
+printf -- '- %s [ingest] dev-flow-health %s — run %s 本、new / regressed %s 件、model の変化 %s 件\n' \
     "$DAY" "$REL" "$TOTAL_RUNS" "$(jq -n --argjson h "$HEALTH" '$h.signatures | length')" \
     "$(jq -n --argjson h "$HEALTH" '$h.model_changes | length')" >> "$WIKI_DIR/$LOG_REL"
 
