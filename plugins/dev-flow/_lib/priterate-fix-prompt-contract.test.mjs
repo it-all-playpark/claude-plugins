@@ -54,6 +54,8 @@ function assertFiveElements(prompt, label) {
   assert.ok(!output.includes('deferred_security_topics'), `${label}: Output format に deferred_security_topics が残っている: ${output}`);
   assert.ok(output.includes('security review の指摘が無い fix・全部直した fix では空の配列 [] にする（省略しない）'), `${label}: 空の配列にさせる指示が無い: ${output}`);
   assert.match(sectionOf(prompt, '## Tools'), /使用可:/);
+  // 編集は Edit / Write に限る（Bash の script での書き換えは Edit / Write の hook を通らず、権限判定に拒否されると fix_failed で終わる）
+  assert.ok(sectionOf(prompt, '## Tools').includes('ファイルの編集は Edit / Write で行い、Bash でその場の script（python・sed・リダイレクトなど）を書いてファイルを書き換えない'), `${label}: Tools に編集の道具の指定が無い: ${sectionOf(prompt, '## Tools')}`);
   assert.match(sectionOf(prompt, '## Token cap'), /summary は \d+ 字以内/);
   const boundary = sectionOf(prompt, '## Boundary');
   assert.ok(boundary.includes('worktree（/tmp/wt）の中だけ'), `${label}: Boundary に worktree の絶対パスが無い: ${boundary}`);
@@ -124,6 +126,8 @@ test('[fix-prompt-contract] (d) AC-4: agents/pr-fixer.md も running の間 pr-p
   const agentDoc = readFileSync(join(here, '..', 'agents', 'pr-fixer.md'), 'utf8');
   assert.ok(agentDoc.includes('`running` の間は `${CLAUDE_PLUGIN_ROOT}/libexec/pr-push wait` を繰り返し、push を再発行しない'), agentDoc);
   assert.ok(agentDoc.includes('`failed` は `tail` と log を読み、'), agentDoc);
+  // 編集の道具の指定は fix prompt の Tools と同じ（理由は agent 定義にだけ置く）
+  assert.ok(agentDoc.includes('ファイルの編集は Edit / Write で行う。Bash でその場の script（`python3 - <<EOF`・`sed -i`・リダイレクトなど）を書いてファイルを書き換えない'), agentDoc);
   // agent 定義の出力 schema は fix prompt の Output format と同じフィールドを指す（issue #1289）
   assert.ok(agentDoc.includes('（`{applied, files, summary, deferred_security_ids}`）に厳密に従う'), agentDoc);
   assert.ok(!agentDoc.includes('deferred_security_topics'), agentDoc);
