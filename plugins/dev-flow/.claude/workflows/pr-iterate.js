@@ -3162,7 +3162,7 @@ function fixPrompt({ objective, issuesHeading, issuesText, guidance = '' }) {
     + (FIX_DIRECTION != null ? fixDirectionSection(FIX_DIRECTION) : '')
     + `\n## Output format\n{ "applied": boolean, "files": string[], "summary": string, "deferred_security_ids": string[] }。applied は修正を commit・push まで終えたときだけ true。files は変更したファイルの repo 相対パス。`
     + `deferred_security_ids は security review の指摘のうち直さずに人の判断に返したものの番号（その指摘行の先頭の \`[S1]\` の S1）で、security review の指摘が無い fix・全部直した fix では空の配列 [] にする（省略しない）。JSON のみ返せ。\n`
-    + `\n## Tools\n使用可: Read, Edit, Write, Grep, Glob, Bash（git、\`${PLUGIN_ROOT}/libexec/pr-push\`、読み取りの \`gh api\`（GET）/ \`gh run view\`、テスト実行）。subagent の起動は禁止。\n`
+    + `\n## Tools\n使用可: Read, Edit, Write, Grep, Glob, Bash（git、\`${PLUGIN_ROOT}/libexec/pr-push\`、読み取りの \`gh api\`（GET）/ \`gh run view\`、テスト実行）。subagent の起動は禁止。ファイルの編集は Edit / Write で行い、Bash でその場の script（python・sed・リダイレクトなど）を書いてファイルを書き換えない（repo の生成・整形コマンドは使ってよい）。\n`
     + `\n## Boundary\n`
     + `- 書き込みは worktree（${isoWt}）の中だけ。worktree の外のファイル・他 repo（別の clone や worktree を含む）を変更しない\n`
     + `- ブランチを作らない（\`git branch\` / \`git checkout -b\` / \`git switch -c\` / \`git worktree add\` を使わない）。commit・push は PR ブランチにだけ行う\n`
