@@ -63,6 +63,7 @@ security-review-isolated
 security-review-scope
 test-commands-prepare
 verify-snapshot
+workflow-step
 workspace-prebuild
 worktree-diff-hash
 worktree-teardown
@@ -123,6 +124,7 @@ target_for() {
         dev-flow-ready-set) echo "dev-flow/scripts/ready-set.sh" ;;
         pr-push) echo "dev-flow/scripts/pr-push.sh" ;;
         ac-lint) echo "_lib/scripts/ac-lint.sh" ;;
+        workflow-step) echo "_lib/scripts/workflow-step.sh" ;;
         issue-triage) echo "issue-triage/scripts/issue-triage.sh" ;;
         *) echo "" ;;
     esac

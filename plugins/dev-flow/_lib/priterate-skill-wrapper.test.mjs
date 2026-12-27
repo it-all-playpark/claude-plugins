@@ -185,9 +185,11 @@ test('[priterate-skill-wrapper] Workflow の args に prerun の pr_intent（PR 
   assert.match(prerunSrc, /^#\s+\{ok, pr, [^}]*\bpr_intent\?[^}]*\}$/m, 'pr-iterate-prerun.sh の Output 欄に pr_intent が無い');
 });
 
-test('[priterate-skill-wrapper] 旧名 pr-iterate での Workflow 起動・自前の git worktree add・前回 prerun 出力の使い回しを書かない', () => {
+test('[priterate-skill-wrapper] 旧名 pr-iterate での Workflow 起動・EnterWorktree のある所での git worktree add・前回 prerun 出力の使い回しを書かない', () => {
   assert.doesNotMatch(src, /Workflow\(\{ name: '(dev-flow:)?pr-iterate'/, '旧名 pr-iterate での起動記述が残っている（alias は作らない）');
-  assert.ok(!src.includes('git worktree add'), 'worktree の作成は EnterWorktree に一本化する');
+  // git で作るのは EnterWorktree tool の無いセッションだけ（ある所で作ると isolation guard が書き込みを拒否する）
+  assert.equal(src.split('git worktree add').length, 2, 'git worktree add は tool が無いときの分岐の 1 か所だけ');
+  assert.match(src, /`EnterWorktree` tool が無いセッションでは、[^。]*git worktree add/, 'git worktree add が tool の有無で分かれていない');
   const rerun = src.slice(src.indexOf('## 再実行'));
   assert.ok(rerun.includes('手順1 からやり直す') && rerun.includes('epoch'), '再実行で prerun をやり直す（新しい epoch）指示が無い');
 });
