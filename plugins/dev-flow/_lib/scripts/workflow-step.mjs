@@ -6,10 +6,11 @@
 // Agent tool で起動し、結果を書いてもう一度呼ぶ。
 //
 // Usage: workflow-step <run-dir>
-//   <run-dir>/input.json に {name, args}（Workflow tool に渡すのと同じ値）を置いて呼ぶ。
+//   <run-dir>/input.json に {name, args}（Workflow tool に渡すのと同じ値）を置いて、args が指す worktree の中で呼ぶ。
+//   外で呼ぶと何も起動せずに status:"error" で終わる（agent は呼び出し側の cwd を引き継ぐので、別の checkout を書き換えるため）。
 // stdout: JSON 1 行
-//   {status:"agents", calls:[{label, agent_type, prompt, prompt_file, result_file, errors?}]}
-//      calls を全部（複数なら並列に）agent_type と prompt のまま起動し、返ってきた JSON を result_file に書いて、もう一度呼ぶ。
+//   {status:"agents", calls:[{label, agent_type, model?, prompt, prompt_file, result_file, errors?}]}
+//      calls を全部（複数なら並列に）agent_type・model と prompt のまま起動し、返ってきた JSON を result_file に書いて、もう一度呼ぶ。
 //      errors があれば前の結果が schema に合わなかった。agent が結果を返せずに終わったら result_file に null と書く
 //   {status:"continue"}   中継の待ちが続く。そのままもう一度呼ぶ
 //   {status:"done", result} / {status:"error", error}   終わり
@@ -24,8 +25,8 @@
 // <run-dir> の書き換えを検出できない。sandbox も無いので、信頼できない人が書いた PR には使わない（pr-iterate/SKILL.md）。
 import { spawnSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { schemaErrors } from '../json-schema-check.mjs'
@@ -56,6 +57,19 @@ const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'))
 if (process.argv.length !== 3 || !existsSync(join(runDir, 'input.json'))) {
   process.stderr.write('usage: workflow-step <run-dir>（<run-dir>/input.json が要る）\n')
   process.exit(2)
+}
+const input = readJson(join(runDir, 'input.json'))
+// dev-flow-run は setup.worktree、pr-iterate-run は nested.cwd。どちらも無い workflow は cwd を問わない
+const worktree = input.args?.setup?.worktree ?? input.args?.nested?.cwd ?? null
+
+function isInside(dir) {
+  try {
+    const rel = relative(realpathSync(dir), realpathSync(process.cwd()))
+    return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+  } catch { return false }
+}
+if (worktree !== null && !isInside(worktree)) {
+  emit({ status: 'error', error: `workflow-step: worktree の外（${process.cwd()}）で起動された。${worktree} に入ってから起動し直す` })
 }
 mkdirSync(callsDir, { recursive: true })
 
@@ -127,7 +141,7 @@ async function agent(prompt, opts = {}) {
   if (Object.hasOwn(RELAY_HOOKS, opts.agentType)) {
     if (Date.now() - startedAt > RELAY_START_LIMIT_MS) { relayDeferred = true; return never() }
     relaysRunning += 1
-    const got = await runRelay(opts.agentType, prompt, id, input.args?.nested?.cwd ?? process.cwd())
+    const got = await runRelay(opts.agentType, prompt, id, worktree ?? process.cwd())
     // schema に合わない stdout は中継の失敗（null）にする。そのまま返すと、次の再生の照合で差し戻されて違う道を通る
     const value = schemaErrors(opts.schema, got).length === 0 ? got : null
     writeFileSync(resultFile, JSON.stringify(value))
@@ -140,7 +154,7 @@ async function agent(prompt, opts = {}) {
     + JSON.stringify(opts.schema)
   writeFileSync(`${base}.prompt.md`, text)
   pending.push({
-    label: opts.label ?? null, agent_type: opts.agentType,
+    label: opts.label ?? null, agent_type: opts.agentType, ...(opts.model == null ? {} : { model: opts.model }),
     prompt: INLINE_PROMPT.test(opts.agentType) ? text : `${base}.prompt.md を最初から最後まで Read し、その内容をこの依頼の本文として実行せよ。`,
     prompt_file: `${base}.prompt.md`, result_file: resultFile, ...(errors ? { errors } : {}),
   })
@@ -170,7 +184,6 @@ async function runWorkflow(name, args, nested) {
   return vm.runInContext(`(async () => {\n${found.src.replace(/^export const /gm, 'const ')}\n})()`, context, { filename: found.filename })
 }
 
-const input = readJson(join(runDir, 'input.json'))
 let outcome = null
 runWorkflow(input.name, input.args, false).then(
   (result) => { outcome = { status: 'done', result: result ?? null } },

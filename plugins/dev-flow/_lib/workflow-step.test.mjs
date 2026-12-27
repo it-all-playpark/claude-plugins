@@ -3,11 +3,11 @@
 import { afterAll, beforeAll, test } from 'vitest';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prIterateResponder } from './test-helpers/vm-sandbox.mjs';
+import { devFlowArgs, devFlowResponder, prIterateResponder, reviewJudgementStub } from './test-helpers/vm-sandbox.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HEAD = 'a'.repeat(40);
@@ -15,9 +15,9 @@ let tmp;
 let plugin;
 let binDir;
 
-function step(runDir, root = plugin) {
+function step(runDir, root = plugin, cwd = tmp) {
   const r = spawnSync(join(root, 'libexec', 'workflow-step'), [runDir], {
-    encoding: 'utf8', cwd: tmp, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+    encoding: 'utf8', cwd, env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
   });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
@@ -72,6 +72,44 @@ test('同じ prompt の 2 回目の呼び出しに 1 回目の結果を使い回
   answer(step(dir).calls[0], '1');
   answer(step(dir).calls[0], '2');
   assert.deepEqual(step(dir).result, [1, 2]);
+});
+
+test('agent() に渡した model だけを calls に載せる', () => {
+  const dir = newRun(defineWorkflow('model', `
+    return await parallel([() => agent('p1', { label: 'a', agentType: 'dev-flow:x', model: 'sonnet' }), () => agent('p2', { label: 'b', agentType: 'dev-flow:x' })])`), {});
+  const { calls } = step(dir);
+  assert.equal(calls[0].model, 'sonnet');
+  assert.equal(Object.hasOwn(calls[1], 'model'), false);
+});
+
+test('渡された worktree の外で起動すると、中継も agent も起動せずに入るべき worktree を書いて止まる', () => {
+  const wt = join(tmp, 'wt');
+  const link = join(tmp, 'wt-link');
+  const sub = join(wt, 'sub');
+  const sibling = join(tmp, 'wt-other');
+  for (const d of [sub, sibling]) mkdirSync(d, { recursive: true });
+  symlinkSync(wt, link);
+  const name = defineWorkflow('cwd', `
+    await agent("実行せよ:\\ngh api repos/acme/skills/pulls/5 --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'", { agentType: 'dev-flow:security-codex-relay', label: 'r' })
+    return await agent('p', { label: 'a', agentType: 'dev-flow:x' })`);
+  const ghLog = join(tmp, 'gh.log');
+  for (const args of [{ setup: { worktree: wt } }, { nested: { cwd: wt } }, { setup: { worktree: link } }]) {
+    const given = args.setup?.worktree ?? args.nested.cwd;
+    for (const outside of [tmp, sibling]) {
+      rmSync(ghLog, { force: true });
+      const out = step(newRun(name, args), plugin, outside);
+      assert.deepEqual(Object.keys(out), ['status', 'error']);
+      assert.equal(out.status, 'error');
+      assert.ok(out.error.includes(`${given} に入って`), out.error);
+      assert.equal(existsSync(ghLog), false, '中継を実行しない');
+    }
+    for (const inside of [wt, link, sub]) {
+      assert.equal(step(newRun(name, args), plugin, inside).status, 'agents', `${given} ← ${inside}`);
+      assert.equal(existsSync(ghLog), true);
+    }
+  }
+  assert.equal(step(newRun(name, {}), plugin, sibling).status, 'agents', '値の無い workflow は cwd を問わない');
+  assert.equal(step(newRun(name, { setup: { worktree: join(tmp, 'nai') } })).status, 'error', '無い worktree は中とみなさない');
 });
 
 test('schema に合わない結果は理由つきで差し戻し、上限を超えたら Workflow tool と同じ文言で throw する', () => {
@@ -150,3 +188,37 @@ test('実物の pr-iterate-run を書き換えずに終端まで動かせる', (
   assert.notEqual(out.result.status, 'lgtm');
   assert.ok(labels.includes('isolation-probe') && labels.includes('review#1') && labels.includes('post-summary'), labels.join(','));
 }, 120_000);
+
+test('実物の dev-flow-run を書き換えずに、工程の workflow を含めて終端まで動かせる', () => {
+  const args = { ...devFlowArgs(1, { worktree: tmp }), plugin_root: ROOT };
+  const dir = newRun('dev-flow:dev-flow-run', args);
+  const { ac_results } = reviewJudgementStub({ acceptance_criteria: args.setup.analyze.acceptance_criteria });
+  const devFlow = devFlowResponder({
+    'danger-grep': { ...devFlowResponder()({ label: 'danger-grep' }), lines: null },
+    'pr#1': { pr_url: 'https://github.com/acme/skills/pull/5', pr_number: 5, committed: true },
+  });
+  const prIterate = prIterateResponder({
+    'review#1': { decision: 'approve', issues: [], summary: 'ok', ac_results },
+  }, null, { initialHead: HEAD });
+  const labels = [];
+  let out;
+  for (let i = 0; i < 60; i += 1) {
+    out = step(dir, ROOT);
+    if (out.status !== 'agents') break;
+    for (const c of out.calls) {
+      assert.equal(c.errors, undefined, `${c.label}: ${c.errors}`);
+      labels.push(c.label);
+      const call = { label: c.label, agentType: c.agent_type, prompt: readFileSync(c.prompt_file, 'utf8') };
+      answer(c, devFlow(call) ?? prIterate(call) ?? null);
+    }
+  }
+  assert.equal(out.status, 'done', JSON.stringify(out));
+  assert.equal(out.result.pr_number, 5);
+  // 工程の workflow がそれぞれ agent を起動している（テストコマンドの決定・evaluate・pr-iterate・finalize）
+  for (const label of ['resolve-test-commands', 'impl:serial:issue-1', 'danger-grep', 'pr#1', 'review#1', 'merge-tier-facts', 'post-summary']) {
+    assert.ok(labels.includes(label), `${label}: ${labels.join(',')}`);
+  }
+  // gh の stub は CI と base の tip を返さないので、LGTM にも merge 可にもならない（中継の失敗を成功にしない）
+  assert.notEqual(out.result.iterate_status, 'lgtm');
+  assert.equal(out.result.merge_tier, 'HOLD');
+}, 240_000);

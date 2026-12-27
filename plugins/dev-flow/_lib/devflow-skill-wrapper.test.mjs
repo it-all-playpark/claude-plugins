@@ -79,12 +79,10 @@ test('[devflow-skill-wrapper] namespaced 名 dev-flow:dev-flow-run で起動す�
   );
 });
 
-// (h) 自前の git worktree add 記述が無い（worktree を作るのは EnterWorktree で、wrapper も prerun も git では作らない）
-test('[devflow-skill-wrapper] git worktree add を含まない（worktree は EnterWorktree が作る）', () => {
-  assert.ok(
-    !src.includes('git worktree add'),
-    'dev-flow/SKILL.md に `git worktree add` が残存している（worktree の作成は EnterWorktree に一本化すること）',
-  );
+// (h) git で worktree を作るのは EnterWorktree tool の無いセッションだけ（ある所で作ると isolation guard が書き込みを拒否する）
+test('[devflow-skill-wrapper] EnterWorktree のある所での git worktree add を書かない', () => {
+  assert.equal(src.split('git worktree add').length, 2, 'git worktree add は tool が無いときの分岐の 1 か所だけ');
+  assert.match(src, /`EnterWorktree` tool が無いセッションでは、[^。]*git worktree add/, 'git worktree add が tool の有無で分かれていない');
 });
 
 // (p) issue #1423: sandbox 内の prerun は worktree を作れない。preflight は prerun → enter_required なら
