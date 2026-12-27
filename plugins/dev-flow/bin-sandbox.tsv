@@ -35,6 +35,7 @@ security-review-isolated	inside	claude -p を起動するので sandbox 外に�
 security-review-scope	inside	worktree の git diff を node で判定するだけで、.git/config を書かず ssh / Keychain / ソケットも使わない
 test-commands-prepare	inside	git show / ls-tree で origin/<base> を読み TMPDIR の配下にだけ書く。.git/config を書かない（claude-plugins #1278）
 verify-snapshot	inside	clone に detect-and-install（postinstall は repo の任意コード）を走らせる。sandbox 外に出すと脱出口になる（claude-plugins #1457）
+workflow-step	inside	中継のコマンドと codex exec を子として実行する。PR に制御される入力を扱うので sandbox 外に出さない
 workspace-prebuild	inside	repo の pnpm build を実行する。sandbox 外に出すと脱出口になる
 worktree-diff-hash	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）
 worktree-teardown	inside	git / gh は sandbox 内で認証され、.git/config を書かない（skills #871）

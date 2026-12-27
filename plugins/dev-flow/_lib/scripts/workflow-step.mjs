@@ -37,7 +37,8 @@ const RELAY_HOOKS = {
   'dev-flow:stdout-relay': 'pretool-stdout-relay-guard.sh',
   'dev-flow:security-codex-relay': 'pretool-codex-invocation-guard.sh',
 }
-// Bash 1 回の既定の上限（120 秒）に収める。中継 1 回は最長でも 120 秒未満なので、これを過ぎたら新しい中継を始めずに戻る
+// これを過ぎたら新しい中継を始めずに戻る（1 回の呼び出しに中継を積み上げない）。中継 1 回は 120 秒未満だが、codex exec だけは
+// 例外で数分かかる。途中で切られると結果が残らず、呼び直すたびに最初からになるので、呼び出し側は Bash の timeout を 600000 にする
 const RELAY_START_LIMIT_MS = 15_000
 // schema に合わない結果を差し戻す上限。超えたら Workflow tool と同じ文言で throw し、script 側の判定（isStructuredOutputFailure）に渡す
 const REJECT_LIMIT = 3

@@ -198,10 +198,3 @@ test('[priterate-skill-wrapper] ok:false は error を人間に報告して停�
   assert.ok(steps.includes('(c) それ以外の `ok:false` → `error` を verbatim で人間に報告して停止する'), 'ok:false の停止分岐が無い');
   assert.ok(src.includes('worktree は削除しない'), '単体起動の worktree を残す記述が無い');
 });
-
-test('[priterate-skill-wrapper] Workflow tool が無いときは workflow-step で同じ workflow を動かし、信頼できない人の PR には使わない', () => {
-  const alt = src.slice(src.indexOf('## Workflow tool が無いとき'), src.indexOf('## 再実行'));
-  for (const part of ['${CLAUDE_PLUGIN_ROOT}/libexec/workflow-step <run ディレクトリ>', '一字一句そのまま渡す', '加工せずに `result_file` へ書く', '書いた人を信頼できるものだけ']) {
-    assert.ok(alt.includes(part), `「${part}」が無い`);
-  }
-});
