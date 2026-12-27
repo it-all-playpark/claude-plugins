@@ -105,6 +105,15 @@ test('中継の agent は LLM に渡さず、hook が通す形のコマンドだ
   assert.equal(existsSync(join(tmp, 'pwned')), false);
 });
 
+test('schema に合わない中継の値は、初回も再生でも null になる', () => {
+  const dir = newRun(defineWorkflow('relay-schema', `
+    const got = await agent("実行せよ:\\ngh api repos/acme/skills/pulls/5 --jq '{baseRefName: .base.ref, headRefOid: .head.sha}'", {
+      agentType: 'dev-flow:security-codex-relay', label: 'r', schema: { type: 'object', required: ['nai'], properties: { nai: { type: 'string' } } } })
+    return [got, await agent('p', { agentType: 'dev-flow:x', label: 'x' })]`), {});
+  answer(step(dir).calls[0], '1');
+  for (let i = 0; i < 2; i += 1) assert.deepEqual(step(dir), { status: 'done', result: [null, 1] });
+});
+
 test('workflow() は子を同じ実行役で動かし、2 段目は throw する', () => {
   defineWorkflow('child', `const v = await agent('c', { label: 'c', agentType: 'dev-flow:x' })
     try { await workflow('dev-flow:child', {}) } catch (e) { return [args.k, v, e.message.includes('ネスト')] }`);

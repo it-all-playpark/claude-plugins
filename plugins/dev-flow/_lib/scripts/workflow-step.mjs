@@ -127,7 +127,9 @@ async function agent(prompt, opts = {}) {
   if (Object.hasOwn(RELAY_HOOKS, opts.agentType)) {
     if (Date.now() - startedAt > RELAY_START_LIMIT_MS) { relayDeferred = true; return never() }
     relaysRunning += 1
-    const value = await runRelay(opts.agentType, prompt, id, input.args?.nested?.cwd ?? process.cwd())
+    const got = await runRelay(opts.agentType, prompt, id, input.args?.nested?.cwd ?? process.cwd())
+    // schema に合わない stdout は中継の失敗（null）にする。そのまま返すと、次の再生の照合で差し戻されて違う道を通る
+    const value = schemaErrors(opts.schema, got).length === 0 ? got : null
     writeFileSync(resultFile, JSON.stringify(value))
     relaysRunning -= 1
     progress += 1

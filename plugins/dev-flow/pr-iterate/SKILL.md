@@ -105,7 +105,8 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `worktree-pr-<PR>` で作る）。入ったら、手順1 の `pr-iterate-prerun` を**同じ引数で**もう一度実行し（`--direction` は
    手順1 で直した絶対パスのまま）、その出力で手順1 の分岐をやり直す（2 回目は cwd が worktree の中なので
    `enter_required` は返らない。返ったら出力を人間に報告して停止する）。以降の手順は 2 回目の出力を使う。
-   `EnterWorktree` tool が無いセッションでは、`worktree_registered` が false なら launch dir で
+   `EnterWorktree` tool が無いセッションでは、先に「Workflow tool が無いとき」の「使ってよい PR」に当たるかを確かめる
+   （外れたら install より前にここで停止する）。`worktree_registered` が false なら launch dir で
    `git worktree add -b worktree-pr-<PR> <prerun 出力の worktree>` を実行し、`cd <prerun 出力の worktree>` で入る。
    tool がある場合は git で作らない（isolation guard が書き込みを拒否する）。
 
