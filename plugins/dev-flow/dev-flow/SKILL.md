@@ -132,6 +132,10 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    `worktree-df-<N>` で作る）。bg 起動セッションからも成立する。
    入ったら、手順2 の `dev-flow-prerun` を**同じ引数で**もう一度実行し、その出力で手順2 の分岐をやり直す
    （2 回目は cwd が worktree の中なので `enter_required` は返らない。返ったら出力を人間に報告して停止する）。
+   `EnterWorktree` tool が無いセッションでは、`worktree_registered` が false なら launch dir で
+   `git worktree add -b worktree-df-<N> <prerun 出力の worktree>` を実行し（失敗したら stderr を人間に報告して停止する）、
+   `cd <prerun 出力の worktree>` で入る。入った後の prerun の再実行は同じ。
+   tool がある場合は git で作らない（isolation guard が書き込みを拒否する）。
 
 4. **deps install**: 手順2 とは**別の** Bash 呼び出しで、次の絶対パスを先頭トークンにして
    `${CLAUDE_PLUGIN_ROOT}/libexec/ensure-worktree-deps --setup <prerun 出力の worktree>/.devflow-tmp/prerun-setup.json` を 1 回実行する
@@ -149,6 +153,10 @@ prerun は入るべき worktree を返し、wrapper が入ってから prerun �
    prerun 出力は `deps` / `epoch_end` を持たないので、渡すと `dev-flow-run` が即 throw する）。
    `args.base` は渡さない（base は `dev-flow-prerun` が解決済みで、渡すと `dev-flow-run` が
    即 throw する）。
+   `Workflow` tool が無いセッションでは、[Workflow tool が無いときの手順](../_shared/references/no-workflow-tool.md) を
+   Read し、上の `Workflow` の引数（`{"name": ..., "args": {...}}`）で同じ `dev-flow-run` を動かす。手順の中の
+   `<plugin_root>` は `${CLAUDE_PLUGIN_ROOT}`、worktree は `setup.worktree`。`done` の `result` を `Workflow` の返り値として
+   下の節に従って読む。
 
 ## 完了後の返り値の読み方
 
