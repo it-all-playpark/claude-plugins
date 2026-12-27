@@ -178,7 +178,7 @@ for (const [name, src] of [
 // ---- [bin] workflow / wrapper skill が使う実行物は全て libexec/ に存在し、libexec/ は core 1 本 + dev-flow（BARE と、workflow から呼ばない CLI）に一致する ----
 
 // workflow・exec-proxy・subagent からは呼ばない CLI（人がターミナルで起動するもの・dev-flow 以外の skill が呼ぶもの）。BARE には入れない
-const NON_WORKFLOW = ['security-review-isolated', 'issue-triage'];
+const NON_WORKFLOW = ['security-review-isolated', 'issue-triage', 'workflow-step'];
 
 test('[bin-bare-name-routing][bin] plugins/dev-flow/libexec は BARE + workflow から呼ばない CLI に完全一致する', () => {
   const actual = readdirSync(binDir).sort();
