@@ -13,6 +13,10 @@ dev-flow.js / pr-iterate.js は run の終端（成功・失敗・abort）で te
 `PASSTHROUGH_NULLABLE_KEYS` に挙げたキーだけ `null` も記録する。`.telemetry` が object でない handoff は
 `pending/malformed/` へ隔離し、flush の失敗は `~/.claude/logs/stop-devflow-telemetry.log` に残して pending file を消さない。
 
+journal が残らない環境（クラウド）では、opt-in（`DEV_FLOW_TELEMETRY_TO_PR=1`）で同じ hook が一部のキーを PR の終端サマリーに
+足し、集計する端末が取り込む。渡すキーと値の形は `dev-flow-health/scripts/remote-runs.sh` の `RUN_FILTER` が決める。
+`health-report.sh` が読むキーを足すときは `RUN_FILTER` にも足す。
+
 telemetry の読み手は `dev-flow-health` だけ。読み手は 2 種類で、キー一覧の「読み手」列に書く:
 
 - `health-report.sh` が読む — `dev-flow-health/scripts/health-report.sh` が signature・状態・候補 commit を決める入力

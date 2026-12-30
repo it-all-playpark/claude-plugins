@@ -28,6 +28,10 @@
 # telemetry は `.telemetry` を丸ごと --telemetry-json で渡す。キーごとの flag・検証は持たない
 # （handoff に載せたキーはそのまま journal に届く）。
 #
+# DEV_FLOW_TELEMETRY_TO_PR=1（opt-in）: journal が消える環境（クラウドのコンテナ）で立てる。journal に記録した後、同じ run の
+# code と数だけを PR の終端サマリーに 1 行足す（dev-flow-health/scripts/remote-runs.sh mark。集計する端末が読む）。
+# 失敗しても log に残すだけで、journal の記録には影響しない
+#
 # stdout: なし
 # stderr: なし（ログは $HOME/.claude/logs/stop-devflow-telemetry.log へ）
 # 終了コード: 常に 0（Stop を絶対にブロックしない）
@@ -55,6 +59,7 @@ HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # 呼ぶ）を場所で解決する
 OWN_JOURNAL="${HOOK_DIR}/../libexec/journal"
 LOG_FILE="${HOME}/.claude/logs/stop-devflow-telemetry.log"
+REMOTE_RUNS="${HOOK_DIR}/../dev-flow-health/scripts/remote-runs.sh"
 
 # telemetry の null 値は落とすが、ここに挙げたキーは null も JSON null として記録する。
 # plugin_commit（skills#785）: null は「取得を試みて決められなかった」で、キー欠落（#785 以前の entry）と区別する
@@ -153,8 +158,20 @@ for f in "${PENDING_DIR}"/*.json; do
   # --- Execute journal.sh ---
   journal_stderr=""
   if journal_stderr=$(bash "$OWN_JOURNAL" "${cmd_args[@]}" 2>&1 >/dev/null); then
-    # Success: remove claimed file
+    # Success: remove claimed file。PR への追記は GitHub を待つので、hook の timeout で切られても
+    # 同じ handoff を 2 回記録しないよう、消した後に行う
+    handoff_epoch=$(stat -c %Y "$claimed" 2>/dev/null || stat -f %m "$claimed" 2>/dev/null || echo 0)
     rm -f "$claimed"
+    if [[ ${DEV_FLOW_TELEMETRY_TO_PR:-0} == "1" ]]; then
+      mark_result=$(bash "$REMOTE_RUNS" mark --epoch "$handoff_epoch" <<<"$parsed" 2>&1) || true
+      if [[ $mark_result != *'"marked":true'* ]]; then
+        mkdir -p "$(dirname "$LOG_FILE")"
+        printf '%s %s telemetry-to-pr: %s\n' \
+          "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          "$(basename "$f")" \
+          "$(tr '\n' ' ' <<<"$mark_result")" >>"$LOG_FILE"
+      fi
+    fi
   else
     # Failure: restore original filename, write log
     mv "$claimed" "$f"

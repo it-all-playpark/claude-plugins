@@ -537,6 +537,53 @@ done
 }
 
 # --------------------------------------------------------------------------
+# DEV_FLOW_TELEMETRY_TO_PR=1 のときだけ PR の終端サマリーに 1 行足す。失敗しても journal の記録と exit 0 は変わらない
+# --------------------------------------------------------------------------
+{
+  tmpd=$(make_tmpdir)
+  mkdir -p "${tmpd}/journal/pending" "${tmpd}/bin"
+  cat >"${tmpd}/bin/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >>"$GH_CALLS"
+[[ ${GH_FAIL:-0} == 0 ]] || exit 1
+if [[ "$*" == *PATCH* ]]; then
+  cat >"$GH_CALLS.patch"
+else
+  jq -n '[{id: 9, created_at: (now | todateiso8601), author_association: "OWNER", body: "## dev-flow 終端サマリー — PR #7"}]'
+fi
+GH
+  chmod +x "${tmpd}/bin/gh"
+  flush() {
+    rm -f "${tmpd}/calls" "${tmpd}/calls.patch"
+    make_handoff "${tmpd}/journal/pending" "pr.json" '.repo = "acme/app" | .pr_number = 7'
+    run_hook "CLAUDE_JOURNAL_DIR=${tmpd}/journal" "HOME=${tmpd}" "PATH=${tmpd}/bin:${PATH}" "GH_CALLS=${tmpd}/calls" "$@"
+  }
+
+  flush "DEV_FLOW_TELEMETRY_TO_PR=0"
+  if [[ $RUN_EXIT -eq 0 && ! -e "${tmpd}/calls" ]]; then
+    pass "telemetry_to_pr_is_off_by_default"
+  else
+    fail "telemetry_to_pr_is_off_by_default" "exit=${RUN_EXIT} calls=$(cat "${tmpd}/calls" 2>/dev/null)"
+  fi
+
+  flush "DEV_FLOW_TELEMETRY_TO_PR=1"
+  if [[ $RUN_EXIT -eq 0 ]] && jq -e '.body | contains("<!-- dev-flow-telemetry {")' "${tmpd}/calls.patch" >/dev/null 2>&1; then
+    pass "telemetry_to_pr_marks_the_summary"
+  else
+    fail "telemetry_to_pr_marks_the_summary" "exit=${RUN_EXIT} log=$(cat "${tmpd}/.claude/logs/stop-devflow-telemetry.log" 2>/dev/null)"
+  fi
+
+  flush "DEV_FLOW_TELEMETRY_TO_PR=1" "GH_FAIL=1"
+  if [[ $RUN_EXIT -eq 0 && ! -e "${tmpd}/journal/pending/pr.json" ]] &&
+    grep -q 'telemetry-to-pr: .*comments_unreadable' "${tmpd}/.claude/logs/stop-devflow-telemetry.log"; then
+    pass "telemetry_to_pr_failure_is_logged_only"
+  else
+    fail "telemetry_to_pr_failure_is_logged_only" "exit=${RUN_EXIT} log=$(cat "${tmpd}/.claude/logs/stop-devflow-telemetry.log" 2>/dev/null)"
+  fi
+  rm -rf "$tmpd"
+}
+
+# --------------------------------------------------------------------------
 # Summary
 # --------------------------------------------------------------------------
 echo ""

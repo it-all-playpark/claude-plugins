@@ -96,8 +96,10 @@ Diff triage は工程の workflow `dev-flow-evaluate-run`（`dev-flow-evaluate.j
                         確かめ直す) → Merge tier → 終端サマリー
 /pr-iterate <pr>    → [wrapper preflight: pr-iterate-prerun → EnterWorktree → deps] → Workflow('dev-flow:pr-iterate-run') で
                       review ⇄ fix loop (LGTM まで, 上限10)。dev-flow からは nested 起動
-日次 launchd         → [macOS のみ。dev-flow-health/scripts/install-schedule.sh --install --repo <skills checkout> を
-                      手動で 1 回実行して登録した場合だけ動く]
+日次 launchd         → [macOS のみ。dev-flow-health/scripts/install-schedule.sh --install --repo <skills checkout> か
+                      自分の launchd 設定で daily.sh を登録した場合だけ動く]
+                      → DEV_FLOW_HEALTH_REMOTE_RUNS=1 の場合だけ dev-flow-health/scripts/remote-runs.sh: クラウドの run を PR の
+                        終端サマリーから取り込む
                       → dev-flow-health/scripts/daily.sh: 失敗の型を決定論で集計（new / ongoing / resolved / regressed + 候補 commit）
                       → dev-flow-health/scripts/run-metrics.sh: 同じ窓の run の spawn 数・所要時間・token・定価換算を追記（記録専用）
                       → new / regressed がある日だけ /dev-flow-health が原因を推定して self-improve issue を起票

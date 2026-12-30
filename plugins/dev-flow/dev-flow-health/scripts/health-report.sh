@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # health-report.sh - dev-flow / pr-iterate の失敗を signature 単位にまとめ、状態と候補 commit を JSON で出す
 #
-# LLM を使わない決定論スクリプト。journal の dev-flow / pr-iterate entry だけを読む。
+# LLM を使わない決定論スクリプト。journal の dev-flow / pr-iterate entry と、--remote-runs の行（remote-runs.sh collect が
+# 取り込んだ、別の環境で回した run。journal の entry と同じ形）だけを読む。
 #
 #   1. 失敗 entry（outcome == "failure" かつ error object あり）を
 #      skill | error.category | error.phase | error.message のテンプレート化で signature にまとめる。
@@ -36,6 +37,8 @@
 #      plugin は main に追随するので、後に走った別 commit は新しい commit とみなせる）。
 #      窓は始点を含まず終点を含む。--now より後の entry は読まない — 前回の --now を次の --since に渡す
 #      連続実行（daily.sh）で、境界の秒や実行中に書かれた entry を 2 回 new / regressed にしないため。
+#      --remote-runs の行は run より遅れて届くので、窓に入ったかは seen_at（取り込んだ時刻）で見る。new は、その signature の
+#      発生が 1 つも前の窓で見えていないこと（遅れて届いた古い run が、見えている型を new に戻さない）。
 #   3. new / regressed は、失敗し始めた run（new は first_seen、regressed は再発）の commit と、それより前で
 #      最後に成功した同じ skill の run の commit の間で、plugins/dev-flow/ を触った commit を git log で列挙する。
 #      別の失敗で止まった run は、その signature の手前まで進んだ証拠にならないので「正常」に数えない。
@@ -63,7 +66,7 @@
 # Usage:
 #   health-report.sh [--journal-dir DIR] [--repo DIR] [--now ISO8601] [--since ISO8601]
 #                    [--window-hours N] [--resolve-after N]
-#                    [--projects-dir DIR] [--previous-report FILE]
+#                    [--projects-dir DIR] [--previous-report FILE] [--remote-runs FILE]
 #
 #   --journal-dir    既定 $CLAUDE_JOURNAL_DIR、なければ ~/.claude/journal
 #   --repo           候補 commit を引く skills repo。既定は本スクリプトを含む git checkout
@@ -76,6 +79,7 @@
 #   --resolve-after  resolved とみなす再発なし run 数 N。既定 5
 #   --projects-dir   transcript の置き場。既定 ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects
 #   --previous-report 直前の実行のレポート。known_models をここから引き継ぐ（無ければ全 agentType が種まき）
+#   --remote-runs    remote-runs.sh collect が貯めた JSONL。無ければ読まない
 #
 # 出力: stdout に JSON 1 つ。needs_llm は summary.new + summary.regressed > 0 または model_changes が 1 件以上。
 set -euo pipefail
@@ -114,12 +118,14 @@ WINDOW_HOURS="24"
 RESOLVE_AFTER="5"
 PROJECTS_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects"
 PREVIOUS_REPORT=""
+REMOTE_RUNS=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --journal-dir) JOURNAL_DIR="${2:?}"; shift 2 ;;
         --projects-dir) PROJECTS_DIR="${2:?}"; shift 2 ;;
         --previous-report) PREVIOUS_REPORT="${2:?}"; shift 2 ;;
+        --remote-runs) REMOTE_RUNS="${2:?}"; shift 2 ;;
         --repo) REPO="${2:?}"; shift 2 ;;
         --now) NOW="${2:?}"; shift 2 ;;
         --since) SINCE="${2:?}"; shift 2 ;;
@@ -160,7 +166,7 @@ fi
 # ファイル名は <UTC 日付>-<時刻>-<skill>-<pid>.json。dev-flow / pr-iterate の名前だけを読み、
 # 他 skill の entry（件数の大半）は開かない。壊れたファイルは飛ばす。
 ENTRY_FILTER='select(type == "object")
-  | {skill, outcome, timestamp, source, error,
+  | {skill, outcome, timestamp, seen_at: (.seen_at // .timestamp), source, error,
      commit: (.telemetry.plugin_commit // null),
      hold_codes: (.telemetry.hold_reason_codes // null),
      hold_ac_human_judged: (.telemetry.hold_ac_human_judged // null),
@@ -172,7 +178,7 @@ ENTRY_FILTER='select(type == "object")
      issue: (.context.issue // null),
      pr_number: (.context.pr_number // null),
      repo: (.context.repo // null),
-     file: (input_filename | split("/") | last)}'
+     file: (.file // (input_filename | split("/") | last))}'
 
 read_batch() {
     local out
@@ -199,6 +205,9 @@ collect_entries() {
     done
     if [[ ${#batch[@]} -gt 0 ]]; then
         read_batch "${batch[@]}"
+    fi
+    if [[ -n "$REMOTE_RUNS" && -f "$REMOTE_RUNS" ]]; then
+        read_batch "$REMOTE_RUNS"
     fi
 }
 
@@ -293,8 +302,8 @@ def clean_runs($runs; $after; $until; $c):
            | $occ[$i] ] as $regressions
        | clean_runs($runs; $last; null; $last.commit) as $clean_after
        | (if $clean_after >= $resolve_after then "resolved"
-          elif $occ[0].timestamp > $since then "new"
-          elif ($regressions | length) > 0 and ($regressions | last).timestamp > $since then "regressed"
+          elif ([$occ[].seen_at] | min) > $since then "new"
+          elif ($regressions | length) > 0 and ($regressions | last).seen_at > $since then "regressed"
           else "ongoing" end) as $status
        | (if $status == "new" then $occ[0]
           elif $status == "regressed" then ($regressions | last)

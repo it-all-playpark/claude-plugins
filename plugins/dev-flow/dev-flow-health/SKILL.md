@@ -29,6 +29,8 @@ dev-flow の失敗を決定論スクリプトで集計し、**新しく出た型
 ```
 launchd 07:00（日次ジョブ）／ journal に entry が書かれた時（即時トリガ）→ scripts/daily.sh
   → lock（~/.claude/logs/dev-flow-health/.lock）を取って 1 本ずつ実行。重なった実行は待つ
+  → DEV_FLOW_HEALTH_REMOTE_RUNS=1 のジョブだけ scripts/remote-runs.sh collect（LLM 不使用。クラウドで回した run を PR の
+    終端サマリーから remote-runs.jsonl に取り込む）
   → scripts/health-report.sh（LLM 不使用。窓は直前の実行の generated_at から今まで）
     → ~/.claude/logs/dev-flow-health/YYYY-MM-DDTHHMMSSZ.json（実行ごとに別ファイル）
   → scripts/run-metrics.sh（LLM 不使用。同じ窓に終わった run を run-metrics.jsonl に 1 run 1 行で追記）
@@ -60,6 +62,11 @@ agent が共有する git の wiki（`raw/`・`log/YYYY-MM.md` を持つ checkou
 `--wiki-dir <wiki checkout>` を足すと、毎日の数を wiki に残せる（opt-in。即時トリガには渡せない）。書くのは数と
 識別子だけで、signature の template（HOLD 理由の決まった形の code を除く）・振り分けの reason・PR 由来の文は書かない —
 wiki を読む agent への指示に化けないため。振り分けの結果を載せるのは、Mac の外から再発が振り分け・起票されたかを確かめるため。
+
+クラウドの run は journal がコンテナと一緒に消えるので、PR の終端サマリーを介して集計に載せる（どちらも opt-in）。クラウドの
+環境に `DEV_FLOW_TELEMETRY_TO_PR=1` を置くと Stop hook がサマリーの末尾に画面に出ない 1 行（code と数だけ）を足し、集計する
+端末のジョブに `DEV_FLOW_HEALTH_REMOTE_RUNS=1` を置くとそれを取り込む。PR を作る前に止まった run・費用は載らない。
+journal が残る端末に前者を置かない（同じ run を 2 回数える）。
 
 手元で今日のレポートだけ見たいときは `bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/health-report.sh`
 （`--since` / `--now` / `--resolve-after` / `--repo` は script 冒頭の Usage 参照）。
@@ -94,7 +101,7 @@ bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/run-metrics.sh \
 | 単体の pr-iterate の signature | `pr-iterate \| hold \| Iterate \| <template>`。単体起動（journal の `telemetry.iterate_caller` が `standalone`）の pr-iterate が LGTM に届かずに終わった run（`outcome` は `success`）を、HOLD 由来の `iterate_non_lgtm` と同じ status・同じ template で拾う。`iterate_caller` が `dev-flow`（dev-flow の nested）の entry は発生にも resolved の判定にも入れない — その run は dev-flow の HOLD 由来の signature が表す |
 | `signatures[].id` | signature の sha1 先頭 12 桁。issue の重複検出に使う |
 | `status` | `new`（窓内に初出）/ `regressed`（resolved の条件を満たした後に窓内で再発）/ `ongoing` / `resolved`（last_seen と別の `plugin_commit` で同じ skill が `resolve_after_runs` 回成功して再発なし。失敗 run は数えない） |
-| `first_seen` / `last_seen` / `regressed_at` | `{timestamp, plugin_commit, file}`。`file` は `~/.claude/journal/` 下の entry |
+| `first_seen` / `last_seen` / `regressed_at` | `{timestamp, plugin_commit, file}`。`file` は `~/.claude/journal/` 下の entry。クラウドの run は PR の終端サマリーの URL |
 | `recent_runs` | 直近 5 件の発生（issue / pr_number / `repo`（journal entry の `context.repo` = dev-flow を流した対象 repo、無ければ `null`）/ 元の message 付き） |
 | `candidates` | new / regressed のみ。`last_good_commit..first_bad_commit` で `plugins/dev-flow/` を触った commit。列挙できなかったときは `error` に理由 |
 | `issue_repo` | 起票先の `OWNER/NAME`。`--repo` の checkout の origin（GitHub URL）から script が解決する。checkout が無い・origin が GitHub でないときは `null` |
@@ -130,6 +137,7 @@ bash ${CLAUDE_PLUGIN_ROOT}/dev-flow-health/scripts/run-metrics.sh \
    1〜5 は signature ごとに行い、6・7 は全 signature の分を 1 回で行う。new / regressed の signature が無い
    （`model_changes` だけの）実行は 1〜5 と 7 を行わず、6 で 2 の finding だけを起票する:
    1. **該当 run を読む**: `recent_runs[].file` を `~/.claude/journal/` から Read し、error と telemetry を確認する。
+      `file` が URL の run はクラウドで回した run で journal に無いので、下のコマンドで終端サマリーだけを読む。
       `recent_runs[].repo` が `issue_repo` と違えば、その run は PR 先の別 repo で走っている。
       HOLD 由来の signature（category が `hold`）は journal に HOLD 理由の code しか残らないので、該当 PR の dev-flow
       終端サマリー（PR コメント）を次のコマンドで読み、`created_at` が `recent_runs[]` の run の終了時刻に対応する 1 件の HOLD の理由と現状から、HOLD が dev-flow・実行環境の不具合で出たのか、PR に必要な停止だったのかを判断する

@@ -16,6 +16,9 @@
 #     起票した issue 番号。cloud から「再発が振り分けられたか・起票されたか」を読めるようにする。reason は LLM の文なので書かない
 #   - <out-dir>/run-metrics.jsonl を run-metrics.sh --from-log で読んだ workflow ごとの件数・所要の中央値・定価換算の合計・
 #     merge tier と HOLD 理由の件数
+#   - <out-dir>/remote-runs.jsonl のうち窓の中で取り込んだ run（クラウドで回した分）の skill ごとの本数・merge tier・
+#     pr-iterate の終端 status・HOLD 理由の件数。PR から取り込むので、どの端末のファイルにも同じ run が載る
+#   - 動かした script の commit（launcher が DEV_FLOW_HEALTH_COMMIT で渡したとき。Mac の外から古い script に気づくため）
 # signature の template・recent_runs の message・PR の文は書かない（PR 由来の文が wiki に入り、後で読む agent への指示に
 # 化けるのを防ぐ）。識別子は [A-Za-z0-9._:/-] の語を 1 つの空白でつないだ形（phase の `Merge tier` など）以外なら "?" にする。
 # run も new / regressed も model_changes も無い日はファイルを作らない（status: empty）。
@@ -125,11 +128,29 @@ if [[ -f "$OUT_DIR/run-metrics.jsonl" ]]; then
         | jq -c '.summary | with_entries(select(.value | type == "object" and has("runs")))' 2>/dev/null)" || METRICS='{}'
 fi
 
+# --- 窓の中で取り込んだ、クラウドの run ---------------------------------------------------
+REMOTE='{}'
+if [[ -f "$OUT_DIR/remote-runs.jsonl" ]]; then
+    REMOTE="$(jq -cs --arg since "$SINCE" --arg now "$NOW" '
+        def tally: reduce .[] as $k ({}; .[$k] += 1);
+        map(select(.seen_at > $since and .seen_at <= $now)) | group_by(.skill)
+        | map({key: .[0].skill, value: {
+            runs: length,
+            merge_tier: (map(.telemetry.merge_tier // empty) | tally),
+            iterate_status: (map(.telemetry.iterate_status // empty) | tally),
+            hold_codes: (map(.telemetry.hold_reason_codes // [] | unique[]) | tally)}}) | from_entries' \
+        "$OUT_DIR/remote-runs.jsonl" 2>/dev/null)" || REMOTE='{}'
+fi
+REMOTE_RUNS="$(jq -n --argjson r "$REMOTE" '[$r[] | .runs] | add // 0')"
+
+SCRIPT_COMMIT=""
+[[ ! "${DEV_FLOW_HEALTH_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || SCRIPT_COMMIT="${DEV_FLOW_HEALTH_COMMIT:0:12}"
+
 TOTAL_RUNS="$(jq -n --argjson m "$METRICS" '[$m[] | .runs] | add // 0')"
 NOTABLE="$(jq -n --argjson h "$HEALTH" '($h.signatures | length) + ($h.model_changes | length)')"
-[[ "$TOTAL_RUNS" -gt 0 || "$NOTABLE" -gt 0 ]] || result empty
+[[ "$TOTAL_RUNS" -gt 0 || "$REMOTE_RUNS" -gt 0 || "$NOTABLE" -gt 0 ]] || result empty
 
-BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --arg host "$HOST" --arg since "$SINCE" --arg now "$NOW" '
+BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --argjson r "$REMOTE" --arg commit "$SCRIPT_COMMIT" --arg day "$DAY" --arg host "$HOST" --arg since "$SINCE" --arg now "$NOW" '
     def id: if type == "string" and test("^[A-Za-z0-9._:/-]+( [A-Za-z0-9._:/-]+)*$") and length <= 120 then . else "?" end;
     def class: if .classified == null then "振り分けの記録なし"
                else "振り分け \(.classified.classification)" + (if .classified.issue == null then "" else "、issue #\(.classified.issue)" end) end;
@@ -137,12 +158,19 @@ BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --a
     def num: if . == null then "-" else tostring end;
     "# dev-flow-health \($day) \($host)",
     "",
-    "窓 (\($since), \($now)]。daily.sh の wiki-digest.sh が書いた数だけの記録（書いた後は書き換えない）。",
+    "窓 (\($since), \($now)]。daily.sh の wiki-digest.sh が書いた数だけの記録（書いた後は書き換えない）。\(if $commit == "" then "" else "動かした script は claude-plugins の \($commit)。" end)",
     "",
     "## run",
     (if ($m | length) == 0 then "- run なし" else
         ($m | to_entries[] | .key as $w | .value |
           "- \($w | id): \(.runs) 本、所要の中央値 \(.duration_seconds.median | num) 秒、定価換算の合計 $\(.list_price_usd_total | num)、merge tier: \(.merge_tier | counts)、HOLD 理由: \(.hold_codes | counts)")
+     end),
+    (if ($r | length) == 0 then empty else
+        "",
+        "## クラウドの run",
+        ($r | to_entries[] | .key as $w | .value |
+          "- \($w | id): \(.runs) 本、merge tier: \(.merge_tier | counts)、終端 status: \(.iterate_status | counts)、HOLD 理由: \(.hold_codes | counts)"),
+        "- PR の終端サマリーから取り込んだ分。所要と費用は無く、同じ run が他の端末のファイルにも載る"
      end),
     "",
     "## 失敗の型（new / regressed）",
@@ -157,9 +185,11 @@ BODY="$(jq -rn --argjson h "$HEALTH" --argjson m "$METRICS" --arg day "$DAY" --a
 
 mkdir -p "$WIKI_DIR/raw/dev-flow-health" "$WIKI_DIR/log"
 printf '%s\n' "$BODY" > "$WIKI_DIR/$REL"
+REMOTE_NOTE=""
+[[ "$REMOTE_RUNS" -eq 0 ]] || REMOTE_NOTE="（ほかにクラウド $REMOTE_RUNS 本）"
 LOG_REL="log/${DAY:0:7}.md"
-printf -- '- %s [ingest] dev-flow-health %s — run %s 本、new / regressed %s 件、model の変化 %s 件\n' \
-    "$DAY" "$REL" "$TOTAL_RUNS" "$(jq -n --argjson h "$HEALTH" '$h.signatures | length')" \
+printf -- '- %s [ingest] dev-flow-health %s — run %s 本%s、new / regressed %s 件、model の変化 %s 件\n' \
+    "$DAY" "$REL" "$TOTAL_RUNS" "$REMOTE_NOTE" "$(jq -n --argjson h "$HEALTH" '$h.signatures | length')" \
     "$(jq -n --argjson h "$HEALTH" '$h.model_changes | length')" >> "$WIKI_DIR/$LOG_REL"
 
 g add -- "$REL" "$LOG_REL" >/dev/null 2>&1 || result failed "$REL" "git add failed"

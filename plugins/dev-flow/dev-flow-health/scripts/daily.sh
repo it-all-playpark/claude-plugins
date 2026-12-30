@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # daily.sh - dev-flow ヘルスレポートの実行（launchd の日次ジョブと journal 監視の即時トリガから起動）
 #
+# 0. DEV_FLOW_HEALTH_REMOTE_RUNS=1 のときだけ（opt-in）、remote-runs.sh collect で別の環境（クラウド）の run を PR の
+#    終端サマリーから <out-dir>/remote-runs.jsonl に取り込む。失敗しても実行は止めず、次の実行がさかのぼって読む。
+#    取り込み済みの行は、この変数が無い実行（即時トリガ）でも health-report.sh に渡す — 渡さないと実行のたびに signature の
+#    状態が入れ替わる。
 # 1. health-report.sh でレポートを書く。レポートは実行ごとに別ファイル
 #    <out-dir>/<generated_at の YYYY-MM-DDTHHMMSSZ>.json（同じ秒の 2 本目以降は .2.json, .3.json ...）。
 #    窓の始点は直前の実行のレポート（同じ日の分も含む最新）の generated_at（無ければ health-report.sh の既定 =
@@ -22,7 +26,7 @@
 # 5. --wiki-dir を受けたときだけ、wiki-digest.sh で直近 24 時間の要約を wiki の raw/dev-flow-health/<日付>-<host>.md に書いて push する
 #    （1 日 1 端末 1 ファイル。その日のファイルが既にあれば何もしない）。記録用なので、失敗しても実行は止めない。
 #
-# 1〜5 は <out-dir>/.lock（pid を書いた lock ファイル）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
+# 0〜5 は <out-dir>/.lock（pid を書いた lock ファイル）を持って 1 本ずつ走らせる。重なった実行は前の実行が終わるまで
 # 待ち、前の実行のレポートを窓の始点にして走る。
 #
 # Usage:
@@ -34,7 +38,7 @@
 #   --journal-dir / --repo / --projects-dir は health-report.sh へそのまま渡す（--projects-dir は run-metrics.sh にも渡す）
 #
 # 出力: stdout に {report, needs_llm, llm_invoked, llm_exit, classifications_recorded, classification_error,
-#   run_metrics_appended, wiki} の JSON 1 行。wiki は --wiki-dir のときだけ wiki-digest.sh の出力 {status, file, error}、それ以外は null。run_metrics_appended は run-metrics.jsonl に追記した行数（失敗は null）。
+#   run_metrics_appended, remote_runs, wiki} の JSON 1 行。remote_runs は remote-runs.sh collect の出力（取り込まない・失敗は null）。wiki は --wiki-dir のときだけ wiki-digest.sh の出力 {status, file, error}、それ以外は null。run_metrics_appended は run-metrics.jsonl に追記した行数（失敗は null）。
 #   classifications_recorded は追記した行数（記録できなければ 0）、classification_error は記録できなかった理由。
 #   LLM を呼ばない実行と、model_changes だけで LLM を呼んだ実行（振り分ける signature が無い）ではどちらも null。
 set -euo pipefail
@@ -42,6 +46,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="$HOME/.claude/logs/dev-flow-health"
 PASS=()
+COLLECT_PASS=()
 METRICS_PASS=()
 NOW=""
 WIKI_DIR=""
@@ -57,7 +62,7 @@ CLASS_END='<!-- dev-flow-health-classifications:end -->'
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --out-dir) OUT_DIR="${2:?}"; shift 2 ;;
-        --journal-dir|--repo) PASS+=("$1" "${2:?}"); shift 2 ;;
+        --journal-dir|--repo) PASS+=("$1" "${2:?}"); COLLECT_PASS+=("$1" "$2"); shift 2 ;;
         --projects-dir) PASS+=("$1" "${2:?}"); METRICS_PASS+=("$1" "$2"); shift 2 ;;
         --now) NOW="${2:?}"; shift 2 ;;
         --wiki-dir) WIKI_DIR="${2:?}"; shift 2 ;;
@@ -101,7 +106,14 @@ if [[ -z "$NOW" ]]; then
     sleep "$NOW_LAG_SECONDS"
 fi
 
-ARGS=(--now "$NOW")
+REMOTE=null
+if [[ "${DEV_FLOW_HEALTH_REMOTE_RUNS:-0}" == "1" ]]; then
+    REMOTE="$(bash "$SCRIPT_DIR/remote-runs.sh" collect --out-dir "$OUT_DIR" --now "$NOW" \
+        ${COLLECT_PASS[@]+"${COLLECT_PASS[@]}"} 2>/dev/null | jq -c . 2>/dev/null)" || REMOTE=null
+    [[ -n "$REMOTE" ]] || REMOTE=null
+fi
+
+ARGS=(--now "$NOW" --remote-runs "$OUT_DIR/remote-runs.jsonl")
 [[ -z "$SINCE" ]] || ARGS+=(--since "$SINCE")
 [[ -z "$prev" ]] || ARGS+=(--previous-report "$prev")
 if [[ ${#PASS[@]} -gt 0 ]]; then
@@ -177,7 +189,7 @@ if [[ -n "$WIKI_DIR" ]]; then
 fi
 
 jq -nc --arg report "$REPORT" --argjson needs "$NEEDS_LLM" --argjson invoked "$LLM_INVOKED" --argjson rc "$LLM_EXIT" \
-    --argjson recorded "$CLASS_RECORDED" --arg cerr "$CLASS_ERROR" --argjson metrics "$METRICS_APPENDED" --argjson wiki "$WIKI" \
+    --argjson recorded "$CLASS_RECORDED" --arg cerr "$CLASS_ERROR" --argjson metrics "$METRICS_APPENDED" --argjson remote "$REMOTE" --argjson wiki "$WIKI" \
     '{report: $report, needs_llm: $needs, llm_invoked: $invoked, llm_exit: $rc,
       classifications_recorded: $recorded, classification_error: (if $cerr == "" then null else $cerr end),
-      run_metrics_appended: $metrics, wiki: $wiki}'
+      run_metrics_appended: $metrics, remote_runs: $remote, wiki: $wiki}'
