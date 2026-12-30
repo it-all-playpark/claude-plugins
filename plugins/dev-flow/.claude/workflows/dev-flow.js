@@ -1590,7 +1590,14 @@ const PR_BODY_HIT_ITEMS_MAX = 5;
 const PR_BODY_NOTES_MAX = 5;
 const PR_BODY_OUT_OF_SCOPE_MAX = 5;
 const PR_BODY_CHANGES_HEADING = '## 何が変わるか';
-const PR_BODY_REVIEW_POINTS_HEADING = '## 人間に見てほしい点';
+const PR_BODY_DECISIONS_NEEDED_HEADING = '## あなたの判断がほしいこと';
+const PR_BODY_POST_MERGE_HEADING = '## マージ後にやること';
+const PR_DECISION_VIEWPOINTS = {
+  impact: '使う人への影響',
+  risk: 'リスクの受け入れ',
+  irreversible: '戻しにくさ',
+  unverified: 'まだ確かめていないこと',
+};
 const PR_BODY_DIAGRAM_HEADING = '## 構成の変化';
 const PR_BODY_DIAGRAM_UNVERIFIED = '⚠️ 図は diff と未照合';
 const PR_BODY_DIAGRAM_MISMATCH = '⚠️ 図は diff と食い違ったため載せていない';
@@ -1664,12 +1671,14 @@ function adoptImplPrNotes(plan, results) {
   const outOfScope = [];
   const sections = [];
   const changes = [];
-  const reviewPoints = [];
+  const decisionsNeeded = [];
+  const postMergeTasks = [];
   let diagram = null;
   for (const r of arr(results)) {
     diagram = diagramOf(r?.diagram) ?? diagram;
-    changes.push(...textItems(r?.behavior_changes));
-    reviewPoints.push(...textItems(r?.review_points));
+    changes.push(...changeItems(r?.behavior_changes));
+    decisionsNeeded.push(...decisionItems(r?.decisions_needed));
+    postMergeTasks.push(...textItems(r?.post_merge_tasks));
     for (const s of arr(r?.pr_sections)) {
       const heading = collapseWhitespace(s?.heading);
       const markdown = sectionMarkdown(s?.markdown);
@@ -1695,7 +1704,8 @@ function adoptImplPrNotes(plan, results) {
     ...(outOfScope.length ? { out_of_scope: outOfScope } : {}),
     ...(sections.length ? { pr_sections: sections } : {}),
     ...(changes.length ? { behavior_changes: changes } : {}),
-    ...(reviewPoints.length ? { review_points: reviewPoints } : {}),
+    ...(decisionsNeeded.length ? { decisions_needed: decisionsNeeded } : {}),
+    ...(postMergeTasks.length ? { post_merge_tasks: postMergeTasks } : {}),
     ...(diagram ? { diagram } : {}),
   };
 }
@@ -1773,6 +1783,24 @@ function textItems(v) {
   return arr(v).map(collapseWhitespace).filter(Boolean);
 }
 
+function recordItems(v, keys) {
+  return arr(v)
+    .map((x) => Object.fromEntries(keys.map((k) => [k, collapseWhitespace(x?.[k])])))
+    .filter((x) => keys.every((k) => x[k]));
+}
+
+const PR_CHANGE_KEYS = ['situation', 'before', 'after'];
+const PR_DECISION_TEXT_KEYS = ['question', 'effect', 'merge_if', 'reject_if', 'reject_reply'];
+
+function changeItems(v) {
+  return recordItems(v, PR_CHANGE_KEYS);
+}
+
+function decisionItems(v) {
+  return recordItems(v, ['viewpoint', ...PR_DECISION_TEXT_KEYS])
+    .filter((d) => Object.keys(PR_DECISION_VIEWPOINTS).includes(d.viewpoint));
+}
+
 function sectionMarkdown(s) {
   return str(s).replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
@@ -1819,6 +1847,42 @@ function sectionBlocks(plan) {
 
 function bulletList(items) {
   return items.map((t) => `- ${t}`).join('\n');
+}
+
+function changeCell(text) {
+  return neutralizeStructure(text).replace(/\\*\|/g, '\\|').replace(/(?<!\\)(?:\\\\)*\\$/, '$&\\');
+}
+
+function changesSection(plan) {
+  const rows = changeItems(plan?.behavior_changes);
+  if (rows.length === 0) return null;
+  return [
+    '| こんなとき | これまで | これから |',
+    '|---|---|---|',
+    ...rows.map((r) => {
+      const after = changeCell(r.after);
+      return `| ${changeCell(r.situation)} | ${changeCell(r.before)} | ${r.before === r.after ? `${after}（同じ）` : `**${after}**`} |`;
+    }),
+  ].join('\n');
+}
+
+function decisionsNeededSection(plan) {
+  const items = decisionItems(plan?.decisions_needed);
+  const blocks = items.map((d, i) => {
+    const t = Object.fromEntries(PR_DECISION_TEXT_KEYS.map((k) => [k, neutralizeStructure(d[k])]));
+    return [
+      `### ${i + 1}. ${t.question}`,
+      `- **観点**: ${PR_DECISION_VIEWPOINTS[d.viewpoint]}`,
+      `- **起きること**: ${t.effect}`,
+      `- **判断の目安**: ${t.merge_if} → このままマージ。${t.reject_if} → 「${t.reject_reply}」と返す`,
+    ].join('\n');
+  });
+  return `${PR_BODY_DECISIONS_NEEDED_HEADING}（${items.length} 件）\n${blocks.length ? blocks.join('\n\n') : 'なし'}`;
+}
+
+function postMergeSection(plan) {
+  const items = textItems(plan?.post_merge_tasks).map(inlineItem);
+  return items.length ? bulletList(items) : 'なし';
 }
 
 const PR_BODY_OUT_OF_SCOPE_HEADING = '## この PR に含めなかったもの';
@@ -1879,7 +1943,7 @@ function mermaidBlock(src) {
   return `${fence}mermaid\n${text}\n${fence}`;
 }
 
-function mismatchLine(v) {
+function inlineItem(v) {
   return neutralizeStructure(collapseWhitespace(v)).replace(/^(?=`{3,}|~{3,})/, ZWSP);
 }
 
@@ -1887,7 +1951,7 @@ function diagramSection(plan, diagramCheck) {
   const d = diagramOf(plan?.diagram);
   if (!d) return null;
   if (diagramCheck?.consistent === false) {
-    const mismatches = arr(diagramCheck.mismatches).map(mismatchLine).filter(Boolean);
+    const mismatches = arr(diagramCheck.mismatches).map(inlineItem).filter(Boolean);
     return mismatches.length ? `${PR_BODY_DIAGRAM_MISMATCH}\n${bulletList(mismatches)}` : PR_BODY_DIAGRAM_MISMATCH;
   }
   const ids = diagramOutputIds(d);
@@ -1930,7 +1994,7 @@ function prSectionsTrimFeedback(plan) {
     instruction: `pr_sections の markdown 合計 ${total} 字が上限 ${PR_SECTIONS_MAX_CHARS} 字を超えた。`
       + 'コード・テストは変更しない。AC の根拠に要る行だけを残し、pr_sections 全件を合計 '
       + `${PR_SECTIONS_MAX_CHARS} 字以内に書き直して返せ（返した pr_sections が前回分を置き換える）。`
-      + 'behavior_changes / review_points / design_decisions / pr_notes / out_of_scope も前回どおり全件返せ',
+      + 'behavior_changes / decisions_needed / post_merge_tasks / design_decisions / pr_notes / out_of_scope も前回どおり全件返せ',
   }];
 }
 
@@ -1942,7 +2006,9 @@ function prBodyLanguageFeedback(plan) {
     const text = collapseWhitespace(v);
     if (text && !JAPANESE_CHAR_RE.test(text)) items.push({ field, text });
   };
-  for (const key of ['behavior_changes', 'review_points', 'out_of_scope']) {
+  arr(plan?.behavior_changes).forEach((c, i) => PR_CHANGE_KEYS.forEach((k) => check(`behavior_changes[${i}].${k}`, c?.[k])));
+  arr(plan?.decisions_needed).forEach((d, i) => PR_DECISION_TEXT_KEYS.forEach((k) => check(`decisions_needed[${i}].${k}`, d?.[k])));
+  for (const key of ['post_merge_tasks', 'out_of_scope']) {
     arr(plan?.[key]).forEach((v, i) => check(`${key}[${i}]`, v));
   }
   arr(plan?.architecture_decisions).forEach((d, i) => {
@@ -1955,7 +2021,7 @@ function prBodyLanguageFeedback(plan) {
     pr_body_not_japanese: { items },
     instruction: `PR 本文に載る項目のうち ${items.length} 件が日本語で書かれていない。`
       + 'コード・テストは変更しない。該当項目を日本語で書き直し（識別子・パス・コマンド・エラー引用は原文のまま）、'
-      + 'behavior_changes / review_points / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'
+      + 'behavior_changes / decisions_needed / post_merge_tasks / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'
       + '（返した項目が前回分を置き換える）',
   }];
 }
@@ -1982,8 +2048,7 @@ function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResults, ac
   let conclusionText = collapseWhitespace(plan?.summary);
   if (!conclusionText) conclusionText = collapseWhitespace(req?.issue_title);
   if (!conclusionText) conclusionText = `issue #${issue} の変更`;
-  const changes = textItems(plan?.behavior_changes);
-  const reviewPoints = textItems(plan?.review_points);
+  const changes = changesSection(plan);
   const diagram = diagramSection(plan, diagramCheck);
   const visual = visualSnapshotsSection(visualSnapshots);
   const outOfScope = outOfScopeSection(plan);
@@ -1996,10 +2061,11 @@ function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResults, ac
   ].join('\n');
   const sections = [
     `**${conclusionText}**`,
-    ...(changes.length ? [`${PR_BODY_CHANGES_HEADING}\n${bulletList(changes)}`] : []),
+    ...(changes ? [`${PR_BODY_CHANGES_HEADING}\n${changes}`] : []),
     ...(diagram ? [`${PR_BODY_DIAGRAM_HEADING}\n${diagram}`] : []),
     ...(visual ? [`${PR_BODY_VISUAL_HEADING}\n${visual}`] : []),
-    ...(reviewPoints.length ? [`${PR_BODY_REVIEW_POINTS_HEADING}\n${bulletList(reviewPoints)}`] : []),
+    decisionsNeededSection(plan),
+    `${PR_BODY_POST_MERGE_HEADING}\n${postMergeSection(plan)}`,
     ...(outOfScope ? [`${PR_BODY_OUT_OF_SCOPE_HEADING}\n${outOfScope}`] : []),
     ...(acTable ? [`${PR_BODY_AC_RESULTS_HEADING}\n${acTable}`] : []),
     detailsBlock(PR_BODY_DETAILS.acceptance, acceptanceSection(rows)),
@@ -2713,8 +2779,32 @@ const IMPL = {
       },
     },
     missing_context: { type: ['string', 'null'] },
-    behavior_changes: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 100 } },
-    review_points: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 120 } },
+    behavior_changes: {
+      type: 'array', maxItems: 4,
+      items: {
+        type: 'object', required: ['situation', 'before', 'after'],
+        properties: {
+          situation: { type: 'string', minLength: 1, maxLength: 60 },
+          before: { type: 'string', minLength: 1, maxLength: 60 },
+          after: { type: 'string', minLength: 1, maxLength: 60 },
+        },
+      },
+    },
+    decisions_needed: {
+      type: 'array', maxItems: 3,
+      items: {
+        type: 'object', required: ['viewpoint', 'question', 'effect', 'merge_if', 'reject_if', 'reject_reply'],
+        properties: {
+          viewpoint: { type: 'string', enum: ['impact', 'risk', 'irreversible', 'unverified'] },
+          question: { type: 'string', minLength: 1, maxLength: 80 },
+          effect: { type: 'string', minLength: 1, maxLength: 80 },
+          merge_if: { type: 'string', minLength: 1, maxLength: 80 },
+          reject_if: { type: 'string', minLength: 1, maxLength: 80 },
+          reject_reply: { type: 'string', minLength: 1, maxLength: 80 },
+        },
+      },
+    },
+    post_merge_tasks: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 120 } },
     design_decisions: {
       type: 'array',
       items: {

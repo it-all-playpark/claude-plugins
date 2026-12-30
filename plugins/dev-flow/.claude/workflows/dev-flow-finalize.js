@@ -1520,7 +1520,8 @@ function buildDevflowSummaryBody({
   testCommands,
   prBodySynced,
   prBodyHasDiagram,
-  reviewPoints,
+  decisionsNeeded,
+  postMergeTasks,
 }) {
   const AC_JUDGED_BY_VALUES = ['review', 'final', 'stale'];
   if (acJudgedBy != null && !AC_JUDGED_BY_VALUES.includes(acJudgedBy)) {
@@ -1883,9 +1884,8 @@ function buildDevflowSummaryBody({
     ...(Array.isArray(humanFollowups) ? humanFollowups.filter((f) => f != null) : [])
       .map((f, i) => ({ source: 'followup', card: `👤 人間側 follow-up ${i + 1}: ${followupHead(f)}（詳細は下の「人間側 follow-up」）`, followup: f })),
     ...(ciCheckText != null ? [{ source: 'local_verify', card: `⚠️ ${ciCheckText}`, text: ciCheckText }] : []),
-    ...(Array.isArray(reviewPoints) ? reviewPoints : [])
-      .filter((p) => typeof p === 'string' && p.trim().length > 0)
-      .map((p) => ({ source: 'review_point', card: `👀 人間に見てほしい点: ${mdCell(p.replace(/\s+/g, ' ').trim())}` })),
+    ...(Array.isArray(decisionsNeeded) ? decisionsNeeded : [])
+      .map((d) => ({ source: 'decision_needed', card: `🙋 ${d.viewpoint}: ${mdCell(d.question)}` })),
   ];
   const preMergeOf = (source) => preMergeItems.filter((it) => it.source === source);
 
@@ -1968,6 +1968,10 @@ function buildDevflowSummaryBody({
   const hasWorkflowChange = changedFilesArr.some((f) => /^\.github\/workflows\//.test(f));
   if (hasWorkflowChange) {
     youDoLines.push(`${youDoN}. マージ後: 対象 workflow の初回実行を確認する`);
+    youDoN++;
+  }
+  for (const task of Array.isArray(postMergeTasks) ? postMergeTasks : []) {
+    youDoLines.push(`${youDoN}. マージ後: ${mdCell(task)}`);
     youDoN++;
   }
   for (const l of youDoLines) lines.push(l);
@@ -2507,7 +2511,14 @@ const PR_BODY_HIT_ITEMS_MAX = 5;
 const PR_BODY_NOTES_MAX = 5;
 const PR_BODY_OUT_OF_SCOPE_MAX = 5;
 const PR_BODY_CHANGES_HEADING = '## 何が変わるか';
-const PR_BODY_REVIEW_POINTS_HEADING = '## 人間に見てほしい点';
+const PR_BODY_DECISIONS_NEEDED_HEADING = '## あなたの判断がほしいこと';
+const PR_BODY_POST_MERGE_HEADING = '## マージ後にやること';
+const PR_DECISION_VIEWPOINTS = {
+  impact: '使う人への影響',
+  risk: 'リスクの受け入れ',
+  irreversible: '戻しにくさ',
+  unverified: 'まだ確かめていないこと',
+};
 const PR_BODY_DIAGRAM_HEADING = '## 構成の変化';
 const PR_BODY_DIAGRAM_UNVERIFIED = '⚠️ 図は diff と未照合';
 const PR_BODY_DIAGRAM_MISMATCH = '⚠️ 図は diff と食い違ったため載せていない';
@@ -2647,6 +2658,24 @@ function textItems(v) {
   return arr(v).map(collapseWhitespace).filter(Boolean);
 }
 
+function recordItems(v, keys) {
+  return arr(v)
+    .map((x) => Object.fromEntries(keys.map((k) => [k, collapseWhitespace(x?.[k])])))
+    .filter((x) => keys.every((k) => x[k]));
+}
+
+const PR_CHANGE_KEYS = ['situation', 'before', 'after'];
+const PR_DECISION_TEXT_KEYS = ['question', 'effect', 'merge_if', 'reject_if', 'reject_reply'];
+
+function changeItems(v) {
+  return recordItems(v, PR_CHANGE_KEYS);
+}
+
+function decisionItems(v) {
+  return recordItems(v, ['viewpoint', ...PR_DECISION_TEXT_KEYS])
+    .filter((d) => Object.keys(PR_DECISION_VIEWPOINTS).includes(d.viewpoint));
+}
+
 function sectionMarkdown(s) {
   return str(s).replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
@@ -2693,6 +2722,50 @@ function sectionBlocks(plan) {
 
 function bulletList(items) {
   return items.map((t) => `- ${t}`).join('\n');
+}
+
+function changeCell(text) {
+  return neutralizeStructure(text).replace(/\\*\|/g, '\\|').replace(/(?<!\\)(?:\\\\)*\\$/, '$&\\');
+}
+
+function changesSection(plan) {
+  const rows = changeItems(plan?.behavior_changes);
+  if (rows.length === 0) return null;
+  return [
+    '| こんなとき | これまで | これから |',
+    '|---|---|---|',
+    ...rows.map((r) => {
+      const after = changeCell(r.after);
+      return `| ${changeCell(r.situation)} | ${changeCell(r.before)} | ${r.before === r.after ? `${after}（同じ）` : `**${after}**`} |`;
+    }),
+  ].join('\n');
+}
+
+function decisionsNeededSection(plan) {
+  const items = decisionItems(plan?.decisions_needed);
+  const blocks = items.map((d, i) => {
+    const t = Object.fromEntries(PR_DECISION_TEXT_KEYS.map((k) => [k, neutralizeStructure(d[k])]));
+    return [
+      `### ${i + 1}. ${t.question}`,
+      `- **観点**: ${PR_DECISION_VIEWPOINTS[d.viewpoint]}`,
+      `- **起きること**: ${t.effect}`,
+      `- **判断の目安**: ${t.merge_if} → このままマージ。${t.reject_if} → 「${t.reject_reply}」と返す`,
+    ].join('\n');
+  });
+  return `${PR_BODY_DECISIONS_NEEDED_HEADING}（${items.length} 件）\n${blocks.length ? blocks.join('\n\n') : 'なし'}`;
+}
+
+function postMergeSection(plan) {
+  const items = textItems(plan?.post_merge_tasks).map(inlineItem);
+  return items.length ? bulletList(items) : 'なし';
+}
+
+function summaryHumanItems(plan) {
+  return {
+    decisionsNeeded: decisionItems(plan?.decisions_needed)
+      .map((d) => ({ viewpoint: PR_DECISION_VIEWPOINTS[d.viewpoint], question: neutralizeStructure(d.question) })),
+    postMergeTasks: textItems(plan?.post_merge_tasks).map(neutralizeStructure),
+  };
 }
 
 const PR_BODY_OUT_OF_SCOPE_HEADING = '## この PR に含めなかったもの';
@@ -2753,7 +2826,7 @@ function mermaidBlock(src) {
   return `${fence}mermaid\n${text}\n${fence}`;
 }
 
-function mismatchLine(v) {
+function inlineItem(v) {
   return neutralizeStructure(collapseWhitespace(v)).replace(/^(?=`{3,}|~{3,})/, ZWSP);
 }
 
@@ -2761,7 +2834,7 @@ function diagramSection(plan, diagramCheck) {
   const d = diagramOf(plan?.diagram);
   if (!d) return null;
   if (diagramCheck?.consistent === false) {
-    const mismatches = arr(diagramCheck.mismatches).map(mismatchLine).filter(Boolean);
+    const mismatches = arr(diagramCheck.mismatches).map(inlineItem).filter(Boolean);
     return mismatches.length ? `${PR_BODY_DIAGRAM_MISMATCH}\n${bulletList(mismatches)}` : PR_BODY_DIAGRAM_MISMATCH;
   }
   const ids = diagramOutputIds(d);
@@ -2834,8 +2907,7 @@ function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResults, ac
   let conclusionText = collapseWhitespace(plan?.summary);
   if (!conclusionText) conclusionText = collapseWhitespace(req?.issue_title);
   if (!conclusionText) conclusionText = `issue #${issue} の変更`;
-  const changes = textItems(plan?.behavior_changes);
-  const reviewPoints = textItems(plan?.review_points);
+  const changes = changesSection(plan);
   const diagram = diagramSection(plan, diagramCheck);
   const visual = visualSnapshotsSection(visualSnapshots);
   const outOfScope = outOfScopeSection(plan);
@@ -2848,10 +2920,11 @@ function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResults, ac
   ].join('\n');
   const sections = [
     `**${conclusionText}**`,
-    ...(changes.length ? [`${PR_BODY_CHANGES_HEADING}\n${bulletList(changes)}`] : []),
+    ...(changes ? [`${PR_BODY_CHANGES_HEADING}\n${changes}`] : []),
     ...(diagram ? [`${PR_BODY_DIAGRAM_HEADING}\n${diagram}`] : []),
     ...(visual ? [`${PR_BODY_VISUAL_HEADING}\n${visual}`] : []),
-    ...(reviewPoints.length ? [`${PR_BODY_REVIEW_POINTS_HEADING}\n${bulletList(reviewPoints)}`] : []),
+    decisionsNeededSection(plan),
+    `${PR_BODY_POST_MERGE_HEADING}\n${postMergeSection(plan)}`,
     ...(outOfScope ? [`${PR_BODY_OUT_OF_SCOPE_HEADING}\n${outOfScope}`] : []),
     ...(acTable ? [`${PR_BODY_AC_RESULTS_HEADING}\n${acTable}`] : []),
     detailsBlock(PR_BODY_DETAILS.acceptance, acceptanceSection(rows)),
@@ -4387,8 +4460,8 @@ const summaryBody = buildDevflowSummaryBody({
   baseFailingTests: state.baseFailing.env,
   humanFollowups: iterate?.human_followups ?? null,
   outOfScope: state.plan?.out_of_scope ?? null,
-  // PR 本文の「人間に見てほしい点」と同じ plan.review_points。判断カード「あなたが確かめること」に出す
-  reviewPoints: state.plan?.review_points ?? null,
+  // PR 本文と同じ plan.decisions_needed / plan.post_merge_tasks（decisionsNeeded / postMergeTasks）
+  ...summaryHumanItems(state.plan),
   unsatisfiedAcByActor: acGapsFinal,
   ciVerify: state.ciVerify ?? null,
   localVerify: state.localVerify ?? null,

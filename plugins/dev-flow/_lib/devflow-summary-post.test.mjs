@@ -146,21 +146,26 @@ test('[summary-post] post-summary stub が posted:false を返しても result.m
 // 返り値・終端 note に出す。
 // ============================================================
 
-// issue #1406 AC-4: finalize は PR 本文と同じ plan.review_points を終端サマリーに渡す
-test('[summary-post] plan に review_points を持つ run は、post-summary に渡る本文の判断カードと PR 本文の両方にその項目が出る', async () => {
-  const POINT = '追加した直後は一覧に名前が並ばない（変更前は即時に表示）';
+// issue #1536 AC-4: finalize は PR 本文と同じ plan.decisions_needed / plan.post_merge_tasks を終端サマリーに渡す
+test('[summary-post] decisions_needed / post_merge_tasks を返した run は、PR 本文と終端サマリー（あなたが確かめること・あなたがやること）の両方に出る', async () => {
+  const DECISION = { viewpoint: 'impact', question: '追加した直後は一覧に並ばなくてよいか', effect: '並ぶまで数秒かかる', merge_if: '待てる', reject_if: '待てない', reject_reply: '即時にして' };
+  const TASK = '設定を反映する';
   const { ctx, calls } = makeDevFlowSandbox({
-    overrides: { 'impl:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files: [...STANDARD_FILES], summary: 's', concerns: [], review_points: [POINT] } },
+    overrides: { 'impl:serial:issue-1': { status: 'DONE', task_id: 'issue-1', files: [...STANDARD_FILES], summary: 's', concerns: [], decisions_needed: [DECISION], post_merge_tasks: [TASK] } },
   });
   const { error } = await runWorkflowCapture(src, ctx);
-  assertNoCrash(error, 'review_points');
+  assertNoCrash(error, 'decisions_needed');
   assert.equal(error, null, `dev-flow run が throw した: ${error?.message}`);
-  assert.ok(calls.find((c) => c.label === 'pr#1')?.prompt.includes(`## 人間に見てほしい点\n- ${POINT}`), 'PR 本文に review_points が無い');
+  const pr = calls.find((c) => c.label === 'pr#1')?.prompt ?? '';
+  assert.ok(pr.includes(`## あなたの判断がほしいこと（1 件）\n### 1. ${DECISION.question}\n- **観点**: 使う人への影響\n`), 'PR 本文に decisions_needed が無い');
+  assert.ok(pr.includes(`## マージ後にやること\n- ${TASK}\n`), 'PR 本文に post_merge_tasks が無い');
   const lines = calls.find((c) => c.label === 'post-summary').prompt.split('\n');
   const h = lines.indexOf('### あなたが確かめること');
   assert.ok(h >= 0, '終端サマリーに判断カードが無い');
   const card = lines.slice(h + 2, lines.indexOf('', h + 2));
-  assert.ok(card.includes(`- 👀 人間に見てほしい点: ${POINT}`), `判断カードに review_points が無い: ${card.join('\n')}`);
+  assert.ok(card.includes(`- 🙋 使う人への影響: ${DECISION.question}`), `判断カードに decisions_needed が無い: ${card.join('\n')}`);
+  const todo = lines.slice(lines.indexOf('### あなたがやること') + 2);
+  assert.ok(todo.slice(0, todo.indexOf('')).some((l) => /^\d+\. マージ後: /.test(l) && l.endsWith(TASK)), `あなたがやることに post_merge_tasks が無い: ${todo.join('\n')}`);
 });
 
 async function runWithPost(postResult) {

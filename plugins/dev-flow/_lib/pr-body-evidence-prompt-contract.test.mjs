@@ -1,7 +1,7 @@
 // _lib/pr-body-evidence-prompt-contract.test.mjs
 // 「PR 本文に書く」型の AC を判定役が本文テキストで判定するための契約を VM 実行で pin する（issue #815）。
 //   (a) PR 作成時の本文（pr#1。review の判定が gh pr view で読む）は、plan の本文材料（pr_notes / design_decisions /
-//       pr_sections / out_of_scope / behavior_changes / review_points）を全部載せ、受入条件は全件が未検証・未チェック
+//       pr_sections / out_of_scope / behavior_changes / decisions_needed / post_merge_tasks）を全部載せ、受入条件は全件が未検証・未チェック
 //       （見える部分の要約と <details> の判定材料という構成。issue #928）
 //   (b) final-ac-reconcile の prompt は PR に載せた本文（pr#1 の PR body）そのものを含み、plan.pr_notes の生 JSON を含まない
 
@@ -20,18 +20,20 @@ const NOTE = '512Mi で worker 4 本: app 全体の RSS 合計 380Mi（ローカ
 const DECISION = 'worker 上限は 4';
 const TABLE = ['| # | 項目 | 状態 |', '|---|---|---|', ...Array.from({ length: 40 }, (_, i) => `| ${i + 1} | item-${i + 1} | 移植済み |`)].join('\n');
 const OOS = 'dotfiles の excludedCommands 更新（worktree 外）';
-const CHANGE = 'worker の同時実行数が 4 本までになる';
-const REVIEW = '512Mi 以外のノードでは未計測';
+const CHANGE = { situation: 'worker を増やす', before: '上限なし', after: '4 本まで' };
+const DECISION_NEEDED = { viewpoint: 'unverified', question: '512Mi 以外のノードで未計測のまま出してよいか', effect: '大きいノードでも 4 本で止まる', merge_if: '512Mi だけで使う', reject_if: '他でも使う', reject_reply: '他でも計測して' };
+const POST_MERGE = '本番の worker 数を 4 に設定する';
 const impl = () => ({
   status: 'DONE', task_id: 'issue-1', files: [...STANDARD], summary: 's', concerns: [],
   behavior_changes: [CHANGE],
-  review_points: [REVIEW],
+  decisions_needed: [DECISION_NEEDED],
+  post_merge_tasks: [POST_MERGE],
   pr_notes: [{ section: 'measurement', text: NOTE }],
   design_decisions: [{ title: DECISION, rationale: '512Mi に収まる最大数' }],
   pr_sections: [{ heading: '落とした項目が無いことの対応表', markdown: TABLE }],
   out_of_scope: [OOS],
 });
-const RAW_KEYS = ['"pr_notes"', '"architecture_decisions"', '"pr_sections"', '"out_of_scope"', '"behavior_changes"', '"review_points"'];
+const RAW_KEYS = ['"pr_notes"', '"architecture_decisions"', '"pr_sections"', '"out_of_scope"', '"behavior_changes"', '"decisions_needed"', '"post_merge_tasks"'];
 
 function between(text, begin, end) {
   const i = text.indexOf(begin);
@@ -53,7 +55,7 @@ test('[pr-body-evidence] (a) PR 作成時の本文は plan の本文材料を全
   assert.equal(error, null, `run が throw した: ${error?.message}`);
   assert.ok(review.args(), 'review（pr-iterate）が走っていない');
   const body = prBodyOf(calls);
-  assert.ok(body.includes(`\n\n## 何が変わるか\n- ${CHANGE}\n\n## 人間に見てほしい点\n- ${REVIEW}\n\n## この PR に含めなかったもの\n- ${OOS}\n\n## 受入条件の結果\n| AC | 要旨 | 結果 | 根拠 |\n|---|---|---|---|\n| AC-1 | — | ⚠️ 未検証 | — |\n| AC-2 | — | ⚠️ 未検証 | — |\n\n<details><summary>受入条件</summary>\n`), `見える部分の要約が <details> の前に並ぶ: ${body}`);
+  assert.ok(body.includes(`\n\n## 何が変わるか\n| こんなとき | これまで | これから |\n|---|---|---|\n| worker を増やす | 上限なし | **4 本まで** |\n\n## あなたの判断がほしいこと（1 件）\n### 1. ${DECISION_NEEDED.question}\n- **観点**: まだ確かめていないこと\n- **起きること**: ${DECISION_NEEDED.effect}\n- **判断の目安**: 512Mi だけで使う → このままマージ。他でも使う → 「他でも計測して」と返す\n\n## マージ後にやること\n- ${POST_MERGE}\n\n## この PR に含めなかったもの\n- ${OOS}\n\n## 受入条件の結果\n| AC | 要旨 | 結果 | 根拠 |\n|---|---|---|---|\n| AC-1 | — | ⚠️ 未検証 | — |\n| AC-2 | — | ⚠️ 未検証 | — |\n\n<details><summary>受入条件</summary>\n`), `見える部分の要約が <details> の前に並ぶ: ${body}`);
   assert.ok(body.includes(`<details><summary>設計判断</summary>\n\n- ${DECISION} — 512Mi に収まる最大数\n\n</details>`), body);
   assert.ok(body.includes(`- 計測: ${NOTE}\n\n</details>`), '検証の <details> に pr_notes が載る');
   assert.ok(body.includes(`\n\n${TABLE}\n\n</details>`), '対応表が改行を保って本文に載る');
