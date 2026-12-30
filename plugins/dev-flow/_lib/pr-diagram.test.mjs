@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-// 構成の変化の図（issue #1448）: buildPrBody が構造化データから組み立てた Mermaid の本文を、devDependency の mermaid の parser に
-// 通して確かめる。mermaid は DOM を要るので jsdom の上で動かす（plugin の実行時は mermaid を使わない）。
+// 構成の変化の図（issue #1448）: buildPrBody が構造化データから組み立てた Mermaid の本文を、devDependency の mermaid に
+// 通して確かめる。描画した SVG を DOMParser で読むので jsdom の上で動かす（plugin の実行時は mermaid を使わない）。
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 import mermaid from 'mermaid';
 import { buildPrBody, PR_DIAGRAM_KINDS } from './pr-artifacts.mjs';
 
-mermaid.initialize({ startOnLoad: false });
+// deterministic: 文字幅を内蔵の表で測る（jsdom に canvas が無い）。
+mermaid.initialize({ startOnLoad: false, deterministic: true });
 
 // PR 本文の mermaid フェンスの中身（before・after の順）。
 function fencesOf(diagram) {
@@ -14,28 +15,29 @@ function fencesOf(diagram) {
   return [...body.matchAll(/^(`{3,})mermaid\n([\s\S]*?)\n\1$/gm)].map((m) => m[2]);
 }
 
-// mermaid が parse した図のラベル。mermaid はエンティティ記法（`#<code point>;`）を parse の前に内部の印（ﬂ°°<code point>¶ß）へ
-// 置き換え、描画の最後に文字へ戻す。ここでは同じ印を文字へ戻して、描画で見える文字列にする。
-const shown = (s) => s.replace(/ﬂ°°(\d+)¶ß/g, (_, n) => String.fromCodePoint(Number(n)));
-async function parsedLabels(kind, src) {
-  const { db } = await mermaid.mermaidAPI.getDiagramFromText(src);
-  if (kind === 'flowchart') {
-    return {
-      nodes: Object.fromEntries([...db.getVertices().values()].map((v) => [v.id, shown(v.text)])),
-      edges: db.getEdges().map((e) => ({ from: e.start, to: e.end, label: shown(e.text) })),
-    };
-  }
-  if (kind === 'sequence') {
-    return {
-      nodes: Object.fromEntries([...db.getActors().values()].map((a) => [a.name, shown(a.description)])),
-      edges: db.getMessages().map((m) => ({ from: m.from, to: m.to, label: shown(m.message) })),
-    };
-  }
-  const entities = [...db.getEntities().values()];
-  const outputId = (entityId) => entities.find((e) => e.id === entityId).label;
+// 長いラベルは空白の位置で折り返され、行ごとの <tspan> になって境目の空白が落ちるので、行を空白でつないで戻す。
+const shownText = (text) => {
+  const lines = [...text.querySelectorAll('tspan')];
+  return lines.length > 0 ? lines.map((l) => l.textContent).join(' ') : text.textContent;
+};
+
+// mermaid が描画した図のラベル（描画で見える文字列）と、それが付くノード・辺。SVG の data-ast（ノードは `n:<id>`・sequence の参加者は
+// `p:<id>`、辺は `e:<from>><to>`・`m:<from>><to>`）で対応を取る。
+async function renderedLabels(kind, src) {
+  const { svg } = await mermaid.render('pr-diagram', src);
+  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+  const all = (selector) => [...doc.querySelectorAll(selector)];
+  const ast = (el) => el.getAttribute('data-ast').slice(2);
+  const nodeSelector = kind === 'sequence' ? '.participant' : '.node';
+  const nodeText = { flowchart: 'text', sequence: '.actor-top text', er: 'text.name' }[kind];
+  const edgeLabel = (el) => (kind === 'sequence' ? el : all('.edgeLabel').find((l) => l.getAttribute('data-id') === el.getAttribute('data-id')));
   return {
-    nodes: Object.fromEntries(entities.map((e) => [e.label, shown(e.alias)])),
-    edges: db.getRelationships().map((r) => ({ from: outputId(r.entityA), to: outputId(r.entityB), label: shown(r.roleA) })),
+    nodes: Object.fromEntries(all(nodeSelector).map((el) => [ast(el), shownText(el.querySelector(nodeText))])),
+    edges: all(kind === 'sequence' ? '.message' : '.edge').map((el) => {
+      const [from, to] = ast(el).split('>');
+      const text = edgeLabel(el)?.querySelector('text');
+      return { from, to, label: text ? shownText(text) : '' };
+    }),
   };
 }
 
@@ -98,7 +100,7 @@ const SYMBOL_DIAGRAMS = {
 };
 
 for (const kind of PR_DIAGRAM_KINDS) {
-  test(`[pr-diagram] ${kind}: " < > \` # を含むラベルはエンティティ記法でエスケープされ、mermaid が読んだラベルは入力の文字列へ戻る`, async () => {
+  test(`[pr-diagram] ${kind}: " < > \` # を含むラベルはエンティティ記法でエスケープされ、mermaid が描画したラベルは入力の文字列へ戻る`, async () => {
     const side = SYMBOL_DIAGRAMS[kind];
     const fences = fencesOf({ kind, before: side, after: side, anchors: ANCHORS });
     assert.equal(fences.length, 2);
@@ -106,9 +108,9 @@ for (const kind of PR_DIAGRAM_KINDS) {
       // 本文には記号をそのまま置かない（ラベルの記号はすべて #<code point>; になっている）
       for (const raw of ['<b>', '`m`', '"q"', '&lt;', 'fa:fa-x']) assert.ok(!src.includes(raw), `${raw} がエスケープされていない:\n${src}`);
       assert.ok(src.includes('#34;q#34; #60;b#62;x#60;#47;b#62; #96;m#96; #35;35#59; #38;lt#59;'), src);
-      const parsed = await parsedLabels(kind, src);
-      assert.deepEqual(parsed.nodes, { n1: side.nodes[0].label, n2: side.nodes[1].label });
-      assert.deepEqual(parsed.edges, [{ from: 'n1', to: 'n2', label: side.edges[0].label }]);
+      const rendered = await renderedLabels(kind, src);
+      assert.deepEqual(rendered.nodes, { n1: side.nodes[0].label, n2: side.nodes[1].label });
+      assert.deepEqual(rendered.edges, [{ from: 'n1', to: 'n2', label: side.edges[0].label }]);
     }
   });
 }
@@ -143,12 +145,13 @@ for (const kind of PR_DIAGRAM_KINDS) {
     assert.equal(fences.length, 2, 'before / after の 2 つのフェンスが出ていない');
     for (const src of fences) {
       // parse は構文エラーで reject する
-      assert.deepEqual(await mermaid.parse(src), { diagramType: { flowchart: 'flowchart-v2', sequence: 'sequence', er: 'er' }[kind], config: {} }, src);
-      const parsed = await parsedLabels(kind, src);
-      assert.deepEqual(Object.keys(parsed.nodes).slice(0, 9), ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9']);
+      const { diagramType, warnings } = await mermaid.parse(src);
+      assert.deepEqual({ diagramType, warnings }, { diagramType: { flowchart: 'flowchart-v2', sequence: 'sequence', er: 'er' }[kind], warnings: [] }, src);
+      const rendered = await renderedLabels(kind, src);
+      assert.deepEqual(Object.keys(rendered.nodes).slice(0, 9), ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9']);
       // 改行・連続空白は 1 空白に畳まれ、他の文字は入力のまま
-      assert.equal(parsed.nodes.n9, 'call end "x" [a] {b} (c) |d| ; # <br/> `m` --> a b c style');
-      assert.deepEqual(RESERVED.map((_, i) => parsed.nodes[`n${i + 1}`]), RESERVED);
+      assert.equal(rendered.nodes.n9, 'call end "x" [a] {b} (c) |d| ; # <br/> `m` --> a b c style');
+      assert.deepEqual(RESERVED.map((_, i) => rendered.nodes[`n${i + 1}`]), RESERVED);
     }
   });
 }
