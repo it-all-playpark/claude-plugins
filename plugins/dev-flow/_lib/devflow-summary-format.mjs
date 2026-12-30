@@ -254,8 +254,10 @@ function resolvedCell(v) {
  * @param {boolean|null|undefined} [opts.prBodySynced] - 判定の後に PR 本文を作り直した更新（gh api の PATCH pulls）の成否
  *   （作り直さない run は null）。false のときだけ「あなたが確かめること」に、PR 本文の受入条件の結果が PR 作成時のままである旨を 1 行出す（表示専用）
  * @param {boolean|null|undefined} [opts.prBodyHasDiagram] - PR 本文に構成の変化の図が載っているか。true なら上の 1 行に図も PR 作成時のままである旨を含める
- * @param {string[]|null|undefined} [opts.reviewPoints] - dev-implementer が review_points[] で申告した、merge 前に人間が確かめる点
- *   （PR 本文の「人間に見てほしい点」と同じ plan.review_points）。各項目を「あなたが確かめること」に 1 行ずつ出す（表示専用）
+ * @param {{viewpoint:string, question:string}[]|null|undefined} [opts.decisionsNeeded] - PR 本文の「あなたの判断がほしいこと」と
+ *   同じ項目の観点の表示名と問い（pr-artifacts の summaryHumanItems）。「あなたが確かめること」に 1 件 1 行で出す（表示専用）
+ * @param {string[]|null|undefined} [opts.postMergeTasks] - PR 本文の「マージ後にやること」と同じ項目。「あなたがやること」に
+ *   「マージ後: 」の行で出す（表示専用）
  * @returns {string}
  */
 export function buildDevflowSummaryBody({
@@ -303,7 +305,8 @@ export function buildDevflowSummaryBody({
   testCommands,
   prBodySynced,
   prBodyHasDiagram,
-  reviewPoints,
+  decisionsNeeded,
+  postMergeTasks,
 }) {
   const AC_JUDGED_BY_VALUES = ['review', 'final', 'stale'];
   if (acJudgedBy != null && !AC_JUDGED_BY_VALUES.includes(acJudgedBy)) {
@@ -754,10 +757,9 @@ export function buildDevflowSummaryBody({
     ...(Array.isArray(humanFollowups) ? humanFollowups.filter((f) => f != null) : [])
       .map((f, i) => ({ source: 'followup', card: `👤 人間側 follow-up ${i + 1}: ${followupHead(f)}（詳細は下の「人間側 follow-up」）`, followup: f })),
     ...(ciCheckText != null ? [{ source: 'local_verify', card: `⚠️ ${ciCheckText}`, text: ciCheckText }] : []),
-    // implementer が申告した「人間に見てほしい点」。終端サマリーに節は無く、カードにだけ出す
-    ...(Array.isArray(reviewPoints) ? reviewPoints : [])
-      .filter((p) => typeof p === 'string' && p.trim().length > 0)
-      .map((p) => ({ source: 'review_point', card: `👀 人間に見てほしい点: ${mdCell(p.replace(/\s+/g, ' ').trim())}` })),
+    // PR 本文の「あなたの判断がほしいこと」。終端サマリーに節は無く、カードにだけ出す（起きること・判断の目安は PR 本文にある）
+    ...(Array.isArray(decisionsNeeded) ? decisionsNeeded : [])
+      .map((d) => ({ source: 'decision_needed', card: `🙋 ${d.viewpoint}: ${mdCell(d.question)}` })),
   ];
   const preMergeOf = (source) => preMergeItems.filter((it) => it.source === source);
 
@@ -850,6 +852,10 @@ export function buildDevflowSummaryBody({
   const hasWorkflowChange = changedFilesArr.some((f) => /^\.github\/workflows\//.test(f));
   if (hasWorkflowChange) {
     youDoLines.push(`${youDoN}. マージ後: 対象 workflow の初回実行を確認する`);
+    youDoN++;
+  }
+  for (const task of Array.isArray(postMergeTasks) ? postMergeTasks : []) {
+    youDoLines.push(`${youDoN}. マージ後: ${mdCell(task)}`);
     youDoN++;
   }
   for (const l of youDoLines) lines.push(l);

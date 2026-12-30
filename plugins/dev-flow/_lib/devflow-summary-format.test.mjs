@@ -3388,7 +3388,7 @@ const CLEAN_1406 = () => ({ ...BASE_INPUT, acResults: VERIFIED_AC, blockingItems
 const CLOSES_REASON_1406 = 'PR body に Closes 行なし';
 const CLOSES_ACTION_1406 = '`gh api -X PATCH repos/{owner}/{repo}/pulls/42 -F body=@<本文ファイル>` で Closes 行を含む本文を再投入する';
 const FOLLOWUP_1406 = { severity: 'major', topic: 'out', file: 'docs/outside.md', line: 3, description: 'worktree の外の設定が要る', suggestion: '人間が足す' };
-const REVIEW_POINT_1406 = '追加した直後は一覧に名前が並ばない（変更前は即時に表示）';
+const DECISION_1406 = { viewpoint: '使う人への影響', question: '追加した直後は一覧に名前が並ばなくてよいか' };
 const CI_CHECK_1406 = 'マージ前: PR の CI（`full-ci` ラベルで走る build / docker-build / 全 unit テスト等）の結果を確認する — ci の AC はローカル実行で判定済みで、run は check の結果を待っていない';
 const MIXED_QUESTION_1406 = (n) => `**あなたが決めること**: 下の「あなたが確かめること」の ${n} 項目を確かめたうえで、この diff を merge してよいか`;
 
@@ -3425,7 +3425,7 @@ const SOURCES_1406 = [
     card: `- ⚠️ ${CI_CHECK_1406}`,
     section: `2. ${CI_CHECK_1406}`,
   },
-  { name: 'review_points', input: { reviewPoints: [REVIEW_POINT_1406] }, card: `- 👀 人間に見てほしい点: ${REVIEW_POINT_1406}` },
+  { name: 'decisions_needed', input: { decisionsNeeded: [DECISION_1406] }, card: '- 🙋 使う人への影響: 追加した直後は一覧に名前が並ばなくてよいか' },
 ];
 
 test('issue #1406: 出どころが全部空なら判断カードは「なし」（出どころごとの入力の土台）', () => {
@@ -3445,9 +3445,17 @@ for (const src of SOURCES_1406) {
   });
 }
 
-test('issue #1406 AC-1: review_points は 1 項目 1 行で出し、空白だけの項目・文字列でない項目は出さない', () => {
-  const body = buildDevflowSummaryBody({ ...CLEAN_1406(), reviewPoints: ['一覧の並び順を確かめる', '  ', null, '改行を\n含む点'] });
-  assert.deepEqual(card1359(body).checks, ['- 👀 人間に見てほしい点: 一覧の並び順を確かめる', '- 👀 人間に見てほしい点: 改行を 含む点']);
+test('issue #1536 AC-4: decisions_needed は観点と問いを 1 件 1 行で「あなたが確かめること」に出す', () => {
+  const body = buildDevflowSummaryBody({ ...CLEAN_1406(), decisionsNeeded: [DECISION_1406, { viewpoint: '戻しにくさ', question: '列を消してよいか' }] });
+  assert.deepEqual(card1359(body).checks, ['- 🙋 使う人への影響: 追加した直後は一覧に名前が並ばなくてよいか', '- 🙋 戻しにくさ: 列を消してよいか']);
+});
+
+test('issue #1536 AC-4: post_merge_tasks は「あなたがやること」に「マージ後: 」の行で続き番号で出し、判断カードには出さない', () => {
+  const body = buildDevflowSummaryBody({ ...CLEAN_1406(), changedFiles: ['.github/workflows/ci.yml'], postMergeTasks: ['設定を反映する', '初回の配信を見る'] });
+  const lines = body.split('\n');
+  const start = lines.indexOf('### あなたがやること') + 2;
+  assert.deepEqual(lines.slice(start + 1, start + 4), ['2. マージ後: 対象 workflow の初回実行を確認する', '3. マージ後: 設定を反映する', '4. マージ後: 初回の配信を見る'], body);
+  assert.deepEqual(card1359(body).checks, ['なし']);
 });
 
 test('issue #1406 AC-1: HOLD の表で対応が「不要」の行は判断カードに出さず、表には残す', () => {
@@ -3477,14 +3485,14 @@ test('issue #1406 AC-3: HOLD でない run で機械の確認以外の項目が�
     const question = card1359(buildDevflowSummaryBody({ ...CLEAN_1406(), ...src.input })).question;
     assert.equal(question, MIXED_QUESTION_1406(1), src.name);
   }
-  const mixed = card1359(buildDevflowSummaryBody({ ...CLEAN_1406(), testGreen: null, reviewPoints: [REVIEW_POINT_1406] }));
-  assert.equal(mixed.question, MIXED_QUESTION_1406(2), '機械の確認 1 項目 + review_points 1 項目');
+  const mixed = card1359(buildDevflowSummaryBody({ ...CLEAN_1406(), testGreen: null, decisionsNeeded: [DECISION_1406] }));
+  assert.equal(mixed.question, MIXED_QUESTION_1406(2), '機械の確認 1 項目 + decisions_needed 1 項目');
   assert.equal(mixed.checks.length, 2);
 });
 
 test('issue #1406 AC-3: HOLD の run の問いは、一覧に項目があっても今のまま', () => {
   const hold = SOURCES_1406.find((s) => s.input.mergeTier === 'HOLD');
-  const body = buildDevflowSummaryBody({ ...CLEAN_1406(), ...hold.input, reviewPoints: [REVIEW_POINT_1406] });
+  const body = buildDevflowSummaryBody({ ...CLEAN_1406(), ...hold.input, decisionsNeeded: [DECISION_1406] });
   assert.equal(card1359(body).question, '**あなたが決めること**: 下の「HOLD になった理由と現状」を解消してから merge するか');
 });
 

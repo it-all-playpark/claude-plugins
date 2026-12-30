@@ -18,6 +18,7 @@ const src = readFileSync(join(here, '..', '.claude/workflows/dev-flow.js'), 'utf
 const STANDARD = ['src/x.ts', 'src/y.ts', 'src/z.ts'];
 const impl = (extra = {}) => ({ status: 'DONE', task_id: 'issue-1', files: [...STANDARD], summary: 's', concerns: [], ...extra });
 const EN = 'Builder now rejects English items';
+const change = (after) => ({ situation: '英語の項目が返る', before: 'そのまま載せる', after });
 const JA = '英語の項目を builder が差し戻すようになる';
 
 async function run(overrides, extra = null) {
@@ -34,26 +35,26 @@ async function run(overrides, extra = null) {
 }
 
 test('[pr-body-language] (a) 日本語でない項目は Diff triage より前に 1 回だけ差し戻し、なお残っても本文に載せて警告する', async () => {
-  const { prPrompt, calls, logs } = await run({ 'impl:serial:issue-1': impl({ behavior_changes: [EN] }) });
+  const { prPrompt, calls, logs } = await run({ 'impl:serial:issue-1': impl({ behavior_changes: [change(EN)] }) });
   const rewrite = calls.filter((c) => c.label.startsWith('lang-rewrite'));
   assert.equal(rewrite.length, 1, `書き直しの差し戻しは 1 回だけ: ${calls.map((c) => c.label).join(', ')}`);
   assert.equal(rewrite[0].label, 'lang-rewrite:serial:issue-1');
-  assert.ok(rewrite[0].prompt.includes(`"pr_body_not_japanese":{"items":[{"field":"behavior_changes[0]","text":"${EN}"}]}`), rewrite[0].prompt);
+  assert.ok(rewrite[0].prompt.includes(`"pr_body_not_japanese":{"items":[{"field":"behavior_changes[0].after","text":"${EN}"}]}`), rewrite[0].prompt);
   assert.ok(calls.indexOf(rewrite[0]) < calls.findIndex((c) => c.label === 'danger-grep'), 'Diff triage より前に差し戻す');
-  assert.ok(prPrompt.includes(`- ${EN}`), '差し戻し後も残った項目は本文に載る');
+  assert.ok(prPrompt.includes(`**${EN}** |`), '差し戻し後も残った項目は本文に載る');
   assert.ok(logs.some((l) => l.includes('差し戻し後も PR 本文の項目 1 件が日本語でない')), logs.join('\n'));
 });
 
 test('[pr-body-language] (b) 差し戻しで書き直した項目が前回分を置き換え、日本語だけなら差し戻さない', async () => {
   const { prPrompt, logs } = await run({
-    'impl:serial:issue-1': impl({ behavior_changes: [EN] }),
-    'lang-rewrite:serial:issue-1': impl({ behavior_changes: [JA] }),
+    'impl:serial:issue-1': impl({ behavior_changes: [change(EN)] }),
+    'lang-rewrite:serial:issue-1': impl({ behavior_changes: [change(JA)] }),
   });
-  assert.ok(prPrompt.includes(`- ${JA}`), '書き直した項目が載る');
+  assert.ok(prPrompt.includes(`**${JA}** |`), '書き直した項目が載る');
   assert.ok(!prPrompt.includes(EN), '英語の前回分は載らない');
   assert.ok(!logs.some((l) => l.includes('差し戻し後も')), logs.join('\n'));
 
-  const { calls } = await run({ 'impl:serial:issue-1': impl({ behavior_changes: [JA] }) });
+  const { calls } = await run({ 'impl:serial:issue-1': impl({ behavior_changes: [change(JA)] }) });
   assert.ok(!calls.some((c) => c.label.startsWith('lang-rewrite')), '日本語だけなら差し戻さない');
 });
 
@@ -63,12 +64,12 @@ test('[pr-body-language] (c) 実装の差し戻し（reimpl-local-verify）の�
   const REWRITE_LABEL = 'lang-rewrite-local-verify#1:serial:issue-1';
   const { calls } = await run({
     ...LOCAL_VERIFY_REIMPL.overrides,
-    'impl:serial:issue-1': impl({ behavior_changes: [JA] }),
-    [REIMPL_LABEL]: impl({ review_points: [EN] }),
-    [REWRITE_LABEL]: impl({ review_points: ['英語の判定を確認する'] }),
+    'impl:serial:issue-1': impl({ behavior_changes: [change(JA)] }),
+    [REIMPL_LABEL]: impl({ post_merge_tasks: [EN] }),
+    [REWRITE_LABEL]: impl({ post_merge_tasks: ['英語の判定を確認する'] }),
   }, LOCAL_VERIFY_REIMPL.extra);
   assert.ok(calls.some((c) => c.label === REIMPL_LABEL), `差し戻しが走っていない: ${calls.map((c) => c.label).join(', ')}`);
   const rewrite = calls.filter((c) => c.label.startsWith('lang-rewrite'));
   assert.deepEqual(rewrite.map((c) => c.label), [REWRITE_LABEL], calls.map((c) => c.label).join(', '));
-  assert.ok(rewrite[0].prompt.includes(`{"field":"review_points[0]","text":"${EN}"}`), rewrite[0].prompt);
+  assert.ok(rewrite[0].prompt.includes(`{"field":"post_merge_tasks[0]","text":"${EN}"}`), rewrite[0].prompt);
 });

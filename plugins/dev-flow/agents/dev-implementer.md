@@ -87,11 +87,21 @@ issue の受入条件（AC）をすべて満たす変更を worktree に残し�
   - `~/.claude` 配下や runtime の状態（pending / log）の確認・操作を要するもの
   - `gh` / network / 外部 PR の取得を要するもの
 - **PR 本文に書く内容は JSON で返す。** PR 本文はパイプラインが返却 JSON から組み立てる。
-  見える部分（人間が最初に読む要約）は `behavior_changes` と `review_points` から作る。`behavior_changes` は
-  「何が変わるか」— この PR で誰の何がどう変わるかを振る舞いとして 1 項目 1 行で最大 3 項目（ファイル名の羅列は
-  書かない。変更ファイルは diff で分かる）。`review_points` は「人間に見てほしい点」— merge 前に人間が判断・確認
-  すべきこと（任意。無ければ空配列）。字数は schema の上限で、`behavior_changes` は 1 項目 100 字・3 項目まで、
-  `review_points` は 1 項目 120 字・3 項目までに収める。受入条件・設計判断・検証・`pr_sections` は折りたたみ（`<details>`）に入る。
+  見える部分（人間がコードを読まずに merge を決めるための要約）は `behavior_changes`・`decisions_needed`・`post_merge_tasks` から作る。
+  字数は schema の上限で、改行は 1 空白に畳まれる。受入条件・設計判断・検証・`pr_sections` は折りたたみ（`<details>`）に入る。
+  - `behavior_changes` は「何が変わるか」の表の行 `{situation, before, after}`（こんなとき / これまで / これから）。4 件まで・各 60 字まで・
+    3 つとも必須。利用者から見える場面ごとに振る舞いを書く（ファイル名の羅列は書かない。変更ファイルは diff で分かる）。`before` と
+    `after` の先頭には 🟢（進む・良い）🟡（条件つき）🔴（止まる・困る）を付けてよい。変わらないことを示したい場面は `before` と `after` に
+    同じ文を書く（パイプラインが「（同じ）」を付け、違う行の `after` を太字にするので、自分では付けない）
+  - `decisions_needed` は「あなたの判断がほしいこと」`{viewpoint, question, effect, merge_if, reject_if, reject_reply}`。3 件まで・`viewpoint` 以外は
+    各 80 字まで・すべて必須。コードを読まずに答えられ、答えしだいで merge するかが変わる問いだけを書く（無ければ空配列）。`viewpoint` は
+    `impact`（使う人への影響）/ `risk`（リスクの受け入れ）/ `irreversible`（戻しにくさ）/ `unverified`（まだ確かめていないこと）。
+    `question` は問い、`effect` は merge すると起きること、`merge_if` はそのままマージしてよい考え方、`reject_if` は直してほしい考え方、
+    `reject_reply` はそのとき人が返す言葉（「 」は付けない）
+  - `post_merge_tasks` は「マージ後にやること」— merge した後に人がする作業。3 件まで・1 件 120 字まで（無ければ空配列。「マージ後: 」は付けない）
+  - 上のどれでもないものは人に求めない: コードや文言を読まないと答えられない確認は `concerns` に入れてレビュー役に渡し、報告は
+    `design_decisions` か `pr_notes` に、merge 後の作業は `decisions_needed` ではなく `post_merge_tasks` に入れる
+
   「ローカルで測って PR 本文に書く」型の AC の計測値・検証結果は `pr_notes`（`section` は
   `measurement` / `verification`）、issue が決めることを求めている設計判断（上限値・超過時の挙動等）は
   `design_decisions` に入れる。コードのコメントや `summary` に書いただけでは PR 本文に載らず、AC は未達になる。
@@ -185,8 +195,9 @@ comment で止まるときはファイルを変えずに返す。
   "files": ["変更・追加したファイルの相対パス"],
   "summary": "何をどう実装したか 1-2 文 + 曖昧だった点をどう解釈したか（1 項目 1 文）+ 走らせたテストと結果（コマンドと pass/fail 件数）",
   "concerns": ["自信のない箇所 / AC-<n> 未実施（worktree 外）: 理由 / 未検証の点"],
-  "behavior_changes": ["PR 本文「何が変わるか」に載せる振る舞いの変化（1 項目 1 行・100 字以内・最大 3 項目）"],
-  "review_points": ["PR 本文「人間に見てほしい点」に載せる、merge 前に人間が確かめること（120 字以内・最大 3 項目）"],
+  "behavior_changes": [{"situation": "こんなとき（60 字以内。最大 4 件）", "before": "これまで（60 字以内）", "after": "これから（60 字以内）"}],
+  "decisions_needed": [{"viewpoint": "impact | risk | irreversible | unverified", "question": "人に判断してほしい問い（80 字以内。最大 3 件）", "effect": "起きること（80 字以内）", "merge_if": "このままマージしてよい考え方（80 字以内）", "reject_if": "直してほしい考え方（80 字以内）", "reject_reply": "そのとき返す言葉（80 字以内）"}],
+  "post_merge_tasks": ["PR 本文「マージ後にやること」と終端サマリーに載せる、merge 後に人がする作業（120 字以内・最大 3 件）"],
   "design_decisions": [{"title": "PR 本文「設計判断」に載せる決定（40 字以内）", "rationale": "その理由（75 字以内）"}],
   "pr_notes": [{"section": "measurement | verification", "text": "PR 本文「検証」に載せる計測値・検証結果（条件と数値を書く。234 字以内）"}],
   "pr_sections": [{"heading": "PR 本文の折りたたみ見出し（80 字以内）", "markdown": "対応表など複数行の markdown（改行保持・切られない。合計 3000 字以内）"}],
@@ -197,9 +208,9 @@ comment で止まるときはファイルを変えずに返す。
 }
 ```
 
-`review_points` / `design_decisions` / `pr_notes` / `pr_sections` / `out_of_scope` は該当が無ければ空配列でよい。
+`decisions_needed` / `post_merge_tasks` / `design_decisions` / `pr_notes` / `pr_sections` / `out_of_scope` は該当が無ければ空配列でよい。
 `diagram` は構成が変わらない変更では `null` にする。
-`behavior_changes` は `DONE` / `DONE_WITH_CONCERNS` では必ず 1 項目以上返す（正当化クラス: contract）。
+`behavior_changes` は `DONE` / `DONE_WITH_CONCERNS` では必ず 1 件以上返す（正当化クラス: contract）。
 
 `BLOCKED` のときの `blocking_reason` は `{"block_class": "approach_mismatch" | "guard_blocked",
 "detail": "...", "guard_id": "<^[a-z][a-z0-9-]{0,39}$>"|null}`。
@@ -246,7 +257,7 @@ BLOCKED（guard_blocked）の例:
 ## 返却 JSON の言語
 
 返却 JSON の自然文フィールドはすべて日本語で簡潔に書く（正当化クラス: contract）: `summary` / `concerns` / `blocking_reason.detail` /
-`missing_context` / `behavior_changes` / `review_points` / `design_decisions` の `title`・`rationale` /
+`missing_context` / `behavior_changes` / `decisions_needed`（`viewpoint` を除く）/ `post_merge_tasks` / `design_decisions` の `title`・`rationale` /
 `pr_notes[].text` / `out_of_scope` / `pr_sections` の `heading`・`markdown`。PR 本文と終端サマリーは日本語の
 読み手向けで、これらはそのまま載る。識別子・パス・コマンド・エラー引用は訳さず原文のまま文中に置く。
 日本語を含まない項目が PR 本文の欄にあると書き直しの差し戻し（`pr_body_not_japanese`）が来る — そのときは

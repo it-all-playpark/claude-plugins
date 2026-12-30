@@ -96,8 +96,33 @@ export const IMPL = {
     // PR 本文の見える部分（`<details>` の外）の要約。builder はどの欄も字数で切らない — 上限はここの maxLength /
     // maxItems だけで、超過は schema 検証で implementer に差し戻して何を残すかを選ばせる。
     // 字数は agents/dev-implementer.md の説明と一致させる（pr-artifacts.test.mjs が pin）。
-    behavior_changes: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 100 } },
-    review_points: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 120 } },
+    behavior_changes: {
+      type: 'array', maxItems: 4,
+      items: {
+        type: 'object', required: ['situation', 'before', 'after'],
+        properties: {
+          situation: { type: 'string', minLength: 1, maxLength: 60 },
+          before: { type: 'string', minLength: 1, maxLength: 60 },
+          after: { type: 'string', minLength: 1, maxLength: 60 },
+        },
+      },
+    },
+    // viewpoint の enum は pr-artifacts の PR_DECISION_VIEWPOINTS のキーと同値（import できないため literal）。
+    decisions_needed: {
+      type: 'array', maxItems: 3,
+      items: {
+        type: 'object', required: ['viewpoint', 'question', 'effect', 'merge_if', 'reject_if', 'reject_reply'],
+        properties: {
+          viewpoint: { type: 'string', enum: ['impact', 'risk', 'irreversible', 'unverified'] },
+          question: { type: 'string', minLength: 1, maxLength: 80 },
+          effect: { type: 'string', minLength: 1, maxLength: 80 },
+          merge_if: { type: 'string', minLength: 1, maxLength: 80 },
+          reject_if: { type: 'string', minLength: 1, maxLength: 80 },
+          reject_reply: { type: 'string', minLength: 1, maxLength: 80 },
+        },
+      },
+    },
+    post_merge_tasks: { type: 'array', maxItems: 3, items: { type: 'string', maxLength: 120 } },
     // 「計測して PR 本文に書く」型の AC はここ以外に PR 本文へ届く経路が無い。section の enum は pr-artifacts の
     // PR_NOTE_SECTIONS と同値（import できないため literal）。
     design_decisions: {

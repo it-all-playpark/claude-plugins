@@ -8,7 +8,8 @@
 // （agent 側の要約・判断を挟まない転写契約。pr-iterate の commit-ensure と同型）。
 // 同一入力 → 同一出力（決定論）。I/O なし。
 //
-// PR body は見える部分を人間向けの短い要約（結論 → 何が変わるか → 構成の変化の図 → 人間に見てほしい点 → 含めなかったもの →
+// PR body は見える部分を人間向けの短い要約（結論 → 何が変わるか → 構成の変化の図 → あなたの判断がほしいこと →
+// マージ後にやること → 含めなかったもの →
 // 受入条件の結果の表 → Closes）に限り、判定材料（受入条件・設計判断・検証・pr_sections）は `<details>` に畳む（issue #928）。evaluator は `<details>` の
 // 中も本文として読むので、畳んでも判定材料は減らない。builder は本文を切らない — 長さは IMPL schema の maxLength で
 // 書き手（dev-implementer）に要約させ、pr_sections の合計だけは prSectionsTrimFeedback で差し戻す。
@@ -103,9 +104,18 @@ export const PR_BODY_DECISIONS_MAX = 5;
 export const PR_BODY_HIT_ITEMS_MAX = 5;
 export const PR_BODY_NOTES_MAX = 5;
 export const PR_BODY_OUT_OF_SCOPE_MAX = 5;
-// 見える部分（`<details>` の外）の見出し。結論行と Closes 行の間にこの順で、材料が非空のときだけ出す。
+// 見える部分（`<details>` の外）の見出し。結論行と Closes 行の間にこの順で出す。材料が空なら節ごと省くが、
+// 判断がほしいこととマージ後にやることは「なし」と出す（人が何もしなくてよいことを読み取れるようにする）。
 export const PR_BODY_CHANGES_HEADING = '## 何が変わるか';
-export const PR_BODY_REVIEW_POINTS_HEADING = '## 人間に見てほしい点';
+export const PR_BODY_DECISIONS_NEEDED_HEADING = '## あなたの判断がほしいこと';
+export const PR_BODY_POST_MERGE_HEADING = '## マージ後にやること';
+// decisions_needed[].viewpoint の enum と、PR 本文・終端サマリーに出す名前。
+export const PR_DECISION_VIEWPOINTS = {
+  impact: '使う人への影響',
+  risk: 'リスクの受け入れ',
+  irreversible: '戻しにくさ',
+  unverified: 'まだ確かめていないこと',
+};
 // `## 何が変わるか` の直後に出す構成の変化の図（plan.diagram。dev-implementer が返した before / after の構造化データ）。
 // 書き手の図をそのまま載せると、実装とずれた図を人間が信じて merge するので、evaluator の diagram_check（realized diff との
 // 照合）で出し分ける: 一致なら図だけ、照合が無ければ未照合の 1 行と図、食い違いなら図を出さず食い違いの箇条書きだけ。
@@ -216,8 +226,9 @@ const PR_NOTE_LABELS = { verification: '検証', measurement: '計測' };
 // plan.out_of_scope に取り込み、PR body と終端サマリーの「この PR に含めなかったもの」の材料にする（issue #793）。
 // pr_sections（[{heading, markdown}]。対応表など複数行の記録）も同じ規則で plan.pr_sections に取り込む。markdown は
 // 改行を保ち（CRLF の正規化と前後の空行除去のみ）、heading は 1 行に畳む（issue #815）。
-// behavior_changes（何が変わるか）/ review_points（人間に見てほしい点）は [string] を 1 行に畳んで同じ規則で
-// plan に取り込み、PR body の見える部分の材料にする（issue #928）。
+// behavior_changes（[{situation, before, after}]。何が変わるか）/ decisions_needed（[{viewpoint, question, effect, merge_if,
+// reject_if, reject_reply}]。あなたの判断がほしいこと）/ post_merge_tasks（[string]。マージ後にやること）は各文字列を 1 行に畳んで
+// 同じ規則で plan に取り込み、PR body の見える部分の材料にする。欠けた文字列がある項目と viewpoint が enum 外の項目は捨てる。
 // diagram（{kind, before, after, anchors}。構成の変化の図）は最後に返された有効な 1 件を plan.diagram に取り込む。null・kind が
 // enum 外・before / after の形が不正（diagramSideOf。Mermaid の文を含む）・anchors が不備（diagramAnchorsOf）の報告は
 // 前回分を保持する。採らないのは図だけで、同じ報告の他のフィールドは上の規則で取り込む。
@@ -227,12 +238,14 @@ export function adoptImplPrNotes(plan, results) {
   const outOfScope = [];
   const sections = [];
   const changes = [];
-  const reviewPoints = [];
+  const decisionsNeeded = [];
+  const postMergeTasks = [];
   let diagram = null;
   for (const r of arr(results)) {
     diagram = diagramOf(r?.diagram) ?? diagram;
-    changes.push(...textItems(r?.behavior_changes));
-    reviewPoints.push(...textItems(r?.review_points));
+    changes.push(...changeItems(r?.behavior_changes));
+    decisionsNeeded.push(...decisionItems(r?.decisions_needed));
+    postMergeTasks.push(...textItems(r?.post_merge_tasks));
     for (const s of arr(r?.pr_sections)) {
       const heading = collapseWhitespace(s?.heading);
       const markdown = sectionMarkdown(s?.markdown);
@@ -258,7 +271,8 @@ export function adoptImplPrNotes(plan, results) {
     ...(outOfScope.length ? { out_of_scope: outOfScope } : {}),
     ...(sections.length ? { pr_sections: sections } : {}),
     ...(changes.length ? { behavior_changes: changes } : {}),
-    ...(reviewPoints.length ? { review_points: reviewPoints } : {}),
+    ...(decisionsNeeded.length ? { decisions_needed: decisionsNeeded } : {}),
+    ...(postMergeTasks.length ? { post_merge_tasks: postMergeTasks } : {}),
     ...(diagram ? { diagram } : {}),
   };
 }
@@ -346,6 +360,25 @@ function textItems(v) {
   return arr(v).map(collapseWhitespace).filter(Boolean);
 }
 
+// object の配列を、keys の文字列を 1 行に畳んだ項目にする。どれかが欠けた・空白だけの項目は落とす。
+function recordItems(v, keys) {
+  return arr(v)
+    .map((x) => Object.fromEntries(keys.map((k) => [k, collapseWhitespace(x?.[k])])))
+    .filter((x) => keys.every((k) => x[k]));
+}
+
+const PR_CHANGE_KEYS = ['situation', 'before', 'after'];
+const PR_DECISION_TEXT_KEYS = ['question', 'effect', 'merge_if', 'reject_if', 'reject_reply'];
+
+function changeItems(v) {
+  return recordItems(v, PR_CHANGE_KEYS);
+}
+
+function decisionItems(v) {
+  return recordItems(v, ['viewpoint', ...PR_DECISION_TEXT_KEYS])
+    .filter((d) => Object.keys(PR_DECISION_VIEWPOINTS).includes(d.viewpoint));
+}
+
 function sectionMarkdown(s) {
   return str(s).replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').trimEnd();
 }
@@ -403,6 +436,56 @@ function sectionBlocks(plan) {
 
 function bulletList(items) {
   return items.map((t) => `- ${t}`).join('\n');
+}
+
+// 見える部分の表のセル。`|` の前にある `\` は 1 つにまとめる — `\\|` は「`\` と区切りの `|`」と読まれ、列が割れる。
+// 末尾の `\` は直後の太字の `**` を打ち消すので `\\` にする。
+function changeCell(text) {
+  return neutralizeStructure(text).replace(/\\*\|/g, '\\|').replace(/(?<!\\)(?:\\\\)*\\$/, '$&\\');
+}
+
+// `## 何が変わるか` の節本文（plan.behavior_changes が空なら null = 節ごと出さない）。変わる行だけ「これから」を太字にする。
+function changesSection(plan) {
+  const rows = changeItems(plan?.behavior_changes);
+  if (rows.length === 0) return null;
+  return [
+    '| こんなとき | これまで | これから |',
+    '|---|---|---|',
+    ...rows.map((r) => {
+      const after = changeCell(r.after);
+      return `| ${changeCell(r.situation)} | ${changeCell(r.before)} | ${r.before === r.after ? `${after}（同じ）` : `**${after}**`} |`;
+    }),
+  ].join('\n');
+}
+
+// `## あなたの判断がほしいこと（N 件）` の節（見出し込み）。0 件でも「なし」で出す。
+function decisionsNeededSection(plan) {
+  const items = decisionItems(plan?.decisions_needed);
+  const blocks = items.map((d, i) => {
+    const t = Object.fromEntries(PR_DECISION_TEXT_KEYS.map((k) => [k, neutralizeStructure(d[k])]));
+    return [
+      `### ${i + 1}. ${t.question}`,
+      `- **観点**: ${PR_DECISION_VIEWPOINTS[d.viewpoint]}`,
+      `- **起きること**: ${t.effect}`,
+      `- **判断の目安**: ${t.merge_if} → このままマージ。${t.reject_if} → 「${t.reject_reply}」と返す`,
+    ].join('\n');
+  });
+  return `${PR_BODY_DECISIONS_NEEDED_HEADING}（${items.length} 件）\n${blocks.length ? blocks.join('\n\n') : 'なし'}`;
+}
+
+// `## マージ後にやること` の節本文。0 件でも「なし」で出す。
+function postMergeSection(plan) {
+  const items = textItems(plan?.post_merge_tasks).map(inlineItem);
+  return items.length ? bulletList(items) : 'なし';
+}
+
+// 終端サマリーに渡す、判断がほしいこと（観点は表示名）とマージ後にやること（buildDevflowSummaryBody の引数）。
+export function summaryHumanItems(plan) {
+  return {
+    decisionsNeeded: decisionItems(plan?.decisions_needed)
+      .map((d) => ({ viewpoint: PR_DECISION_VIEWPOINTS[d.viewpoint], question: neutralizeStructure(d.question) })),
+    postMergeTasks: textItems(plan?.post_merge_tasks).map(neutralizeStructure),
+  };
 }
 
 // `## この PR に含めなかったもの` セクション本文（plan.out_of_scope が空なら null = セクションごと出さない）。
@@ -475,9 +558,9 @@ function mermaidBlock(src) {
   return `${fence}mermaid\n${text}\n${fence}`;
 }
 
-// 食い違いの 1 件（evaluator が書くが、図と diff の文字列を引用しうる）。1 行に畳んでから無害化し、行頭のフェンス記号は
-// 箇条書きの中でコードブロックを開かせない。
-function mismatchLine(v) {
+// 箇条書きの 1 件（図の食い違い・マージ後にやること。図や diff の文字列を引用しうる）。1 行に畳んでから無害化し、
+// 行頭のフェンス記号は箇条書きの中でコードブロックを開かせない。
+function inlineItem(v) {
   return neutralizeStructure(collapseWhitespace(v)).replace(/^(?=`{3,}|~{3,})/, ZWSP);
 }
 
@@ -487,7 +570,7 @@ function diagramSection(plan, diagramCheck) {
   const d = diagramOf(plan?.diagram);
   if (!d) return null;
   if (diagramCheck?.consistent === false) {
-    const mismatches = arr(diagramCheck.mismatches).map(mismatchLine).filter(Boolean);
+    const mismatches = arr(diagramCheck.mismatches).map(inlineItem).filter(Boolean);
     return mismatches.length ? `${PR_BODY_DIAGRAM_MISMATCH}\n${bulletList(mismatches)}` : PR_BODY_DIAGRAM_MISMATCH;
   }
   const ids = diagramOutputIds(d);
@@ -564,7 +647,7 @@ export function prSectionsTrimFeedback(plan) {
     instruction: `pr_sections の markdown 合計 ${total} 字が上限 ${PR_SECTIONS_MAX_CHARS} 字を超えた。`
       + 'コード・テストは変更しない。AC の根拠に要る行だけを残し、pr_sections 全件を合計 '
       + `${PR_SECTIONS_MAX_CHARS} 字以内に書き直して返せ（返した pr_sections が前回分を置き換える）。`
-      + 'behavior_changes / review_points / design_decisions / pr_notes / out_of_scope も前回どおり全件返せ',
+      + 'behavior_changes / decisions_needed / post_merge_tasks / design_decisions / pr_notes / out_of_scope も前回どおり全件返せ',
   }];
 }
 
@@ -572,7 +655,7 @@ export function prSectionsTrimFeedback(plan) {
 // 日本語文は通し、英語だけの文を拾う。
 const JAPANESE_CHAR_RE = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u;
 
-// PR 本文の 1 行要約欄（behavior_changes / review_points / out_of_scope / 設計判断 / pr_notes）のうち日本語を含まない
+// PR 本文の 1 行要約欄（behavior_changes / decisions_needed / post_merge_tasks / out_of_scope / 設計判断 / pr_notes）のうち日本語を含まない
 // 項目があるときに dev-implementer へ渡す fix_feedback（1 件の配列）。無ければ null。field は implementer の返却名で示す。
 // builder は翻訳も削除もしない — 書き直しは書き手に返す（prSectionsTrimFeedback と同じ方針）。
 // pr_sections の markdown は表・識別子が多く誤検出しやすく、concerns は plan に入らないので対象にしない。
@@ -582,7 +665,9 @@ export function prBodyLanguageFeedback(plan) {
     const text = collapseWhitespace(v);
     if (text && !JAPANESE_CHAR_RE.test(text)) items.push({ field, text });
   };
-  for (const key of ['behavior_changes', 'review_points', 'out_of_scope']) {
+  arr(plan?.behavior_changes).forEach((c, i) => PR_CHANGE_KEYS.forEach((k) => check(`behavior_changes[${i}].${k}`, c?.[k])));
+  arr(plan?.decisions_needed).forEach((d, i) => PR_DECISION_TEXT_KEYS.forEach((k) => check(`decisions_needed[${i}].${k}`, d?.[k])));
+  for (const key of ['post_merge_tasks', 'out_of_scope']) {
     arr(plan?.[key]).forEach((v, i) => check(`${key}[${i}]`, v));
   }
   arr(plan?.architecture_decisions).forEach((d, i) => {
@@ -595,7 +680,7 @@ export function prBodyLanguageFeedback(plan) {
     pr_body_not_japanese: { items },
     instruction: `PR 本文に載る項目のうち ${items.length} 件が日本語で書かれていない。`
       + 'コード・テストは変更しない。該当項目を日本語で書き直し（識別子・パス・コマンド・エラー引用は原文のまま）、'
-      + 'behavior_changes / review_points / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'
+      + 'behavior_changes / decisions_needed / post_merge_tasks / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'
       + '（返した項目が前回分を置き換える）',
   }];
 }
@@ -623,10 +708,11 @@ function hitLine(label, hits, keyOf) {
 }
 
 // PR body（issue #928）。見える部分は人間向けの短い要約で、次の順に並ぶ:
-//   結論 1 行（plan.summary > issue title > `issue #<n> の変更`）→ `## 何が変わるか`（plan.behavior_changes）→
-//   `## 構成の変化`（plan.diagram。diagramSection）→ `## 画面の変化`（visualSnapshots。visualSnapshotsSection）→ `## 人間に見てほしい点`（plan.review_points）→ `## この PR に含めなかったもの`（plan.out_of_scope）→
+//   結論 1 行（plan.summary > issue title > `issue #<n> の変更`）→ `## 何が変わるか`（plan.behavior_changes の表。changesSection）→
+//   `## 構成の変化`（plan.diagram。diagramSection）→ `## 画面の変化`（visualSnapshots。visualSnapshotsSection）→
+//   `## あなたの判断がほしいこと（N 件）`（plan.decisions_needed）→ `## マージ後にやること`（plan.post_merge_tasks）→ `## この PR に含めなかったもの`（plan.out_of_scope）→
 //   `## 受入条件の結果`（AC 1 件 1 行の表。acRows）
-// 見出し付きの節は材料が空なら節ごと出さない。判定材料はその後ろに `<details>` で畳む:
+// 見出し付きの節は材料が空なら節ごと出さない（判断がほしいこととマージ後にやることは「なし」と出す）。判定材料はその後ろに `<details>` で畳む:
 //   受入条件（AC 全文の checkbox）→ 設計判断 → 検証（danger-grep / test-surface hit + pr_notes）→ pr_sections（1 件 1 つ）
 // 最後の行は `Closes #<issue>`。builder はどの欄も字数で切らない（1 行要約欄の長さは IMPL schema の maxLength が持つ）。
 // acResults（[{ac_index, gist, satisfied, evidence, test_files}]）は evaluator の AC 判定。無い AC は「未検証」になる。
@@ -636,8 +722,7 @@ export function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResu
   let conclusionText = collapseWhitespace(plan?.summary);
   if (!conclusionText) conclusionText = collapseWhitespace(req?.issue_title);
   if (!conclusionText) conclusionText = `issue #${issue} の変更`;
-  const changes = textItems(plan?.behavior_changes);
-  const reviewPoints = textItems(plan?.review_points);
+  const changes = changesSection(plan);
   const diagram = diagramSection(plan, diagramCheck);
   const visual = visualSnapshotsSection(visualSnapshots);
   const outOfScope = outOfScopeSection(plan);
@@ -650,10 +735,11 @@ export function buildPrBody({ issue, req, plan, testsurfHits, dangerHits, acResu
   ].join('\n');
   const sections = [
     `**${conclusionText}**`,
-    ...(changes.length ? [`${PR_BODY_CHANGES_HEADING}\n${bulletList(changes)}`] : []),
+    ...(changes ? [`${PR_BODY_CHANGES_HEADING}\n${changes}`] : []),
     ...(diagram ? [`${PR_BODY_DIAGRAM_HEADING}\n${diagram}`] : []),
     ...(visual ? [`${PR_BODY_VISUAL_HEADING}\n${visual}`] : []),
-    ...(reviewPoints.length ? [`${PR_BODY_REVIEW_POINTS_HEADING}\n${bulletList(reviewPoints)}`] : []),
+    decisionsNeededSection(plan),
+    `${PR_BODY_POST_MERGE_HEADING}\n${postMergeSection(plan)}`,
     ...(outOfScope ? [`${PR_BODY_OUT_OF_SCOPE_HEADING}\n${outOfScope}`] : []),
     ...(acTable ? [`${PR_BODY_AC_RESULTS_HEADING}\n${acTable}`] : []),
     detailsBlock(PR_BODY_DETAILS.acceptance, acceptanceSection(rows)),

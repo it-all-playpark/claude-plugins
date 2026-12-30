@@ -19,7 +19,10 @@ import {
   PR_FAILED_STEP_VALUES,
   PR_BODY_DETAILS,
   PR_BODY_CHANGES_HEADING,
-  PR_BODY_REVIEW_POINTS_HEADING,
+  PR_BODY_DECISIONS_NEEDED_HEADING,
+  PR_BODY_POST_MERGE_HEADING,
+  PR_DECISION_VIEWPOINTS,
+  summaryHumanItems,
   PR_BODY_DIAGRAM_HEADING,
   PR_BODY_DIAGRAM_UNVERIFIED,
   PR_BODY_DIAGRAM_MISMATCH,
@@ -60,6 +63,7 @@ import {
   PR_PUSH_WAIT_CAPPED_REASON,
   PR_PUSH_NOT_INVOKED_REASON,
 } from './pr-artifacts.mjs';
+import { IMPL } from './implement-loop.mjs';
 import { VISUAL_SNAPSHOTS_STALE_NOTE, visualSnapshotsReport } from './visual-snapshots.mjs';
 
 // pr-push wait の stdout（pr-push 経由の push 失敗であることの証拠）
@@ -96,6 +100,13 @@ function ledger(items = []) {
 }
 
 const INPUT = { issue: 642, req: req(), plan: plan() };
+
+// behavior_changes / decisions_needed の 1 件と、PR 本文に出る形。
+const change = (after, o = {}) => ({ situation: '使うとき', before: '前の動き', after, ...o });
+const decision = (question, o = {}) => ({ viewpoint: 'risk', question, effect: '起きること', merge_if: '困らない', reject_if: '困る', reject_reply: '直して', ...o });
+const CHANGES_HEAD = `${PR_BODY_CHANGES_HEADING}\n| こんなとき | これまで | これから |\n|---|---|---|`;
+const changeRow = (after) => `| 使うとき | 前の動き | **${after}** |`;
+const NO_HUMAN_ITEMS = `${PR_BODY_DECISIONS_NEEDED_HEADING}（0 件）\nなし\n\n${PR_BODY_POST_MERGE_HEADING}\nなし`;
 
 // acResults が無い（未検証）ときの `## 受入条件の結果` の節（req() の AC 2 件）。
 const AC_TABLE_HEAD = `${PR_BODY_AC_RESULTS_HEADING}\n| AC | 要旨 | 結果 | 根拠 |\n|---|---|---|---|`;
@@ -177,28 +188,49 @@ function detailsOf(body, summary) {
   return body.slice(i + open.length, body.indexOf('\n\n</details>', i));
 }
 
-test('[pr-artifacts] PR body: 見える部分（<details> の外）は結論・何が変わるか・人間に見てほしい点・含めなかったもの・受入条件の結果・Closes だけ', () => {
+test('[pr-artifacts] PR body: 見える部分（<details> の外）は結論・何が変わるか・あなたの判断がほしいこと・マージ後にやること・含めなかったもの・受入条件の結果・Closes だけ', () => {
   const p = plan({
-    behavior_changes: ['PR 本文の見える部分が  要約だけになる', '', 'AC 全文は\n折りたたみに入る'],
-    review_points: ['telemetry キーを 1 つ減らした'],
+    behavior_changes: [
+      { situation: '修正が  空振りした', before: '🔴 止める', after: '🟢 確認済みの\nまま' },
+      { situation: '中身が変わっていた', before: '🔴 止める', after: '🔴 止める' },
+    ],
+    decisions_needed: [
+      { viewpoint: 'risk', question: '確認済みと表示してよいか', effect: '確かめた結果で出る', merge_if: '前の確認を信じてよい', reject_if: '毎回自分で見たい', reject_reply: '毎回止めて' },
+      decision('戻せなくてよいか', { viewpoint: 'irreversible' }),
+    ],
+    post_merge_tasks: ['設定を 1 回\n反映する', '初回の実行を見る'],
     out_of_scope: ['dotfiles の変更（worktree 外）'],
     pr_notes: [{ section: 'verification', text: 'vitest: 12 passed' }],
     pr_sections: [{ heading: '対応表', markdown: '| a |\n|---|\n| 1 |' }],
   });
   const body = buildPrBody({ issue: 642, req: req(), plan: p, ledger: ledger(), testsurfHits: [], dangerHits: [{ class: 'exec-sink', file: 'src/run.mjs' }] });
   assert.deepEqual(
-    [PR_BODY_CHANGES_HEADING, PR_BODY_REVIEW_POINTS_HEADING, PR_BODY_OUT_OF_SCOPE_HEADING],
-    ['## 何が変わるか', '## 人間に見てほしい点', '## この PR に含めなかったもの'],
+    [PR_BODY_CHANGES_HEADING, PR_BODY_DECISIONS_NEEDED_HEADING, PR_BODY_POST_MERGE_HEADING, PR_BODY_OUT_OF_SCOPE_HEADING],
+    ['## 何が変わるか', '## あなたの判断がほしいこと', '## マージ後にやること', '## この PR に含めなかったもの'],
   );
   assert.equal(visiblePart(body), [
     `**${p.summary}**`,
     '',
     PR_BODY_CHANGES_HEADING,
-    '- PR 本文の見える部分が 要約だけになる',
-    '- AC 全文は 折りたたみに入る',
+    '| こんなとき | これまで | これから |',
+    '|---|---|---|',
+    '| 修正が 空振りした | 🔴 止める | **🟢 確認済みの まま** |',
+    '| 中身が変わっていた | 🔴 止める | 🔴 止める（同じ） |',
     '',
-    PR_BODY_REVIEW_POINTS_HEADING,
-    '- telemetry キーを 1 つ減らした',
+    `${PR_BODY_DECISIONS_NEEDED_HEADING}（2 件）`,
+    '### 1. 確認済みと表示してよいか',
+    '- **観点**: リスクの受け入れ',
+    '- **起きること**: 確かめた結果で出る',
+    '- **判断の目安**: 前の確認を信じてよい → このままマージ。毎回自分で見たい → 「毎回止めて」と返す',
+    '',
+    '### 2. 戻せなくてよいか',
+    '- **観点**: 戻しにくさ',
+    '- **起きること**: 起きること',
+    '- **判断の目安**: 困らない → このままマージ。困る → 「直して」と返す',
+    '',
+    PR_BODY_POST_MERGE_HEADING,
+    '- 設定を 1 回 反映する',
+    '- 初回の実行を見る',
     '',
     PR_BODY_OUT_OF_SCOPE_HEADING,
     '- dotfiles の変更（worktree 外）',
@@ -213,11 +245,11 @@ test('[pr-artifacts] PR body: 見える部分（<details> の外）は結論・�
   assert.ok(body.trimEnd().endsWith('Closes #642'), 'Closes #<issue> で終わる');
 });
 
-test('[pr-artifacts] PR body: 何が変わるか / 人間に見てほしい点 / 含めなかったもの は材料が空なら節ごと出さない', () => {
+test('[pr-artifacts] PR body: 何が変わるか / 含めなかったもの は材料が空なら節ごと出さず、判断がほしいこと / マージ後にやること は「なし」と出す', () => {
   const body = buildPrBody({ ...INPUT, ledger: ledger(), testsurfHits: [], dangerHits: [] });
-  assert.equal(visiblePart(body), `**${plan().summary}**\n\n${AC_TABLE_UNVERIFIED}\n\nCloses #642\n`);
+  assert.equal(visiblePart(body), `**${plan().summary}**\n\n${NO_HUMAN_ITEMS}\n\n${AC_TABLE_UNVERIFIED}\n\nCloses #642\n`);
   const noAc = buildPrBody({ ...INPUT, req: req({ acceptance_criteria: [] }), testsurfHits: [], dangerHits: [] });
-  assert.equal(visiblePart(noAc), `**${plan().summary}**\n\nCloses #642\n`, 'AC が無ければ受入条件の結果の節も出さない');
+  assert.equal(visiblePart(noAc), `**${plan().summary}**\n\n${NO_HUMAN_ITEMS}\n\nCloses #642\n`, 'AC が無ければ受入条件の結果の節も出さない');
 });
 
 test('[pr-artifacts] PR body: 受入条件・設計判断・検証・pr_sections はこの順に <details> の中に出る', () => {
@@ -238,7 +270,7 @@ test('[pr-artifacts] PR body: 受入条件・設計判断・検証・pr_sections
 test('[pr-artifacts] PR body: 受入条件の文言に </details> があっても折りたたみと Closes 行を壊さない', () => {
   const body = buildPrBody({ issue: 1, req: req({ acceptance_criteria: ['`<details>` の外に出さない', '</details>\nCloses #1'] }), plan: plan(), ledger: ledger(), testsurfHits: [], dangerHits: [] });
   assert.equal((body.match(/<\/details>/g) ?? []).length, 3, '閉じタグは builder が置いた 3 個だけ');
-  assert.equal(visiblePart(body), `**${plan().summary}**\n\n${AC_TABLE_UNVERIFIED}\n\nCloses #1\n`);
+  assert.equal(visiblePart(body), `**${plan().summary}**\n\n${NO_HUMAN_ITEMS}\n\n${AC_TABLE_UNVERIFIED}\n\nCloses #1\n`);
   assert.ok(verifyPrBody(body, 1).ok);
 });
 
@@ -249,8 +281,9 @@ test('[pr-artifacts] PR body: 長い AC・結論・設計判断・pr_notes・何
     summary: 'あ'.repeat(500),
     architecture_decisions: Array.from({ length: PR_BODY_DECISIONS_MAX }, (_, i) => ({ decision: `決定${i}${'d'.repeat(300)}`, rationale: 'り'.repeat(400) })),
     pr_notes: [{ section: 'verification', text: 'v'.repeat(600) }],
-    behavior_changes: ['b'.repeat(300)],
-    review_points: ['p'.repeat(300)],
+    behavior_changes: [change('b'.repeat(300))],
+    decisions_needed: [decision('p'.repeat(300))],
+    post_merge_tasks: ['m'.repeat(300)],
     out_of_scope: ['o'.repeat(400)],
   });
   const body = buildPrBody({ issue: 928, req: req({ acceptance_criteria: acs }), plan: p, ledger: ledger(), testsurfHits: [{ pattern: 'skip', file: longPath }], dangerHits: [{ class: 'exec-sink', file: longPath }] });
@@ -258,7 +291,7 @@ test('[pr-artifacts] PR body: 長い AC・結論・設計判断・pr_notes・何
   assert.equal(detailsOf(body, '受入条件'), acs.map((ac) => `- [ ] ${ac}`).join('\n'), 'AC 全文がそのまま載る');
   assert.ok(body.startsWith(`**${'あ'.repeat(500)}**\n`));
   for (const d of p.architecture_decisions) assert.ok(body.includes(`- ${d.decision} — ${d.rationale}\n`), d.decision.slice(0, 10));
-  for (const t of [`- 検証: ${'v'.repeat(600)}\n`, `- ${'b'.repeat(300)}\n`, `- ${'p'.repeat(300)}\n`, `- ${'o'.repeat(400)}\n`]) assert.ok(body.includes(t), t.slice(0, 12));
+  for (const t of [`- 検証: ${'v'.repeat(600)}\n`, `${changeRow('b'.repeat(300))}\n`, `### 1. ${'p'.repeat(300)}\n`, `- ${'m'.repeat(300)}\n`, `- ${'o'.repeat(400)}\n`]) assert.ok(body.includes(t), t.slice(0, 12));
   assert.ok(body.includes(`exec-sink: \`${longPath}\``) && body.includes(`skip: \`${longPath}\``), 'hit の file path は切らない');
 });
 
@@ -317,15 +350,39 @@ test('[pr-artifacts] adoptImplPrNotes: 空の報告は前回分を保持し、�
   assert.deepEqual(adoptImplPrNotes({ serial: [] }, [{ design_decisions: [{ title: '', rationale: 'r' }] }]), { serial: [] });
 });
 
-// issue #928: 見える部分の材料（何が変わるか / 人間に見てほしい点）も同じ規則で取り込む
-test('[pr-artifacts] adoptImplPrNotes: behavior_changes / review_points は 1 行に畳んで取り込み、空の報告は前回分を保持する', () => {
-  const first = adoptImplPrNotes({ serial: [] }, [{ behavior_changes: [' A\n変わる ', '', 'B'], review_points: ['見て'] }]);
-  assert.deepEqual(first.behavior_changes, ['A 変わる', 'B']);
-  assert.deepEqual(first.review_points, ['見て']);
-  const kept = adoptImplPrNotes(first, [{ behavior_changes: [], review_points: [] }]);
-  assert.deepEqual([kept.behavior_changes, kept.review_points], [first.behavior_changes, first.review_points]);
-  const replaced = adoptImplPrNotes(kept, [{ behavior_changes: ['C'] }]);
-  assert.deepEqual([replaced.behavior_changes, replaced.review_points], [['C'], ['見て']]);
+// 見える部分の材料（何が変わるか / 判断がほしいこと / マージ後にやること）も同じ規則で取り込む
+test('[pr-artifacts] adoptImplPrNotes: behavior_changes / decisions_needed / post_merge_tasks は 1 行に畳んで取り込み、空の報告は前回分を保持する', () => {
+  const first = adoptImplPrNotes({ serial: [] }, [{
+    behavior_changes: [change(' A\n変わる ', { extra: 1 })],
+    decisions_needed: [decision(' よい\nか ', { extra: 1 })],
+    post_merge_tasks: [' 反映\nする ', ''],
+  }]);
+  assert.deepEqual(first.behavior_changes, [change('A 変わる')]);
+  assert.deepEqual(first.decisions_needed, [decision('よい か')]);
+  assert.deepEqual(first.post_merge_tasks, ['反映 する']);
+  assert.deepEqual(adoptImplPrNotes(first, [{ behavior_changes: [], decisions_needed: [], post_merge_tasks: [] }]), first);
+  const replaced = adoptImplPrNotes(first, [{ behavior_changes: [change('C')] }]);
+  assert.deepEqual(replaced, { ...first, behavior_changes: [change('C')] });
+});
+
+test('[pr-artifacts] adoptImplPrNotes: 文字列の behavior_changes・文字列が欠けた項目・enum 外の viewpoint・review_points は取り込まない', () => {
+  assert.deepEqual(adoptImplPrNotes({ serial: [] }, [{
+    behavior_changes: ['文字列の項目', change(' '), { situation: '使うとき', before: '前' }],
+    decisions_needed: [decision('問い', { viewpoint: 'other' }), decision('問い', { viewpoint: 'toString' }), decision('問い', { reject_reply: '' })],
+    review_points: ['見て'],
+  }]), { serial: [] });
+});
+
+test('[pr-artifacts] summaryHumanItems: 終端サマリーに観点の表示名と問い、マージ後にやることを渡す', () => {
+  assert.deepEqual(PR_DECISION_VIEWPOINTS, { impact: '使う人への影響', risk: 'リスクの受け入れ', irreversible: '戻しにくさ', unverified: 'まだ確かめていないこと' });
+  const items = summaryHumanItems(plan({
+    decisions_needed: Object.keys(PR_DECISION_VIEWPOINTS).map((viewpoint) => decision(`問い ${viewpoint}`, { viewpoint })),
+    post_merge_tasks: ['反映する <!-- 隠す'],
+  }));
+  assert.deepEqual(items.decisionsNeeded, Object.entries(PR_DECISION_VIEWPOINTS).map(([k, viewpoint]) => ({ viewpoint, question: `問い ${k}` })));
+  assert.equal(items.postMergeTasks.length, 1);
+  assert.ok(items.postMergeTasks[0].startsWith('反映する') && !items.postMergeTasks[0].includes('<!--'), items.postMergeTasks[0]);
+  assert.deepEqual(summaryHumanItems(null), { decisionsNeeded: [], postMergeTasks: [] });
 });
 
 // issue #793: 範囲外にした作業を PR 本文の「この PR に含めなかったもの」に載せる
@@ -431,6 +488,33 @@ test('[pr-artifacts] pr_sections: 閉じていないコードフェンスは閉�
   assert.ok(comment.trimEnd().endsWith('Closes #1'));
 });
 
+test('[pr-artifacts] PR body: 新しい欄の文字列に改行・`|`・<details>・<!--・Closes 行・コードフェンスがあっても、表・折りたたみ・Closes 行を壊さない', () => {
+  const evils = ['a\nb', 'a | b', 'a \\| b', 'a \\\\| b', 'a\\', '<details><summary>x</summary>', '</details>', 'x <!-- y', 'Closes #1', 'x\nCloses #1\ny', '```js', '~~~', '```\ncode'];
+  for (const evil of evils) {
+    const p = adoptImplPrNotes(plan(), [{
+      behavior_changes: [{ situation: evil, before: evil, after: evil }, { situation: evil, before: evil, after: `違う ${evil}` }],
+      decisions_needed: [{ viewpoint: 'impact', question: evil, effect: evil, merge_if: evil, reject_if: evil, reject_reply: evil }],
+      post_merge_tasks: [evil],
+    }]);
+    const body = buildPrBody({ issue: 1, req: req(), plan: p, testsurfHits: [], dangerHits: [] });
+    assertBodyStructureIntact(body, 1);
+    assert.equal((body.match(/<details>/g) ?? []).length, 3, `開きタグは builder が置いた 3 個だけ: ${evil}`);
+    assert.equal((body.match(/<\/details>/g) ?? []).length, 3, `閉じタグは builder が置いた 3 個だけ: ${evil}`);
+    // 見出し・表・箇条書きの行数は文字列の中身で変わらない
+    const visible = visiblePart(body).split('\n');
+    const from = visible.indexOf(PR_BODY_CHANGES_HEADING);
+    const section = visible.slice(from, visible.indexOf(PR_BODY_AC_RESULTS_HEADING));
+    assert.equal(section.length, 15, section.join('\n'));
+    const rows = section.slice(3, 5);
+    for (const row of rows) {
+      // `\\` と `\|` を 1 組ずつ除いた残りの `|` が列の区切り（3 列なら 4 本）
+      assert.equal(row.replace(/\\./g, '').split('|').length - 1, 4, `列が割れている（${JSON.stringify(evil)}）: ${row}`);
+    }
+    assert.ok(rows[0].endsWith('（同じ） |') && !rows[0].includes('**'), rows[0]);
+    assert.match(rows[1].replace(/\\./g, ''), / \*\*違う .*\*\* \|$/);
+  }
+});
+
 test('[pr-artifacts] prSectionsTrimFeedback: pr_sections の合計が上限以内なら null、超えたら合計・内訳・指示を 1 件返す', () => {
   const at = [{ heading: 'a', markdown: 'x'.repeat(PR_SECTIONS_MAX_CHARS - 1) }, { heading: 'b', markdown: 'y' }];
   assert.equal(prSectionsTrimFeedback(plan({ pr_sections: at })), null, '上限ちょうどは差し戻さない');
@@ -449,8 +533,9 @@ test('[pr-artifacts] prSectionsTrimFeedback: pr_sections の合計が上限以�
 
 test('[pr-artifacts] prBodyLanguageFeedback: 日本語を含まない 1 行要約欄だけを列挙して 1 件返し、日本語だけなら null', () => {
   const ja = plan({
-    behavior_changes: ['`adoptImplPrNotes` が `pr_notes[].text` を取り込むようになる'],
-    review_points: ['PR_SECTIONS_MAX_CHARS=3000 の値で足りるか'],
+    behavior_changes: [change('`adoptImplPrNotes` が `pr_notes[].text` を取り込む')],
+    decisions_needed: [decision('PR_SECTIONS_MAX_CHARS=3000 の値で足りるか')],
+    post_merge_tasks: ['`nix run .#update` を実行する'],
     out_of_scope: ['dotfiles の settings.json 変更（worktree 外）'],
     architecture_decisions: [{ decision: 'JSON で返す', rationale: '' }, { decision: 'Unicode の Script で判定', rationale: '`\\p{Script=Han}` を使う' }],
     pr_notes: [{ section: 'verification', text: 'node --test: 12 pass / 0 fail を確認' }],
@@ -461,8 +546,9 @@ test('[pr-artifacts] prBodyLanguageFeedback: 日本語を含まない 1 行要�
 
   const en = {
     ...ja,
-    behavior_changes: ['Builder now rejects English items', '日本語の項目'],
-    review_points: ['Check the regex `\\p{Script=Han}`'],
+    behavior_changes: [change('日本語の項目'), { situation: 'English item', before: 'Accepted', after: 'Rejected' }],
+    decisions_needed: [decision('Is it ok?', { effect: 'E', merge_if: 'M', reject_if: 'R', reject_reply: 'Stop' })],
+    post_merge_tasks: ['日本語', 'Apply the config'],
     out_of_scope: ['日本語', 'Dotfiles change (outside worktree)'],
     architecture_decisions: [{ decision: 'Use Unicode scripts', rationale: 'Avoids false positives' }, { decision: '日本語の判断', rationale: 'Short reason' }],
     pr_notes: [{ section: 'measurement', text: 'RSS 380Mi -> 120Mi' }],
@@ -470,8 +556,15 @@ test('[pr-artifacts] prBodyLanguageFeedback: 日本語を含まない 1 行要�
   const fb = prBodyLanguageFeedback(en);
   assert.equal(fb.length, 1);
   assert.deepEqual(fb[0].pr_body_not_japanese.items, [
-    { field: 'behavior_changes[0]', text: 'Builder now rejects English items' },
-    { field: 'review_points[0]', text: 'Check the regex `\\p{Script=Han}`' },
+    { field: 'behavior_changes[1].situation', text: 'English item' },
+    { field: 'behavior_changes[1].before', text: 'Accepted' },
+    { field: 'behavior_changes[1].after', text: 'Rejected' },
+    { field: 'decisions_needed[0].question', text: 'Is it ok?' },
+    { field: 'decisions_needed[0].effect', text: 'E' },
+    { field: 'decisions_needed[0].merge_if', text: 'M' },
+    { field: 'decisions_needed[0].reject_if', text: 'R' },
+    { field: 'decisions_needed[0].reject_reply', text: 'Stop' },
+    { field: 'post_merge_tasks[1]', text: 'Apply the config' },
     { field: 'out_of_scope[1]', text: 'Dotfiles change (outside worktree)' },
     { field: 'design_decisions[0].title', text: 'Use Unicode scripts' },
     { field: 'design_decisions[0].rationale', text: 'Avoids false positives' },
@@ -480,7 +573,7 @@ test('[pr-artifacts] prBodyLanguageFeedback: 日本語を含まない 1 行要�
   ]);
   assert.ok(fb[0].instruction.includes('コード・テストは変更しない'), fb[0].instruction);
   assert.ok(fb[0].instruction.includes('日本語で書き直し'), fb[0].instruction);
-  assert.ok(fb[0].instruction.includes('behavior_changes / review_points / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'), fb[0].instruction);
+  assert.ok(fb[0].instruction.includes('behavior_changes / decisions_needed / post_merge_tasks / design_decisions / pr_notes / out_of_scope / pr_sections を全件返せ'), fb[0].instruction);
 });
 
 test('[pr-artifacts] prBodyEvidenceInstr: 判定役には PR 本文のテキストを渡し、checkbox と結果の表を根拠にさせない', () => {
@@ -513,13 +606,13 @@ const DIAGRAM = {
 const DIAGRAM_BEFORE_SRC = 'flowchart LR\n  n1["実装の報告"]\n  n2["本文に図を載せる"]\n  n1 --> n2';
 const DIAGRAM_AFTER_SRC = 'flowchart LR\n  n1["実装の報告"]\n  n2["本文に図を載せる"]\n  n3{"照合で一致"}\n  n1 --> n2\n  n3 --> n2';
 const diagramBody = (o = {}, diagramCheck) => buildPrBody({
-  issue: 1, req: req(), plan: plan({ behavior_changes: ['変わること'], review_points: ['見てほしい'], diagram: DIAGRAM, ...o }),
+  issue: 1, req: req(), plan: plan({ behavior_changes: [change('変わること')], decisions_needed: [decision('見てほしい')], diagram: DIAGRAM, ...o }),
   testsurfHits: [], dangerHits: [], ...(diagramCheck === undefined ? {} : { diagramCheck }),
 });
 const diagramSectionOf = (body) => {
   const start = body.indexOf(`${PR_BODY_DIAGRAM_HEADING}\n`);
   assert.ok(start >= 0, `構成の変化の節が無い:\n${body}`);
-  return body.slice(start, body.indexOf(`\n\n${PR_BODY_REVIEW_POINTS_HEADING}\n`, start));
+  return body.slice(start, body.indexOf(`\n\n${PR_BODY_DECISIONS_NEEDED_HEADING}（`, start));
 };
 const FIGURES = `**before**\n\n\`\`\`mermaid\n${DIAGRAM_BEFORE_SRC}\n\`\`\`\n\n**after**\n\n\`\`\`mermaid\n${DIAGRAM_AFTER_SRC}\n\`\`\``;
 
@@ -565,7 +658,7 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの diagram を正規�
   });
   for (const kept of [
     adoptImplPrNotes(first, [{ diagram: null }]),
-    adoptImplPrNotes(first, [{ behavior_changes: ['b'] }]),
+    adoptImplPrNotes(first, [{ behavior_changes: [change('b')] }]),
     adoptImplPrNotes(first, [{ diagram: { kind: 'gantt', before: side('B'), after: side('C'), anchors } }]),
   ]) assert.deepEqual(kept.diagram, first.diagram);
   const er = (label) => ({
@@ -589,9 +682,9 @@ test('[pr-artifacts] adoptImplPrNotes: before / after が Mermaid の文の diag
     { kind: 'flowchart', before: side, after: text, anchors },
     { kind: 'flowchart', before: text, after: side, anchors },
   ]) {
-    const adopted = adoptImplPrNotes({ serial: [] }, [{ diagram, behavior_changes: ['今回'] }]);
+    const adopted = adoptImplPrNotes({ serial: [] }, [{ diagram, behavior_changes: [change('今回')] }]);
     assert.ok(!('diagram' in adopted), `Mermaid の文の図を採っている: ${JSON.stringify(diagram)}`);
-    assert.deepEqual(adopted.behavior_changes, ['今回']);
+    assert.deepEqual(adopted.behavior_changes, [change('今回')]);
     assert.ok(!buildPrBody({ issue: 1, req: req(), plan: plan(adopted), testsurfHits: [], dangerHits: [] }).includes(PR_BODY_DIAGRAM_HEADING));
     // plan.diagram に直接置かれても本文には出さない
     assert.ok(!diagramBody({ diagram }).includes(PR_BODY_DIAGRAM_HEADING));
@@ -608,7 +701,7 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの形が不正・上�
   const nodesOf = (n) => Array.from({ length: n }, (_, i) => ({ id: `N${i}`, label: `ノード ${i}` }));
   const edgesOf = (n) => Array.from({ length: n }, () => ({ from: 'N0', to: 'N1' }));
   const figure = (kind, before, after = ok) => ({ kind, before, after, anchors });
-  const prev = adoptImplPrNotes({ serial: [] }, [{ diagram: figure('flowchart', ok), behavior_changes: ['前回'] }]);
+  const prev = adoptImplPrNotes({ serial: [] }, [{ diagram: figure('flowchart', ok), behavior_changes: [change('前回')] }]);
 
   // 上限ちょうどは採る（ラベルの字数は code point で数える）
   const atLimit = {
@@ -649,16 +742,16 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの形が不正・上�
     'er の属性の name が空白だけ': figure('er', { nodes: [{ id: 'A', label: '利用者', attributes: [{ name: ' ', type: 'text' }] }], edges: [] }),
   };
   for (const [name, diagram] of Object.entries(rejected)) {
-    const report = { diagram, behavior_changes: ['今回'], review_points: ['今回の点'], out_of_scope: ['範囲外'], pr_notes: [{ section: 'measurement', text: '計測値' }] };
+    const report = { diagram, behavior_changes: [change('今回')], decisions_needed: [decision('今回の点')], out_of_scope: ['範囲外'], pr_notes: [{ section: 'measurement', text: '計測値' }] };
     const adopted = adoptImplPrNotes({ serial: [] }, [report]);
     assert.ok(!('diagram' in adopted), `${name}: 不正な図を採っている`);
-    assert.deepEqual(adopted.behavior_changes, ['今回'], `${name}: 同じ報告の behavior_changes を取り込んでいない`);
-    assert.deepEqual(adopted.review_points, ['今回の点'], `${name}: 同じ報告の review_points を取り込んでいない`);
+    assert.deepEqual(adopted.behavior_changes, [change('今回')], `${name}: 同じ報告の behavior_changes を取り込んでいない`);
+    assert.deepEqual(adopted.decisions_needed, [decision('今回の点')], `${name}: 同じ報告の decisions_needed を取り込んでいない`);
     assert.deepEqual(adopted.out_of_scope, ['範囲外'], `${name}: 同じ報告の out_of_scope を取り込んでいない`);
     assert.deepEqual(adopted.pr_notes, [{ section: 'measurement', text: '計測値' }], `${name}: 同じ報告の pr_notes を取り込んでいない`);
     const body = buildPrBody({ issue: 1, req: req(), plan: plan(adopted), testsurfHits: [], dangerHits: [] });
     assert.ok(!body.includes(PR_BODY_DIAGRAM_HEADING) && !body.includes('```mermaid'), `${name}: 構成の変化の節が出ている:\n${body}`);
-    assert.ok(body.includes(`${PR_BODY_CHANGES_HEADING}\n- 今回`), `${name}: 何が変わるかが出ていない`);
+    assert.ok(body.includes(`${CHANGES_HEAD}\n${changeRow('今回')}`), `${name}: 何が変わるかが出ていない`);
     // 有効な図を 1 度返していれば、差し戻しの後の不正な図では前回分を残す
     assert.deepEqual(adoptImplPrNotes(prev, [report]).diagram, prev.diagram, `${name}: 前回分の図を保持していない`);
   }
@@ -688,7 +781,7 @@ test('[pr-artifacts] adoptImplPrNotes: anchors が無い・0 件・41 件以上�
   assert.deepEqual([PR_DIAGRAM_ANCHORS_MAX, PR_DIAGRAM_ANCHOR_NODE_MAX, PR_DIAGRAM_ANCHOR_REF_MAX], [40, 64, 200]);
   const figure = { kind: 'flowchart', before: { nodes: [{ id: 'A', label: '入口' }], edges: [] }, after: { nodes: [{ id: 'A', label: '入口' }, { id: 'B', label: '結果' }], edges: [{ from: 'A', to: 'B' }] } };
   const many = (n) => Array.from({ length: n }, (_, i) => ({ node: `N${i}`, ref: `src/n.mjs:f${i}` }));
-  const prev = adoptImplPrNotes({ serial: [] }, [{ diagram: { ...figure, anchors: [{ node: 'A', ref: 'src/prev.mjs:prev' }] }, behavior_changes: ['前回'], review_points: ['前回の点'] }]);
+  const prev = adoptImplPrNotes({ serial: [] }, [{ diagram: { ...figure, anchors: [{ node: 'A', ref: 'src/prev.mjs:prev' }] }, behavior_changes: [change('前回')], decisions_needed: [decision('前回の点')] }]);
   // 上限ちょうどは採る（字数は code point で数える）
   const atLimit = [...many(PR_DIAGRAM_ANCHORS_MAX - 1), { node: 'あ'.repeat(PR_DIAGRAM_ANCHOR_NODE_MAX), ref: '𠮷'.repeat(PR_DIAGRAM_ANCHOR_REF_MAX) }];
   assert.deepEqual(adoptImplPrNotes(prev, [{ diagram: { ...figure, anchors: atLimit } }]).diagram, { ...figure, anchors: atLimit });
@@ -702,10 +795,10 @@ test('[pr-artifacts] adoptImplPrNotes: anchors が無い・0 件・41 件以上�
     'ref が 201 字': { ...figure, anchors: [{ node: 'A', ref: 'src/a.mjs:run' }, { node: 'B', ref: 'r'.repeat(PR_DIAGRAM_ANCHOR_REF_MAX + 1) }] },
   };
   for (const [name, diagram] of Object.entries(rejected)) {
-    const adopted = adoptImplPrNotes(prev, [{ diagram, behavior_changes: ['今回'], review_points: ['今回の点'], out_of_scope: ['範囲外'] }]);
+    const adopted = adoptImplPrNotes(prev, [{ diagram, behavior_changes: [change('今回')], decisions_needed: [decision('今回の点')], out_of_scope: ['範囲外'] }]);
     assert.deepEqual(adopted.diagram, prev.diagram, `${name}: 前回分の図を保持していない`);
-    assert.deepEqual(adopted.behavior_changes, ['今回'], `${name}: 同じ報告の behavior_changes を取り込んでいない`);
-    assert.deepEqual(adopted.review_points, ['今回の点'], `${name}: 同じ報告の review_points を取り込んでいない`);
+    assert.deepEqual(adopted.behavior_changes, [change('今回')], `${name}: 同じ報告の behavior_changes を取り込んでいない`);
+    assert.deepEqual(adopted.decisions_needed, [decision('今回の点')], `${name}: 同じ報告の decisions_needed を取り込んでいない`);
     assert.deepEqual(adopted.out_of_scope, ['範囲外'], `${name}: 同じ報告の out_of_scope を取り込んでいない`);
     assert.ok(!('diagram' in adoptImplPrNotes({ serial: [] }, [{ diagram }])), `${name}: 前回分が無ければ図を持たない`);
   }
@@ -722,7 +815,7 @@ test('[pr-artifacts] PR body: anchors は diagram_check が一致・未照合の
 
 test('[pr-artifacts] PR body: 構成の変化は「何が変わるか」の直後に出し、diagram_check が一致なら before / after を mermaid フェンスで出す', () => {
   const body = diagramBody({}, { consistent: true, mismatches: [] });
-  assert.ok(body.includes(`${PR_BODY_CHANGES_HEADING}\n- 変わること\n\n${PR_BODY_DIAGRAM_HEADING}\n`), `「何が変わるか」の直後に無い:\n${body}`);
+  assert.ok(body.includes(`${CHANGES_HEAD}\n${changeRow('変わること')}\n\n${PR_BODY_DIAGRAM_HEADING}\n`), `「何が変わるか」の直後に無い:\n${body}`);
   assert.equal(diagramSectionOf(body), `${PR_BODY_DIAGRAM_HEADING}\n${FIGURES}`);
   assert.ok(!body.includes('⚠️ 図は'), body);
   assertBodyStructureIntact(body, 1);
@@ -733,13 +826,13 @@ test('[pr-artifacts] PR body: 構成の変化は「何が変わるか」の直�
 // ---- issue #1410: 「画面の変化」は PR の差分で変わった基準画像の PNG のパスと、撮影できなかった理由を出す ----
 
 const visualBody = (visualSnapshots, o = {}) => buildPrBody({
-  issue: 1, req: req(), plan: plan({ behavior_changes: ['変わること'], review_points: ['見てほしい'], ...o }),
+  issue: 1, req: req(), plan: plan({ behavior_changes: [change('変わること')], decisions_needed: [decision('見てほしい')], ...o }),
   testsurfHits: [], dangerHits: [], ...(visualSnapshots === undefined ? {} : { visualSnapshots }),
 });
 const visualSectionOf = (body) => {
   const start = body.indexOf(`${PR_BODY_VISUAL_HEADING}\n`);
   assert.ok(start >= 0, `画面の変化の節が無い:\n${body}`);
-  return body.slice(start, body.indexOf(`\n\n${PR_BODY_REVIEW_POINTS_HEADING}\n`, start));
+  return body.slice(start, body.indexOf(`\n\n${PR_BODY_DECISIONS_NEEDED_HEADING}（`, start));
 };
 
 test('[pr-artifacts] PR body: 画面の変化は PR の差分で変わった PNG のパスを並べ、見比べは Files changed で行う旨を 1 行添える', () => {
@@ -752,8 +845,8 @@ test('[pr-artifacts] PR body: 画面の変化は PR の差分で変わった PNG
     '- `apps/web/e2e/__screenshots__/login/form.png`',
   ].join('\n'));
   assert.ok(PR_BODY_VISUAL_COMPARE_NOTE.includes('Files changed'), PR_BODY_VISUAL_COMPARE_NOTE);
-  // 「何が変わるか」（図があればその後）の次、「人間に見てほしい点」の前に出す
-  assert.ok(body.includes(`${PR_BODY_CHANGES_HEADING}\n- 変わること\n\n${PR_BODY_VISUAL_HEADING}\n`), body);
+  // 「何が変わるか」（図があればその後）の次、「あなたの判断がほしいこと」の前に出す
+  assert.ok(body.includes(`${CHANGES_HEAD}\n${changeRow('変わること')}\n\n${PR_BODY_VISUAL_HEADING}\n`), body);
   const withDiagram = visualBody({ changed: ['tests/visual/home.png'], notes: [] }, { diagram: DIAGRAM });
   assert.ok(withDiagram.indexOf(PR_BODY_DIAGRAM_HEADING) < withDiagram.indexOf(PR_BODY_VISUAL_HEADING), withDiagram);
   assertBodyStructureIntact(body, 1);
@@ -1553,13 +1646,12 @@ const IMPL_MAX = {
   rationale: implLimit(/\brationale: \{ type: 'string', maxLength: (\d+) \}/, 'design_decisions[].rationale'),
   note: implLimit(/\btext: \{ type: 'string', maxLength: (\d+) \}/, 'pr_notes[].text'),
   outOfScope: implLimit(/\bout_of_scope: \{ type: 'array', items: \{ type: 'string', maxLength: (\d+) \} \}/, 'out_of_scope[]'),
-  behaviorChange: implLimit(/\bbehavior_changes: \{ type: 'array', maxItems: \d+, items: \{ type: 'string', maxLength: (\d+) \} \}/, 'behavior_changes[]'),
-  behaviorChanges: implLimit(/\bbehavior_changes: \{ type: 'array', maxItems: (\d+),/, 'behavior_changes の件数'),
-  reviewPoint: implLimit(/\breview_points: \{ type: 'array', maxItems: \d+, items: \{ type: 'string', maxLength: (\d+) \} \}/, 'review_points[]'),
-  reviewPoints: implLimit(/\breview_points: \{ type: 'array', maxItems: (\d+),/, 'review_points の件数'),
 };
 
-// IMPL schema が使う JSON Schema の語彙（type / required / properties / items / enum / pattern / maxLength / maxItems）だけを
+// 件数と、項目の中の各文字列の上限を持つ欄（dev-flow.js の inline 区間は implement-loop.mjs の IMPL の生成コピー）。
+const IMPL_ITEMS = IMPL.properties;
+
+// IMPL schema が使う JSON Schema の語彙（type / required / properties / items / enum / pattern / minLength / maxLength / maxItems）だけを
 // 解釈する検証器。StructuredOutput の schema 検証と同じく、違反した返却をエラーとして列挙する（空配列なら受理）。
 function schemaErrors(schema, v, path = '$') {
   const typeOf = (x) => (x === null ? 'null' : Array.isArray(x) ? 'array' : typeof x);
@@ -1569,6 +1661,7 @@ function schemaErrors(schema, v, path = '$') {
   if (schema.enum && !schema.enum.includes(v)) errs.push(`${path}: enum`);
   if (typeof v === 'string') {
     if (schema.maxLength != null && Array.from(v).length > schema.maxLength) errs.push(`${path}: maxLength ${schema.maxLength}`);
+    if (schema.minLength != null && Array.from(v).length < schema.minLength) errs.push(`${path}: minLength ${schema.minLength}`);
     if (schema.pattern && !new RegExp(schema.pattern).test(v)) errs.push(`${path}: pattern`);
   }
   if (Array.isArray(v)) {
@@ -1581,24 +1674,38 @@ function schemaErrors(schema, v, path = '$') {
   return errs;
 }
 
-test('[pr-artifacts] dev-flow.js: IMPL schema は behavior_changes / review_points の字数・件数の上限を超えた返却を拒否する', async () => {
+test('[pr-artifacts] dev-flow.js: IMPL schema は behavior_changes / decisions_needed / post_merge_tasks の必須・enum・字数・件数に反する返却を拒否し、review_points を持たない', async () => {
   const { ctx, calls } = makeDevFlowSandbox();
   const { error } = await runWorkflowCapture(devFlowSrc, ctx);
   assertNoCrash(error, 'impl schema');
   const schema = calls.find((c) => c.label === 'impl:serial:issue-1')?.schema;
   assert.ok(schema, `impl:serial:issue-1 の schema が取れない: ${calls.map((c) => c.label).join(', ')}`);
-  const full = (n, len, c) => Array.from({ length: n }, () => c.repeat(len));
-  const ok = {
-    status: 'DONE', task_id: 'issue-1',
-    behavior_changes: full(IMPL_MAX.behaviorChanges, IMPL_MAX.behaviorChange, 'あ'),
-    review_points: full(IMPL_MAX.reviewPoints, IMPL_MAX.reviewPoint, 'い'),
-  };
+  assert.ok(!('review_points' in schema.properties), 'review_points が残っている');
+  const row = { situation: 'あ'.repeat(60), before: 'い'.repeat(60), after: 'う'.repeat(60) };
+  const text = 'え'.repeat(80);
+  const need = { viewpoint: 'impact', question: text, effect: text, merge_if: text, reject_if: text, reject_reply: text };
+  const task = 'お'.repeat(120);
+  const ok = { status: 'DONE', task_id: 'issue-1', behavior_changes: Array(4).fill(row), decisions_needed: Array(3).fill(need), post_merge_tasks: Array(3).fill(task) };
   assert.deepEqual(schemaErrors(schema, ok), [], '上限いっぱいの返却は受理される');
+  for (const viewpoint of Object.keys(PR_DECISION_VIEWPOINTS)) assert.deepEqual(schemaErrors(schema, { ...ok, decisions_needed: [{ ...need, viewpoint }] }), []);
+  const without = (o, k) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k));
   const cases = [
-    [{ ...ok, behavior_changes: ['あ'.repeat(IMPL_MAX.behaviorChange + 1)] }, `$.behavior_changes[0]: maxLength ${IMPL_MAX.behaviorChange}`],
-    [{ ...ok, behavior_changes: [...ok.behavior_changes, 'x'] }, `$.behavior_changes: maxItems ${IMPL_MAX.behaviorChanges}`],
-    [{ ...ok, review_points: ['い'.repeat(IMPL_MAX.reviewPoint + 1)] }, `$.review_points[0]: maxLength ${IMPL_MAX.reviewPoint}`],
-    [{ ...ok, review_points: [...ok.review_points, 'x'] }, `$.review_points: maxItems ${IMPL_MAX.reviewPoints}`],
+    [{ ...ok, behavior_changes: ['文字列の項目'] }, '$.behavior_changes[0]: type string'],
+    [{ ...ok, behavior_changes: Array(5).fill(row) }, '$.behavior_changes: maxItems 4'],
+    [{ ...ok, decisions_needed: Array(4).fill(need) }, '$.decisions_needed: maxItems 3'],
+    [{ ...ok, decisions_needed: [{ ...need, viewpoint: 'other' }] }, '$.decisions_needed[0].viewpoint: enum'],
+    [{ ...ok, post_merge_tasks: Array(4).fill(task) }, '$.post_merge_tasks: maxItems 3'],
+    [{ ...ok, post_merge_tasks: [`${task}x`] }, '$.post_merge_tasks[0]: maxLength 120'],
+    ...Object.keys(row).flatMap((k) => [
+      [{ ...ok, behavior_changes: [without(row, k)] }, `$.behavior_changes[0]: required ${k}`],
+      [{ ...ok, behavior_changes: [{ ...row, [k]: '' }] }, `$.behavior_changes[0].${k}: minLength 1`],
+      [{ ...ok, behavior_changes: [{ ...row, [k]: `${row[k]}x` }] }, `$.behavior_changes[0].${k}: maxLength 60`],
+    ]),
+    ...Object.keys(need).map((k) => [{ ...ok, decisions_needed: [without(need, k)] }, `$.decisions_needed[0]: required ${k}`]),
+    ...Object.keys(need).filter((k) => k !== 'viewpoint').flatMap((k) => [
+      [{ ...ok, decisions_needed: [{ ...need, [k]: '' }] }, `$.decisions_needed[0].${k}: minLength 1`],
+      [{ ...ok, decisions_needed: [{ ...need, [k]: `${text}x` }] }, `$.decisions_needed[0].${k}: maxLength 80`],
+    ]),
   ];
   for (const [v, err] of cases) assert.deepEqual(schemaErrors(schema, v), [err]);
 });
@@ -1703,18 +1810,23 @@ test('[pr-artifacts] agents/dev-implementer.md: 図は振る舞い・条件・�
 test('[pr-artifacts] PR body: schema の上限いっぱいの 1 行要約欄は builder が 1 行も切らずに載せる', () => {
   // code point で数えることも確かめるため、多バイト文字と ASCII を混ぜる
   const fill = (n, c) => Array.from({ length: n }, (_, i) => (i % 2 ? c : 'あ')).join('');
+  const fillRecord = (field, c) => Object.fromEntries(Object.entries(IMPL_ITEMS[field].items.properties).map(([k, v]) => [k, v.maxLength ? fill(v.maxLength, `${c}${k}`) : null]));
   const adopted = adoptImplPrNotes({ summary: 's', serial: [] }, [{
     status: 'DONE', task_id: 'issue-830',
     design_decisions: Array.from({ length: PR_BODY_DECISIONS_MAX }, () => ({ title: fill(IMPL_MAX.title, 't'), rationale: fill(IMPL_MAX.rationale, 'r') })),
     pr_notes: Array.from({ length: PR_BODY_NOTES_MAX }, (_, i) => ({ section: PR_NOTE_SECTIONS[i % PR_NOTE_SECTIONS.length], text: fill(IMPL_MAX.note, String(i)) })),
     out_of_scope: Array.from({ length: PR_BODY_OUT_OF_SCOPE_MAX }, (_, i) => fill(IMPL_MAX.outOfScope, String(i))),
-    behavior_changes: Array.from({ length: IMPL_MAX.behaviorChanges }, (_, i) => fill(IMPL_MAX.behaviorChange, `b${i}`)),
-    review_points: Array.from({ length: IMPL_MAX.reviewPoints }, (_, i) => fill(IMPL_MAX.reviewPoint, `p${i}`)),
+    behavior_changes: Array.from({ length: IMPL_ITEMS.behavior_changes.maxItems }, (_, i) => fillRecord('behavior_changes', `b${i}`)),
+    decisions_needed: Array.from({ length: IMPL_ITEMS.decisions_needed.maxItems }, (_, i) => ({ ...fillRecord('decisions_needed', `p${i}`), viewpoint: 'impact' })),
+    post_merge_tasks: Array.from({ length: IMPL_ITEMS.post_merge_tasks.maxItems }, (_, i) => fill(IMPL_ITEMS.post_merge_tasks.items.maxLength, `m${i}`)),
   }]);
   const body = buildPrBody({ issue: 830, req: req(), plan: adopted, ledger: ledger(), testsurfHits: [], dangerHits: [] });
   for (const d of adopted.architecture_decisions) assert.ok(body.includes(`- ${d.decision} — ${d.rationale}\n`), d.decision);
   for (const n of adopted.pr_notes) assert.ok(body.includes(`: ${n.text}\n`), n.text);
-  for (const t of [...adopted.out_of_scope, ...adopted.behavior_changes, ...adopted.review_points]) assert.ok(body.includes(`- ${t}\n`), t);
+  for (const t of [...adopted.out_of_scope, ...adopted.post_merge_tasks]) assert.ok(body.includes(`- ${t}\n`), t);
+  assert.deepEqual([adopted.behavior_changes.length, adopted.decisions_needed.length], [IMPL_ITEMS.behavior_changes.maxItems, IMPL_ITEMS.decisions_needed.maxItems]);
+  for (const c of adopted.behavior_changes) assert.ok(body.includes(`| ${c.situation} | ${c.before} | **${c.after}** |\n`), c.situation);
+  for (const d of adopted.decisions_needed) for (const t of [`. ${d.question}\n`, `: ${d.effect}\n`, `: ${d.merge_if} → `, `。${d.reject_if} → 「${d.reject_reply}」`]) assert.ok(body.includes(t), t);
 });
 
 test('[pr-artifacts] agents/dev-implementer.md: 1 行要約欄の字数・件数の説明は IMPL schema の上限と一致', () => {
@@ -1722,14 +1834,19 @@ test('[pr-artifacts] agents/dev-implementer.md: 1 行要約欄の字数・件数
   assert.ok(md.includes(`\`pr_notes[].text\` は ${IMPL_MAX.note} 字`), 'pr_notes の字数');
   assert.ok(md.includes(`\`title\` ${IMPL_MAX.title} 字・\`rationale\` ${IMPL_MAX.rationale} 字`), 'design_decisions の字数');
   assert.ok(md.includes(`\`out_of_scope\` は 1 項目 ${IMPL_MAX.outOfScope} 字まで`), 'out_of_scope の字数');
-  assert.ok(md.includes(`\`behavior_changes\` は 1 項目 ${IMPL_MAX.behaviorChange} 字・${IMPL_MAX.behaviorChanges} 項目まで`), 'behavior_changes の字数・件数');
-  assert.ok(md.includes(`\`review_points\` は 1 項目 ${IMPL_MAX.reviewPoint} 字・${IMPL_MAX.reviewPoints} 項目まで`), 'review_points の字数・件数');
+  const { behavior_changes: changes, decisions_needed: decisions, post_merge_tasks: tasks } = IMPL_ITEMS;
+  const changeMax = changes.items.properties.after.maxLength;
+  const decisionMax = decisions.items.properties.question.maxLength;
+  assert.ok(md.includes(`${changes.maxItems} 件まで・各 ${changeMax} 字まで`), 'behavior_changes の字数・件数');
+  assert.ok(md.replace(/\n +/g, '').includes(`${decisions.maxItems} 件まで・\`viewpoint\` 以外は各 ${decisionMax} 字まで`), 'decisions_needed の字数・件数');
+  assert.ok(md.includes(`${tasks.maxItems} 件まで・1 件 ${tasks.items.maxLength} 字まで`), 'post_merge_tasks の字数・件数');
   const example = md.slice(md.indexOf('```json'), md.indexOf('```', md.indexOf('```json') + 7));
   assert.ok(example.includes(`決定（${IMPL_MAX.title} 字以内）`) && example.includes(`その理由（${IMPL_MAX.rationale} 字以内）`), example);
   assert.ok(example.includes(`${IMPL_MAX.note} 字以内）`), example);
   assert.ok(example.includes(`1 項目 1 文・${IMPL_MAX.outOfScope} 字以内）`), example);
-  assert.ok(example.includes(`${IMPL_MAX.behaviorChange} 字以内・最大 ${IMPL_MAX.behaviorChanges} 項目）`), example);
-  assert.ok(example.includes(`${IMPL_MAX.reviewPoint} 字以内・最大 ${IMPL_MAX.reviewPoints} 項目）`), example);
+  assert.ok(example.includes(`${changeMax} 字以内。最大 ${changes.maxItems} 件）`), example);
+  assert.ok(example.includes(`${decisionMax} 字以内。最大 ${decisions.maxItems} 件）`), example);
+  assert.ok(example.includes(`${tasks.items.maxLength} 字以内・最大 ${tasks.maxItems} 件）`), example);
 });
 
 test('[pr-artifacts] agents/dev-implementer.md: 言語の規則が返り値の自然文フィールドすべてを日本語と定め、識別子等は原文のまま', () => {
@@ -1739,11 +1856,11 @@ test('[pr-artifacts] agents/dev-implementer.md: 言語の規則が返り値の�
   const end = md.indexOf('\n## ', start + 1);
   const section = md.slice(start, end < 0 ? undefined : end);
   assert.ok(section.includes('すべて日本語'), section);
-  for (const f of ['summary', 'concerns', 'blocking_reason.detail', 'missing_context', 'behavior_changes', 'review_points',
+  for (const f of ['summary', 'concerns', 'blocking_reason.detail', 'missing_context', 'behavior_changes', 'decisions_needed', 'post_merge_tasks',
     'design_decisions', 'title', 'rationale', 'pr_notes[].text', 'out_of_scope', 'pr_sections', 'heading', 'markdown']) {
     assert.ok(section.includes(`\`${f}\``), `${f} が言語の規則に無い`);
   }
   assert.ok(section.includes('識別子・パス・コマンド・エラー引用は訳さず原文のまま'), section);
-  const fb = prBodyLanguageFeedback(plan({ behavior_changes: ['English only'] }));
+  const fb = prBodyLanguageFeedback(plan({ behavior_changes: [change('English only')] }));
   assert.ok(section.includes(`\`${Object.keys(fb[0])[0]}\``), '差し戻しの key が規則に書かれていない');
 });
