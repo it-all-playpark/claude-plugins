@@ -61,8 +61,12 @@ const FILES: Record<string, string> = {
  * excludedCommands は settings の sandbox.excludedCommands として返す。hostExecEnv はホストの HOST_EXEC_ENV。
  * 返す files はこのテストだけのコピーで、書き換えると以降の呼び出しの実行ファイル解決が変わる。
  */
-function host(on: any, opts: { excludedCommands?: string[]; hostExecEnv?: string } = {}) {
+function host(on: any, opts: { excludedCommands?: string[]; hostExecEnv?: string; allow?: string; allowRealPath?: string } = {}) {
   const files = { ...FILES }
+  if (opts.allow !== undefined) {
+    files['/w/.config/host-exec/allow.json'] = opts.allowRealPath ?? '/w/private/allow.json'
+    on('fs.read', async () => ({ value: opts.allow }))
+  }
   mock.env(on, {
     PATH: '/usr/bin:/opt/homebrew/bin',
     TMPDIR: '/var/folders/xx/T',
@@ -682,6 +686,96 @@ describe('host-exec', () => {
     expect(asked.length).toBe(2)
     expect(asked[1]).toContain('検出: AWS アクセスキー ×1')
     expect(JSON.stringify(r)).not.toContain('AKIAABCDEFGHIJKLMNOP')
+  })
+
+  const ALLOW = JSON.stringify({
+    allow: [
+      { prefix: ['gh', 'run', ['list', 'view']], args: ['--limit', '[0-9]+'], suffix: ['-R', 'acme/dev'] },
+      { prefix: ['pnpm', 'dev'] },
+    ],
+  })
+
+  test('allow.json に全ステップが一致すれば聞かずに実行して知らせ、1 つでも外れれば全体を聞く', async ($, on) => {
+    const asked: string[] = []
+    const ran: string[][] = []
+    const toasts: string[] = []
+    host(on, { allow: ALLOW })
+    answer(on, [], asked)
+    stubExits(on, [], ran)
+    recordToasts(on, toasts)
+    const list = ['gh', 'run', 'list', '--limit', '5', '-R', 'acme/dev']
+    const view = ['gh', 'run', 'view', '-R', 'acme/dev']
+    await $.tool.call({ tool: TOOL, steps: [list, view], reason: 'x' } as any)
+    expect(asked.length).toBe(0)
+    expect(ran.length).toBe(2)
+    expect(toasts).toEqual(['許可済みのコマンドを実行: gh run list --limit 5 -R acme/dev → gh run view -R acme/dev'])
+    for (const argv of [
+      ['gh', 'run', 'list', '-R', 'acme/prod'],
+      ['gh', 'run', 'delete', '-R', 'acme/dev'],
+      ['gh', 'run', 'list', '-R', 'acme/prod', '-R', 'acme/dev'],
+      ['gh', 'run', 'list', '--limit', '5\n', '-R', 'acme/dev'],
+      ['gh', 'run', 'list', '-R'],
+    ]) {
+      await $.tool.call({ tool: TOOL, steps: [view, argv], reason: 'x' } as any)
+    }
+    expect(asked.length).toBe(5)
+    expect(ran.length).toBe(2)
+  })
+
+  test('allow.json に一致しても、警告が出るコマンドと場所では聞く', async ($, on) => {
+    const asked: string[] = []
+    host(on, { allow: ALLOW })
+    answer(on, [], asked)
+    await $.tool.call({ tool: TOOL, argv: ['pnpm', 'dev'], reason: 'x' } as any)
+    for (const cwd of ['/tmp/evil', '/w/other']) {
+      await $.tool.call({ tool: TOOL, argv: ['gh', 'run', 'view', '-R', 'acme/dev'], cwd, reason: 'x' } as any)
+    }
+    expect(asked.length).toBe(3)
+  })
+
+  test('allow.json に一致しても、出力に秘密情報があれば渡す前に聞く', async ($, on) => {
+    const asked: string[] = []
+    host(on, { allow: ALLOW })
+    answer(on, ['渡さない'], asked)
+    stubProcess(on, { stdout: 'API_KEY=abcdefghijk' }, [])
+    const r: any = await $.tool.call({ tool: TOOL, argv: ['gh', 'run', 'view', '-R', 'acme/dev'], reason: 'x' } as any)
+    expect(asked.length).toBe(1)
+    expect(String(r.result)).not.toContain('abcdefghijk')
+  })
+
+  for (const [kind, opts] of [
+    ['JSON でない', { allow: '{' }],
+    ['知らないキーがある', { allow: '{"allow":[{"prefix":["gh"],"argz":[]}]}' }],
+    ['prefix が空', { allow: '{"allow":[{"prefix":[]}]}' }],
+    ['プロジェクトの中にある', { allow: ALLOW, allowRealPath: '/w/repo/allow.json' }],
+  ] as Array<[string, { allow: string; allowRealPath?: string }]>) {
+    test(`allow.json が使えない（${kind}）なら、理由を知らせて今まで通り聞く`, async ($, on) => {
+      const asked: string[] = []
+      const toasts: string[] = []
+      host(on, opts)
+      answer(on, [], asked)
+      recordToasts(on, toasts)
+      await $.tool.call({ tool: TOOL, argv: ['gh', 'run', 'view', '-R', 'acme/dev'], reason: 'x' } as any)
+      expect(asked.length).toBe(1)
+      expect(toasts.length).toBe(1)
+      expect(toasts[0]).toContain('を使わずに聞きます')
+    })
+  }
+
+  test('Heroku の DB・アプリ・アドオンの消去は、nix run 経由でも allow.json に書いてあっても拒否する', async ($, on) => {
+    const asked: string[] = []
+    const ran: string[][] = []
+    host(on, { allow: '{"allow":[{"prefix":["heroku"],"args":[".*"]}]}' })
+    answer(on, [], asked)
+    stubExits(on, [], ran)
+    for (const cmd of ['pg:reset', 'pg:backups:delete', 'apps:destroy', 'destroy', 'addons:destroy']) {
+      for (const head of [['heroku'], ['nix', 'run', 'nixpkgs#heroku', '--']]) {
+        const r: any = await $.tool.call({ tool: TOOL, argv: [...head, cmd, '-a', 'acme-dev'], reason: 'x' } as any)
+        expect(refusal(r)).toContain('Heroku の DB・アプリ・アドオンの消去')
+      }
+    }
+    expect(asked.length).toBe(0)
+    expect(ran.length).toBe(0)
   })
 
   test('HOST_EXEC_ENV が無ければ、実行ファイルをそのまま起動し env を渡さない', async ($, on) => {

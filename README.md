@@ -35,11 +35,21 @@ Marketplaces で auto-update を有効化。`DISABLE_AUTOUPDATER=1` 環境では
 追加します。sandbox で動かないコマンドを、拒否パターン（破壊的操作・資格情報の出力・シェルにコマンド文字列を渡す `bash -c`）の静的チェックと
 実行承認を経てホスト上で実行し（続くコマンドは `steps` で 1 回の承認にまとめられ、「このセッションでは同じコマンドを
 聞かない」を選んだものは完全に同じ呼び出しなら聞き直さない。Bash でも sandbox の外で動く `sandbox.excludedCommands`
-の一致は Bash へ回す）、出力に秘密情報らしきものがあれば Claude に渡す前に止めてマスク / 非開示を
+の一致は Bash へ回す。持ち主が `~/.config/host-exec/allow.json` に書いたコマンドも聞かない）、出力に秘密情報らしきものがあれば Claude に渡す前に止めてマスク / 非開示を
 選ばせます。実行ファイルは許可リストで絞らず、承認ダイアログに PATH で解決した実体・argv・cwd をエスケープして
 見せ、Claude が書き換えられる場所の実行ファイルや一時ディレクトリの cwd、スクリプトの中身を動かすコマンドには
 警告を添えます。Bash が sandbox に拒否されたときは host-exec を使うよう、worktree の隔離ガードに拒否されたときは
 （sandbox ではないので）host-exec ではなく書き方を直すよう、Bash の結果に案内を添えます。
+
+`~/.config/host-exec/allow.json` は、検証環境など毎回聞かなくてよいコマンドの一覧です（無ければ全部聞く）。形は次のとおりで、
+`prefix` と `suffix` は argv の先頭と末尾（1 要素は文字列か、選択肢の配列。どれも完全一致）、`args` は間に挟んでよい引数の
+正規表現（引数の全体に一致）です。`steps` は全部が一致したときだけ聞かずに実行し、警告が出るもの（プロジェクトの外・一時
+ディレクトリでの実行、スクリプトの中身を動かすもの）は一致しても聞きます。拒否パターンと出力の機密チェックは一致しても
+効きます。Claude が書き換えられない場所に置き、sandbox の `denyWrite` と `permissions.deny` の `Edit(…)` でも守ってください。
+
+```json
+{ "allow": [{ "prefix": ["heroku", ["ps", "logs"]], "args": ["-n", "[0-9]+"], "suffix": ["-a", "acme-dev"] }] }
+```
 
 `meeting` は macOS 専用です。会議アプリ（Zoom / Google Meet / Teams 等）がマイクを使い始めたら自動で録音し、
 Whisper と pyannote でローカルに文字起こし・話者分離して `/meeting-notes` で議事録にします。常駐（launchd）は

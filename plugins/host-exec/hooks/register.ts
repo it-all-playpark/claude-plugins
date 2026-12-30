@@ -1,6 +1,7 @@
 import type { Register } from 'claude-code'
 
 import type { HostExecApproved } from '../types'
+import { isAllowed, parseAllow } from './allow'
 
 // ─────────────────────────────────────────────────────────────
 // host-exec
@@ -14,6 +15,7 @@ import type { HostExecApproved } from '../types'
 //   ゲート2: 実行承認（ダイアログ）。人間が「このセッションでは同じコマンドを聞かない」を
 //            選んだものだけ、実行ファイル実パス・argv・cwd 実パスが完全に同じ呼び出しを
 //            そのセッションでは聞き直さない。警告が出るコマンドは記憶しない（プロジェクト外の cwd の警告だけなら記憶する）
+//            持ち主が ~/.config/host-exec/allow.json に書いたコマンドも聞かない（全ステップが一致し、警告が無いときだけ）
 //   ゲート3: 出力の機密チェック → 引っかかったら Claude に渡す前に停止（記憶済みでも毎回）
 // sandbox.excludedCommands に一致して Bash でも sandbox の外で動くコマンドは、承認を取らずに
 // Bash へ回す（一致すると確実に言える形だけを拾い、それ以外は今まで通りダイアログを出す）。
@@ -70,6 +72,7 @@ const DENY_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b(DROP|TRUNCATE)\s+(TABLE|DATABASE|SCHEMA)\b/i, '破壊的 SQL'],
   [/\bgcloud\b.*\s(delete|remove-iam-policy-binding)\b/, 'GCP リソースの削除'],
   [/\bdocker\s+(system|volume|image)\s+prune\b/, 'Docker の一括削除'],
+  [/\bheroku\b.*\s(pg:reset|pg:backups:delete|(apps:|addons:)?destroy|(apps|addons):(delete|remove))(\s|$)/, 'Heroku の DB・アプリ・アドオンの消去'],
   // 実行するとほぼ確実に秘密情報を出力するもの
   [/\bgcloud\s+auth\s+(print-access-token|print-identity-token|application-default\s+print-access-token)\b/, 'アクセストークンの出力'],
   [/\bgcloud\s+secrets\s+versions\s+access\b/, 'Secret Manager の値の出力'],
@@ -183,6 +186,9 @@ const RUN_REMEMBER = '実行して、このセッションでは同じコマン�
 const PASS_MASKED = 'マスクして渡す'
 const WITHHOLD = '渡さない'
 const PASS_RAW = 'そのまま渡す'
+
+/** 聞かずに実行してよいコマンドの設定（HOME 相対）。中身の形は allow.ts */
+const ALLOW_FILE = '.config/host-exec/allow.json'
 
 /** 承認時に記憶したコマンド（キー → 実行した回数）。session スコープなので次のセッションでは聞き直す。 */
 const APPROVED = { plugin: 'host-exec', key: 'approved' } as const
@@ -524,6 +530,20 @@ export const register: Register = on => {
       warnings.push(OUTSIDE_CWD)
     }
 
+    // ── 持ち主が事前に許可したコマンド ──
+    // Claude が書き換えられる場所にある設定は、許可の根拠にならないので使わない。
+    // 警告が 1 つでもあれば（一時ディレクトリの cwd など、argv に見えないものが効く）一致しても聞く
+    let isPreapproved = false
+    const allowPath = home ? joinPath(home, ALLOW_FILE) : undefined
+    const allowReal = allowPath ? (await stat(allowPath))?.realPath : undefined
+    if (allowPath && allowReal) {
+      const rules = isUnder(allowReal, [...tempDirs, root])
+        ? 'Claude が書き換えられる場所にあります'
+        : parseAllow(await $.fs.read(allowReal).catch(() => ''))
+      if (typeof rules === 'string') $.ui.toast(`host-exec: ~/${ALLOW_FILE} を使わずに聞きます（${rules}）`)
+      else isPreapproved = warnings.length === 0 && steps.every(argv => isAllowed(rules, argv))
+    }
+
     // ── ゲート2: 実行承認 ──
     const shownPath = (p: string) => {
       const s = shellish(p)
@@ -539,7 +559,9 @@ export const register: Register = on => {
       : undefined
     const approved: HostExecApproved = key === undefined ? {} : ((await $.state.get(APPROVED)).value ?? {})
     const runs = key === undefined ? undefined : approved[key]
-    if (key !== undefined && runs !== undefined) {
+    if (isPreapproved) {
+      $.ui.toast(`許可済みのコマンドを実行: ${steps.map(shownCommand).join(' → ')}`)
+    } else if (key !== undefined && runs !== undefined) {
       // 人間が「このセッションでは同じコマンドを聞かない」を選んだものと完全に同じなので聞き直さない
       await $.state.set(APPROVED, { ...approved, [key]: runs + 1 })
       $.ui.toast(`承認済みのコマンドを再実行: ${shownCommand(steps[0] ?? [])}（${runs + 1} 回目）`)
