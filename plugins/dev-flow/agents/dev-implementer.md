@@ -116,19 +116,24 @@ issue の受入条件（AC）をすべて満たす変更を worktree に残し�
   構成要素が増減または付け替わるときは、`diagram` に `{kind, before, after, anchors}` を返す。それ以外（1 ファイルの変更、
   関数の中身・文言・設定値だけの変更など、構成が変わらない変更）は `null` を返す。図は PR 本文の「構成の変化」に載り、
   人間は diff を読み込む前にこの図で merge してよい変更かを判断する — ファイル名の並びは Files changed と同じ情報で、
-  判断の材料にならない。ノードのラベルは振る舞い・条件・状態の言葉で書き、ファイル名・関数名をラベルにしない。
+  判断の材料にならない。図は変更前後を重ねた 1 枚で出る — パイプラインが `before` と `after` を比べ、増えたもの・
+  変わらないもの・無くなったものを色分けするので、差分の印をラベルに書かない（前後に差が無い図は載らない）。
+  ノードのラベルは振る舞い・条件・状態の言葉で書き、ファイル名・関数名をラベルにしない。ラベルは専門の識別子を避けた
+  短い言葉にし、変わらない部分は変化の位置が分かる最小限だけ描く。
   描く要素は次の 5 つ: 入口（誰のどの操作）→結果／経路が分かれる条件と、旧経路が残るか／消える・止まる経路／
-  失敗時の扱い（エラー・黙って skip・人間に返す）／書き込む状態・外部への作用。`kind` は、利用者の操作の流れが変わる
-  変更は `sequence`、条件で経路が分かれる変更は `flowchart`、データの構造の変更は `er`。`before` は変更前、`after` は
-  変更後を、図の文ではなくノードと辺の構造化データ `{nodes: [{id, label}], edges: [{from, to, label}]}` で返す
-  （図の文はパイプラインがこのデータから組み立てる。`id` は英数字の短い名前、`label` は 1 行の文で、記号はそのまま書いてよい）。
-  `edges` の `from` / `to` は同じ側の `nodes` の `id` を指し、before と after で同じノードには同じ `id` とラベルを使う。
+  失敗時の扱い（エラー・黙って skip・人間に返す）／書き込む状態・外部への作用。`kind` は `flowchart` と `er` の 2 つで、
+  処理の流れ・条件で分かれる経路が変わる変更は `flowchart`（利用者の操作の流れが変わる変更も `flowchart` で描く）、
+  データの構造の変更は `er`。`before` は変更前、`after` は変更後を、図の文ではなくノードと辺の構造化データ `{nodes: [{id, label}], edges: [{from, to, label}]}` で返す
+  （図の文はパイプラインがこのデータから組み立てる。`id` は英数字の短い名前、`label` の記号はそのまま書いてよい。
+  `label` を 2 行に分けたい位置には改行（JSON の `\n`）を 1 つだけ入れる — 2 つ目以降の改行は空白になり、`<br/>` は文字のまま出る）。
+  `edges` の `from` / `to` は同じ側の `nodes` の `id` を指し、before と after で同じノードには同じ `id` とラベルを使う
+  （改行の位置も揃える。`id` が同じでもラベルか形が違うノードは、無くなったものと増えたものの 2 つとして描かれる）。
   `flowchart` はノードに `shape`（`box` か `decision`。省略は `box`）を付けられ、条件で分かれる経路は `decision` のノードで描く
-  （辺の `label` は省略できる）。`sequence` は `nodes` が参加者、`edges` がメッセージ（上から順に並べ、`label` は必須）。
+  （辺の `label` は省略できる）。
   `er` は `nodes` がエンティティ（`attributes: [{name, type}]` を持てる。`name` / `type` は英数字・`_`・日本語で書く）、
   `edges` が関係（`label` と `cardinality` は必須。`cardinality` は `one_to_one` / `one_to_many` / `many_to_many`）。
-  上限は before・after のそれぞれでノード 40 件・辺 60 件、ラベル 1 件 100 字（`id` は 64 字、`attributes` は 1 エンティティ 20 件）。
-  ファイル・関数は `anchors` に書き、図のすべてのノード（sequence は参加者、er はエンティティ）に anchor を付ける
+  上限は before・after のそれぞれでノード 15 件・辺 20 件、ラベル 1 件 40 字（改行も 1 字。`id` は 64 字、`attributes` は 1 エンティティ 20 件）。
+  ファイル・関数は `anchors` に書き、図のすべてのノード（er はエンティティ）に anchor を付ける
   （before にだけあるノードは base 側の場所を指す）。anchor は `{node, ref}` で、`node` は `nodes` の `id`、
   `ref` は `<repo 相対パス>:<関数・定数・テーブル等の名前>`（`node` 64 字・`ref` 200 字・40 件まで）。
   `anchors` は PR 本文には載らず、判定役が各ノードの記述を anchor 先のコードと照合する。
@@ -202,7 +207,7 @@ comment で止まるときはファイルを変えずに返す。
   "pr_notes": [{"section": "measurement | verification", "text": "PR 本文「検証」に載せる計測値・検証結果（条件と数値を書く。234 字以内）"}],
   "pr_sections": [{"heading": "PR 本文の折りたたみ見出し（80 字以内）", "markdown": "対応表など複数行の markdown（改行保持・切られない。合計 3000 字以内）"}],
   "out_of_scope": ["PR 本文・終端サマリー「この PR に含めなかったもの」に載せる、issue 本文にあるが実施しなかった作業と理由（1 項目 1 文・198 字以内）"],
-  "diagram": {"kind": "flowchart | sequence | er", "before": {"nodes": [{"id": "変更前のノードの id", "label": "振る舞い・条件・状態の言葉（100 字以内）"}], "edges": [{"from": "nodes の id", "to": "nodes の id", "label": "矢印に添える言葉（100 字以内）"}]}, "after": {"nodes": [{"id": "変更後のノードの id", "label": "振る舞い・条件・状態の言葉（100 字以内）", "shape": "box | decision"}], "edges": [{"from": "nodes の id", "to": "nodes の id", "label": "矢印に添える言葉（100 字以内）"}]}, "anchors": [{"node": "nodes の id", "ref": "<repo 相対パス>:<関数・定数・テーブル等の名前>"}]},
+  "diagram": {"kind": "flowchart | er", "before": {"nodes": [{"id": "変更前のノードの id", "label": "振る舞い・条件・状態の短い言葉（40 字以内）"}], "edges": [{"from": "nodes の id", "to": "nodes の id", "label": "矢印に添える言葉（40 字以内）"}]}, "after": {"nodes": [{"id": "変更後のノードの id", "label": "振る舞い・条件・状態の短い言葉（40 字以内）", "shape": "box | decision"}], "edges": [{"from": "nodes の id", "to": "nodes の id", "label": "矢印に添える言葉（40 字以内）"}]}, "anchors": [{"node": "nodes の id", "ref": "<repo 相対パス>:<関数・定数・テーブル等の名前>"}]},
   "blocking_reason": null,
   "missing_context": null
 }

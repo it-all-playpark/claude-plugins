@@ -2522,11 +2522,13 @@ const PR_DECISION_VIEWPOINTS = {
 const PR_BODY_DIAGRAM_HEADING = '## 構成の変化';
 const PR_BODY_DIAGRAM_UNVERIFIED = '⚠️ 図は diff と未照合';
 const PR_BODY_DIAGRAM_MISMATCH = '⚠️ 図は diff と食い違ったため載せていない';
-const PR_DIAGRAM_KINDS = ['flowchart', 'sequence', 'er'];
-const PR_DIAGRAM_NODES_MAX = 40;
-const PR_DIAGRAM_EDGES_MAX = 60;
-const PR_DIAGRAM_LABEL_MAX = 100;
+const PR_BODY_DIAGRAM_LEGEND = '🟩 増えた ⬜ 変わらない 🟥 点線は無くなった';
+const PR_DIAGRAM_KINDS = ['flowchart', 'er'];
+const PR_DIAGRAM_NODES_MAX = 15;
+const PR_DIAGRAM_EDGES_MAX = 20;
+const PR_DIAGRAM_LABEL_MAX = 40;
 const PR_DIAGRAM_ATTRIBUTES_MAX = 20;
+const PR_DIAGRAM_ATTRIBUTE_TEXT_MAX = 100;
 const PR_DIAGRAM_NODE_SHAPES = ['box', 'decision'];
 const PR_DIAGRAM_CARDINALITIES = ['one_to_one', 'one_to_many', 'many_to_many'];
 const PR_DIAGRAM_ANCHORS_MAX = 40;
@@ -2599,13 +2601,23 @@ function diagramText(v, max) {
   return text && [...text].length <= max ? text : null;
 }
 
+function diagramLabel(v) {
+  if (typeof v !== 'string') return null;
+  const lines = v.split(/\r\n|\r|\n/).map((line) => diagramText(line, Infinity));
+  const first = lines.findIndex((line) => line);
+  if (first < 0) return null;
+  const rest = lines.slice(first + 1).filter(Boolean).join(' ');
+  const label = rest ? `${lines[first]}\n${rest}` : lines[first];
+  return [...label].length <= PR_DIAGRAM_LABEL_MAX ? label : null;
+}
+
 function diagramSideOf(kind, side) {
   if (side == null || typeof side !== 'object' || !Array.isArray(side.nodes) || !Array.isArray(side.edges)) return null;
   if (side.nodes.length === 0 || side.nodes.length > PR_DIAGRAM_NODES_MAX || side.edges.length > PR_DIAGRAM_EDGES_MAX) return null;
   const nodes = [];
   for (const n of side.nodes) {
     const id = diagramText(n?.id, PR_DIAGRAM_ANCHOR_NODE_MAX);
-    const label = diagramText(n?.label, PR_DIAGRAM_LABEL_MAX);
+    const label = diagramLabel(n?.label);
     if (!id || !label || nodes.some((x) => x.id === id)) return null;
     const node = { id, label };
     if (kind === 'flowchart' && n.shape != null) {
@@ -2626,7 +2638,7 @@ function diagramSideOf(kind, side) {
     if (!nodes.some((n) => n.id === from) || !nodes.some((n) => n.id === to)) return null;
     const edge = { from, to };
     if (kind !== 'flowchart' || e.label != null) {
-      const label = diagramText(e.label, PR_DIAGRAM_LABEL_MAX);
+      const label = diagramLabel(e.label);
       if (!label) return null;
       edge.label = label;
     }
@@ -2641,7 +2653,7 @@ function diagramSideOf(kind, side) {
 
 function diagramAttributesOf(v) {
   if (!Array.isArray(v) || v.length > PR_DIAGRAM_ATTRIBUTES_MAX) return null;
-  const attributes = v.map((a) => ({ name: diagramText(a?.name, PR_DIAGRAM_LABEL_MAX), type: diagramText(a?.type, PR_DIAGRAM_LABEL_MAX) }));
+  const attributes = v.map((a) => ({ name: diagramText(a?.name, PR_DIAGRAM_ATTRIBUTE_TEXT_MAX), type: diagramText(a?.type, PR_DIAGRAM_ATTRIBUTE_TEXT_MAX) }));
   return attributes.some((a) => !a.name || !a.type) ? null : attributes;
 }
 
@@ -2778,7 +2790,7 @@ function outOfScopeSection(plan) {
 }
 
 function mermaidLabel(text) {
-  return text.replace(/[^A-Za-z0-9 \u0080-\uffff]/g, (c) => `#${c.codePointAt(0)};`);
+  return text.replace(/[^A-Za-z0-9 \u0080-\uffff]/g, (c) => (c === '\n' ? '<br/>' : `#${c.codePointAt(0)};`));
 }
 
 function mermaidErWord(text) {
@@ -2786,37 +2798,70 @@ function mermaidErWord(text) {
   return /^(?:[0-9]|(?:PK|FK|UK)(?![A-Za-z0-9_]))/i.test(word) ? `_${word}` : word;
 }
 
-function diagramOutputIds(d) {
-  const ids = new Map();
-  let count = 0;
-  for (const n of [...d.before.nodes, ...d.after.nodes]) {
-    if (!ids.has(n.id)) ids.set(n.id, `n${ids.size + 1}`);
+function diagramOverlay(before, after, keyOf) {
+  const merged = new Map();
+  for (const item of before) merged.set(keyOf(item), { ...item, state: 'del' });
+  for (const item of after) {
+    const key = keyOf(item);
+    const prev = merged.get(key);
+    merged.set(key, { ...(prev ?? item), state: prev && prev.state !== 'add' ? 'same' : 'add' });
   }
-  return ids;
+  return [...merged.values()];
+}
+
+function diagramDiff({ before, after }) {
+  const nodeKey = (n) => JSON.stringify([n.id, n.label, n.shape ?? 'box']);
+  const nodes = diagramOverlay(before.nodes, after.nodes, nodeKey).map((n, i) => ({ ...n, out: `n${i + 1}` }));
+  const outIds = new Map(nodes.map((n) => [nodeKey(n), n.out]));
+  const edgesOf = (side) => {
+    const outOf = (id) => outIds.get(nodeKey(side.nodes.find((n) => n.id === id)));
+    return side.edges.map((e) => ({ ...e, from: outOf(e.from), to: outOf(e.to) }));
+  };
+  const edges = diagramOverlay(edgesOf(before), edgesOf(after), (e) => JSON.stringify([e.from, e.to, e.label ?? '', e.cardinality ?? '']));
+  for (const n of nodes) {
+    if (n.state !== 'same') continue;
+    const attributesOf = (side) => side.nodes.find((x) => x.id === n.id).attributes ?? [];
+    n.attributes = diagramOverlay(attributesOf(before), attributesOf(after), (a) => JSON.stringify([a.name, a.type]));
+  }
+  const changed = [...nodes, ...edges, ...nodes.flatMap((n) => (n.state === 'same' ? n.attributes : []))].some((x) => x.state !== 'same');
+  return changed ? { nodes, edges } : null;
 }
 
 const MERMAID_ER_CARDINALITY = { one_to_one: '||--||', one_to_many: '||--o{', many_to_many: '}o--o{' };
-function diagramMermaid(kind, side, ids) {
-  if (kind === 'sequence') {
-    return [
-      'sequenceDiagram',
-      ...side.nodes.map((n) => `  participant ${ids.get(n.id)} as ${mermaidLabel(n.label)}`),
-      ...side.edges.map((e) => `  ${ids.get(e.from)}->>${ids.get(e.to)}: ${mermaidLabel(e.label)}`),
-    ].join('\n');
-  }
+const DIAGRAM_ER_MARKS = { add: '追加', del: '廃止' };
+const DIAGRAM_NODE_STYLES = {
+  same: 'fill:#eaeef2,stroke:#6e7781,color:#1f2328',
+  add: 'fill:#aceebb,stroke:#1a7f37,color:#1f2328,stroke-width:3px',
+  del: 'fill:#ffcecb,stroke:#cf222e,color:#1f2328,stroke-dasharray:5 5',
+};
+const DIAGRAM_EDGE_ARROWS = { same: '-->', add: '==>', del: '-.->' };
+const DIAGRAM_EDGE_STYLES = { same: 'stroke:#6e7781', add: 'stroke:#1a7f37,stroke-width:3px', del: 'stroke:#cf222e,stroke-width:2px' };
+function diagramMermaid(kind, { nodes, edges }) {
+  const states = Object.keys(DIAGRAM_NODE_STYLES);
+  const nodeStates = states.filter((state) => nodes.some((n) => n.state === state));
+  const nodeStyles = [
+    ...nodeStates.map((state) => `  classDef ${state} ${DIAGRAM_NODE_STYLES[state]}`),
+    ...nodeStates.map((state) => `  class ${nodes.filter((n) => n.state === state).map((n) => n.out).join(',')} ${state}`),
+  ];
   if (kind === 'er') {
+    const attributeLine = (a) => `    ${mermaidErWord(a.type)} ${mermaidErWord(a.name)}${DIAGRAM_ER_MARKS[a.state] ? ` "${DIAGRAM_ER_MARKS[a.state]}"` : ''}`;
+    const relationMark = (e) => (DIAGRAM_ER_MARKS[e.state] ? `${DIAGRAM_ER_MARKS[e.state]}: ` : '');
     return [
       'erDiagram',
-      ...side.nodes.flatMap((n) => (n.attributes
-        ? [`  ${ids.get(n.id)}["${mermaidLabel(n.label)}"] {`, ...n.attributes.map((a) => `    ${mermaidErWord(a.type)} ${mermaidErWord(a.name)}`), '  }']
-        : [`  ${ids.get(n.id)}["${mermaidLabel(n.label)}"]`])),
-      ...side.edges.map((e) => `  ${ids.get(e.from)} ${MERMAID_ER_CARDINALITY[e.cardinality]} ${ids.get(e.to)} : "${mermaidLabel(e.label)}"`),
+      ...nodes.flatMap((n) => (n.attributes?.length
+        ? [`  ${n.out}["${mermaidLabel(n.label)}"] {`, ...n.attributes.map(attributeLine), '  }']
+        : [`  ${n.out}["${mermaidLabel(n.label)}"]`])),
+      ...edges.map((e) => `  ${e.from} ${MERMAID_ER_CARDINALITY[e.cardinality]} ${e.to} : "${relationMark(e)}${mermaidLabel(e.label)}"`),
+      ...nodeStyles,
     ].join('\n');
   }
+  const edgeIndexes = (state) => edges.flatMap((e, i) => (e.state === state ? [i] : []));
   return [
-    'flowchart LR',
-    ...side.nodes.map((n) => (n.shape === 'decision' ? `  ${ids.get(n.id)}{"${mermaidLabel(n.label)}"}` : `  ${ids.get(n.id)}["${mermaidLabel(n.label)}"]`)),
-    ...side.edges.map((e) => `  ${ids.get(e.from)} -->${e.label ? `|"${mermaidLabel(e.label)}"|` : ''} ${ids.get(e.to)}`),
+    'flowchart TB',
+    ...nodes.map((n) => (n.shape === 'decision' ? `  ${n.out}{"${mermaidLabel(n.label)}"}` : `  ${n.out}["${mermaidLabel(n.label)}"]`)),
+    ...edges.map((e) => `  ${e.from} ${DIAGRAM_EDGE_ARROWS[e.state]}${e.label ? `|"${mermaidLabel(e.label)}"|` : ''} ${e.to}`),
+    ...nodeStyles,
+    ...states.filter((state) => edgeIndexes(state).length > 0).map((state) => `  linkStyle ${edgeIndexes(state).join(',')} ${DIAGRAM_EDGE_STYLES[state]}`),
   ].join('\n');
 }
 
@@ -2832,14 +2877,14 @@ function inlineItem(v) {
 
 function diagramSection(plan, diagramCheck) {
   const d = diagramOf(plan?.diagram);
-  if (!d) return null;
+  const diff = d && diagramDiff(d);
+  if (!diff) return null;
   if (diagramCheck?.consistent === false) {
     const mismatches = arr(diagramCheck.mismatches).map(inlineItem).filter(Boolean);
     return mismatches.length ? `${PR_BODY_DIAGRAM_MISMATCH}\n${bulletList(mismatches)}` : PR_BODY_DIAGRAM_MISMATCH;
   }
-  const ids = diagramOutputIds(d);
-  const figures = `**before**\n\n${mermaidBlock(diagramMermaid(d.kind, d.before, ids))}\n\n**after**\n\n${mermaidBlock(diagramMermaid(d.kind, d.after, ids))}`;
-  return diagramCheck?.consistent === true ? figures : `${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${figures}`;
+  const figure = `${mermaidBlock(diagramMermaid(d.kind, diff))}\n\n${PR_BODY_DIAGRAM_LEGEND}`;
+  return diagramCheck?.consistent === true ? figure : `${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${figure}`;
 }
 
 const PR_BODY_VISUAL_HEADING = '## 画面の変化';
@@ -2860,7 +2905,8 @@ function visualSnapshotsSection(visualSnapshots) {
 }
 
 function prBodyShowsDiagram(plan, diagramCheck) {
-  return diagramOf(plan?.diagram) != null && diagramCheck?.consistent !== false;
+  const d = diagramOf(plan?.diagram);
+  return d != null && diagramDiff(d) != null && diagramCheck?.consistent !== false;
 }
 
 function diagramCheckAfterFixes(diagramCheck) {

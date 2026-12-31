@@ -26,6 +26,7 @@ import {
   PR_BODY_DIAGRAM_HEADING,
   PR_BODY_DIAGRAM_UNVERIFIED,
   PR_BODY_DIAGRAM_MISMATCH,
+  PR_BODY_DIAGRAM_LEGEND,
   PR_DIAGRAM_KINDS,
   PR_DIAGRAM_ANCHORS_MAX,
   PR_DIAGRAM_ANCHOR_NODE_MAX,
@@ -34,6 +35,7 @@ import {
   PR_DIAGRAM_EDGES_MAX,
   PR_DIAGRAM_LABEL_MAX,
   PR_DIAGRAM_ATTRIBUTES_MAX,
+  PR_DIAGRAM_ATTRIBUTE_TEXT_MAX,
   PR_DIAGRAM_NODE_SHAPES,
   PR_DIAGRAM_CARDINALITIES,
   PR_BODY_VISUAL_HEADING,
@@ -603,8 +605,11 @@ const DIAGRAM = {
   anchors: DIAGRAM_ANCHORS,
 };
 // DIAGRAM から組み立てる Mermaid の本文（ID の振り方・エスケープ・parser を通ることは pr-diagram.test.mjs が確かめる）
-const DIAGRAM_BEFORE_SRC = 'flowchart LR\n  n1["実装の報告"]\n  n2["本文に図を載せる"]\n  n1 --> n2';
-const DIAGRAM_AFTER_SRC = 'flowchart LR\n  n1["実装の報告"]\n  n2["本文に図を載せる"]\n  n3{"照合で一致"}\n  n1 --> n2\n  n3 --> n2';
+const DIAGRAM_SRC = [
+  'flowchart TB', '  n1["実装の報告"]', '  n2["本文に図を載せる"]', '  n3{"照合で一致"}', '  n1 --> n2', '  n3 ==> n2',
+  '  classDef same fill:#eaeef2,stroke:#6e7781,color:#1f2328', '  classDef add fill:#aceebb,stroke:#1a7f37,color:#1f2328,stroke-width:3px',
+  '  class n1,n2 same', '  class n3 add', '  linkStyle 0 stroke:#6e7781', '  linkStyle 1 stroke:#1a7f37,stroke-width:3px',
+].join('\n');
 const diagramBody = (o = {}, diagramCheck) => buildPrBody({
   issue: 1, req: req(), plan: plan({ behavior_changes: [change('変わること')], decisions_needed: [decision('見てほしい')], diagram: DIAGRAM, ...o }),
   testsurfHits: [], dangerHits: [], ...(diagramCheck === undefined ? {} : { diagramCheck }),
@@ -614,7 +619,7 @@ const diagramSectionOf = (body) => {
   assert.ok(start >= 0, `構成の変化の節が無い:\n${body}`);
   return body.slice(start, body.indexOf(`\n\n${PR_BODY_DECISIONS_NEEDED_HEADING}（`, start));
 };
-const FIGURES = `**before**\n\n\`\`\`mermaid\n${DIAGRAM_BEFORE_SRC}\n\`\`\`\n\n**after**\n\n\`\`\`mermaid\n${DIAGRAM_AFTER_SRC}\n\`\`\``;
+const FIGURE = `\`\`\`mermaid\n${DIAGRAM_SRC}\n\`\`\`\n\n${PR_BODY_DIAGRAM_LEGEND}`;
 
 // CommonMark のフェンス規則で text を走査し、閉じていないフェンスの開き記号を返す（無ければ null）。
 function openFenceIn(text) {
@@ -644,16 +649,16 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの diagram を正規�
   const anchors = [{ node: 'A', ref: 'src/a.mjs:run' }, { node: 'B', ref: 'src/b.mjs:TABLE' }];
   const side = (to) => ({ nodes: [{ id: 'A', label: '利用者' }, { id: to, label: '相手' }], edges: [{ from: 'A', to, label: '送る' }] });
   const first = adoptImplPrNotes({ serial: [] }, [{ diagram: {
-    kind: 'sequence', extra: 1,
-    // id・ラベルは前後の空白を除き、改行・連続空白を 1 空白に畳む。知らないキーと、その kind で使わないキー（shape）は落とす
-    before: { nodes: [{ id: ' A ', label: ' 利用\n者 ', extra: 1 }, { id: 'B', label: '相手', shape: 'decision' }], edges: [{ from: 'A ', to: ' B', label: '送る\r\n', extra: 1 }], extra: 1 },
+    kind: 'flowchart', extra: 1,
+    // id・ラベルは前後の空白を除き、連続空白を 1 空白に畳む。改行はラベルの 1 つ目だけ残す。知らないキーと、その kind で使わないキー（attributes）は落とす
+    before: { nodes: [{ id: ' A ', label: ' 利用 \n 者\n\n一覧 ', extra: 1 }, { id: 'B', label: '相手', attributes: [] }], edges: [{ from: 'A ', to: ' B', label: '送る\r\n', extra: 1 }], extra: 1 },
     after: side('C'),
     // node か ref が空白だけの項目は落とし、残りは前後の空白を除いて残す
     anchors: [{ node: ' A ', ref: ' src/a.mjs:run\n', extra: 1 }, { node: ' ', ref: 'src/x.mjs:x' }, { node: 'X', ref: '\t' }, { node: 'Y' }, null, anchors[1]],
   } }]);
   assert.deepEqual(first.diagram, {
-    kind: 'sequence',
-    before: { nodes: [{ id: 'A', label: '利用 者' }, { id: 'B', label: '相手' }], edges: [{ from: 'A', to: 'B', label: '送る' }] },
+    kind: 'flowchart',
+    before: { nodes: [{ id: 'A', label: '利用\n者 一覧' }, { id: 'B', label: '相手' }], edges: [{ from: 'A', to: 'B', label: '送る' }] },
     after: side('C'), anchors,
   });
   for (const kept of [
@@ -693,7 +698,7 @@ test('[pr-artifacts] adoptImplPrNotes: before / after が Mermaid の文の diag
 });
 
 test('[pr-artifacts] adoptImplPrNotes: 構造化データの形が不正・上限超過の図は図だけを落として「構成の変化」を出さず、同じ報告の他のフィールドは取り込む', () => {
-  assert.deepEqual([PR_DIAGRAM_NODES_MAX, PR_DIAGRAM_EDGES_MAX, PR_DIAGRAM_LABEL_MAX, PR_DIAGRAM_ATTRIBUTES_MAX], [40, 60, 100, 20]);
+  assert.deepEqual([PR_DIAGRAM_NODES_MAX, PR_DIAGRAM_EDGES_MAX, PR_DIAGRAM_LABEL_MAX, PR_DIAGRAM_ATTRIBUTES_MAX, PR_DIAGRAM_ATTRIBUTE_TEXT_MAX], [15, 20, 40, 20, 100]);
   assert.deepEqual(PR_DIAGRAM_NODE_SHAPES, ['box', 'decision']);
   assert.deepEqual(PR_DIAGRAM_CARDINALITIES, ['one_to_one', 'one_to_many', 'many_to_many']);
   const anchors = [{ node: 'A', ref: 'src/a.mjs:run' }];
@@ -703,9 +708,9 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの形が不正・上�
   const figure = (kind, before, after = ok) => ({ kind, before, after, anchors });
   const prev = adoptImplPrNotes({ serial: [] }, [{ diagram: figure('flowchart', ok), behavior_changes: [change('前回')] }]);
 
-  // 上限ちょうどは採る（ラベルの字数は code point で数える）
+  // 上限ちょうどは採る（ラベルの字数は改行も含めて code point で数える）
   const atLimit = {
-    nodes: [{ id: 'N0', label: '𠮷'.repeat(PR_DIAGRAM_LABEL_MAX) }, ...nodesOf(PR_DIAGRAM_NODES_MAX).slice(1)],
+    nodes: [{ id: 'N0', label: `${'𠮷'.repeat(PR_DIAGRAM_LABEL_MAX - 2)}\n𠮷` }, ...nodesOf(PR_DIAGRAM_NODES_MAX).slice(1)],
     edges: [{ from: 'N0', to: 'N1', label: 'あ'.repeat(PR_DIAGRAM_LABEL_MAX) }, ...edgesOf(PR_DIAGRAM_EDGES_MAX - 1)],
   };
   assert.deepEqual(adoptImplPrNotes(prev, [{ diagram: figure('flowchart', atLimit) }]).diagram, figure('flowchart', atLimit));
@@ -729,16 +734,18 @@ test('[pr-artifacts] adoptImplPrNotes: 構造化データの形が不正・上�
     'ラベルが文字列でない': figure('flowchart', { nodes: [...ok.nodes, { id: 'C', label: 1 }], edges: [] }),
     '辺のラベルが空白だけ': figure('flowchart', { ...ok, edges: [{ from: 'A', to: 'B', label: ' ' }] }),
     'ID の重複': figure('flowchart', { nodes: [...ok.nodes, { id: 'A', label: '別の入口' }], edges: [] }),
-    'ノード 41 件': figure('flowchart', { nodes: nodesOf(PR_DIAGRAM_NODES_MAX + 1), edges: [] }),
-    '辺 61 件': figure('flowchart', { nodes: nodesOf(2), edges: edgesOf(PR_DIAGRAM_EDGES_MAX + 1) }),
-    'ノードのラベル 101 字': figure('flowchart', { nodes: [{ id: 'A', label: 'あ'.repeat(PR_DIAGRAM_LABEL_MAX + 1) }], edges: [] }),
-    '辺のラベル 101 字': figure('flowchart', { ...ok, edges: [{ from: 'A', to: 'B', label: 'x'.repeat(PR_DIAGRAM_LABEL_MAX + 1) }] }),
+    'ノード 16 件': figure('flowchart', { nodes: nodesOf(PR_DIAGRAM_NODES_MAX + 1), edges: [] }),
+    '辺 21 件': figure('flowchart', { nodes: nodesOf(2), edges: edgesOf(PR_DIAGRAM_EDGES_MAX + 1) }),
+    'ノードのラベル 41 字': figure('flowchart', { nodes: [{ id: 'A', label: 'あ'.repeat(PR_DIAGRAM_LABEL_MAX + 1) }], edges: [] }),
+    '辺のラベル 41 字': figure('flowchart', { ...ok, edges: [{ from: 'A', to: 'B', label: 'x'.repeat(PR_DIAGRAM_LABEL_MAX + 1) }] }),
     'ID 65 字': figure('flowchart', { nodes: [{ id: 'n'.repeat(PR_DIAGRAM_ANCHOR_NODE_MAX + 1), label: 'x' }], edges: [] }),
     'enum 外の shape': figure('flowchart', { nodes: [{ id: 'A', label: '入口', shape: 'circle' }], edges: [] }),
-    'sequence のメッセージにラベルが無い': figure('sequence', { ...ok, edges: [{ from: 'A', to: 'B' }] }),
+    'kind が sequence': figure('sequence', ok, { ...ok, edges: [] }),
+    'er の関係にラベルが無い': figure('er', { ...ok, edges: [{ from: 'A', to: 'B', cardinality: 'one_to_one' }] }),
     'er の関係に cardinality が無い': figure('er', ok),
     'er の cardinality が enum 外': figure('er', { ...ok, edges: [{ from: 'A', to: 'B', label: '持つ', cardinality: 'one_to_two' }] }),
     'er の属性 21 件': figure('er', { nodes: [{ id: 'A', label: '利用者', attributes: Array.from({ length: PR_DIAGRAM_ATTRIBUTES_MAX + 1 }, (_, i) => ({ name: `c${i}`, type: 'text' })) }], edges: [] }),
+    'er の属性の name が 101 字': figure('er', { nodes: [{ id: 'A', label: '利用者', attributes: [{ name: 'x'.repeat(PR_DIAGRAM_ATTRIBUTE_TEXT_MAX + 1), type: 'text' }] }], edges: [] }),
     'er の属性の name が空白だけ': figure('er', { nodes: [{ id: 'A', label: '利用者', attributes: [{ name: ' ', type: 'text' }] }], edges: [] }),
   };
   for (const [name, diagram] of Object.entries(rejected)) {
@@ -807,16 +814,16 @@ test('[pr-artifacts] adoptImplPrNotes: anchors が無い・0 件・41 件以上�
 test('[pr-artifacts] PR body: anchors は diagram_check が一致・未照合のどちらの本文にも出さない', () => {
   for (const check of [{ consistent: true, mismatches: [] }, undefined, null]) {
     const body = diagramBody({}, check);
-    assert.ok(body.includes(DIAGRAM_AFTER_SRC), `図が載っていない:\n${body}`);
+    assert.ok(body.includes(DIAGRAM_SRC), `図が載っていない:\n${body}`);
     for (const a of DIAGRAM_ANCHORS) assert.ok(!body.includes(a.ref), `anchors の ref が本文に出ている（${a.ref}）:\n${body}`);
     assert.ok(!body.includes('anchors'), body);
   }
 });
 
-test('[pr-artifacts] PR body: 構成の変化は「何が変わるか」の直後に出し、diagram_check が一致なら before / after を mermaid フェンスで出す', () => {
+test('[pr-artifacts] PR body: 構成の変化は「何が変わるか」の直後に出し、diagram_check が一致なら変更前後を重ねた図 1 枚と凡例を出す', () => {
   const body = diagramBody({}, { consistent: true, mismatches: [] });
   assert.ok(body.includes(`${CHANGES_HEAD}\n${changeRow('変わること')}\n\n${PR_BODY_DIAGRAM_HEADING}\n`), `「何が変わるか」の直後に無い:\n${body}`);
-  assert.equal(diagramSectionOf(body), `${PR_BODY_DIAGRAM_HEADING}\n${FIGURES}`);
+  assert.equal(diagramSectionOf(body), `${PR_BODY_DIAGRAM_HEADING}\n${FIGURE}`);
   assert.ok(!body.includes('⚠️ 図は'), body);
   assertBodyStructureIntact(body, 1);
   // 図が無い plan は節ごと出さない
@@ -937,7 +944,7 @@ test('[pr-artifacts] PR body: 最後に撮影できた tree が最終の tree �
 test('[pr-artifacts] PR body: diagram_check が無ければ図の前に「⚠️ 図は diff と未照合」の 1 行を付けて出す', () => {
   assert.equal(PR_BODY_DIAGRAM_UNVERIFIED, '⚠️ 図は diff と未照合');
   for (const body of [diagramBody(), diagramBody({}, null)]) {
-    assert.equal(diagramSectionOf(body), `${PR_BODY_DIAGRAM_HEADING}\n${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${FIGURES}`);
+    assert.equal(diagramSectionOf(body), `${PR_BODY_DIAGRAM_HEADING}\n${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${FIGURE}`);
     assertBodyStructureIntact(body, 1);
   }
 });
@@ -946,22 +953,22 @@ test('[pr-artifacts] PR body: diagram_check が食い違いなら図を出さず
   assert.equal(PR_BODY_DIAGRAM_MISMATCH, '⚠️ 図は diff と食い違ったため載せていない');
   const body = diagramBody({}, { consistent: false, mismatches: ['after の E --> B は diff に無い', ' diff の\nC 追加が図に無い '] });
   assert.equal(diagramSectionOf(body), `${PR_BODY_DIAGRAM_HEADING}\n${PR_BODY_DIAGRAM_MISMATCH}\n- after の E --> B は diff に無い\n- diff の C 追加が図に無い`);
-  assert.ok(!body.includes('```mermaid') && !body.includes(DIAGRAM_AFTER_SRC), `食い違った図が載っている:\n${body}`);
+  assert.ok(!body.includes('```mermaid') && !body.includes(DIAGRAM_SRC), `食い違った図が載っている:\n${body}`);
   assertBodyStructureIntact(body, 1);
   assert.equal(diagramSectionOf(diagramBody({}, { consistent: false })), `${PR_BODY_DIAGRAM_HEADING}\n${PR_BODY_DIAGRAM_MISMATCH}`, 'mismatches が無くても図は出さない');
 });
 
 test('[pr-artifacts] PR body: ラベルの ``` ・</details>・<!-- ・Closes 行は図のフェンスを閉じず、本文の構造を壊させない', () => {
-  const hostile = '```\n</details>\n<!-- 閉じない\nCloses #1\n````';
+  const hostile = '```\n</details>\n<!-- x\nCloses #1\n````';
   const side = { nodes: [{ id: 'A', label: hostile }, { id: 'B', label: 'Closes #1' }], edges: [{ from: 'A', to: 'B', label: hostile }] };
   for (const check of [undefined, { consistent: true, mismatches: [] }]) {
     const body = diagramBody({ diagram: { ...DIAGRAM, before: side } }, check);
     const section = diagramSectionOf(body);
-    // before のフェンスは開いた ``` の次の行頭の ``` で閉じ、その中に行頭のフェンス記号・Closes 行が無い
-    const before = section.slice(section.indexOf('```mermaid\n'), section.indexOf('\n\n**after**'));
-    assert.deepEqual(before.split('\n').filter((l) => /^ {0,3}(`{3,}|~{3,})/.test(l)), ['```mermaid', '```'], before);
-    assert.ok(!/^Closes #/m.test(before) && !before.includes('<'), before);
-    assert.ok(section.endsWith(`\`\`\`mermaid\n${DIAGRAM_AFTER_SRC}\n\`\`\``), 'after は入力どおりの図');
+    // フェンスは開いた ``` の次の行頭の ``` で閉じ、その中に行頭のフェンス記号・Closes 行・ラベル由来のタグが無い
+    const figure = section.slice(section.indexOf('```mermaid\n'));
+    assert.deepEqual(figure.split('\n').filter((l) => /^ {0,3}(`{3,}|~{3,})/.test(l)), ['```mermaid', '```'], figure);
+    assert.ok(!/^Closes #/m.test(figure) && !figure.replaceAll('<br/>', '').includes('<'), figure);
+    assert.ok(figure.endsWith(`\n\`\`\`\n\n${PR_BODY_DIAGRAM_LEGEND}`), figure);
     assert.equal((body.match(/<\/details>/g) ?? []).length, 3, '閉じタグは builder が置いた 3 個だけ');
     assertBodyStructureIntact(body, 1);
   }
@@ -1721,7 +1728,7 @@ test('[pr-artifacts] dev-flow.js: IMPL schema の diagram は null か {kind, be
   const d = { kind: 'flowchart', before: side, after: side };
   assert.deepEqual(schemaErrors(schema, { ...ok, diagram: null }), []);
   for (const kind of PR_DIAGRAM_KINDS) assert.deepEqual(schemaErrors(schema, { ...ok, diagram: { ...d, kind } }), []);
-  assert.deepEqual(PR_DIAGRAM_KINDS, ['flowchart', 'sequence', 'er']);
+  assert.deepEqual(PR_DIAGRAM_KINDS, ['flowchart', 'er']);
   // before / after は nodes（{id, label, shape?, attributes?}）と edges（{from, to, label?, cardinality?}）の object
   for (const k of ['before', 'after']) {
     const s = schema.properties.diagram.properties[k];
@@ -1754,6 +1761,7 @@ test('[pr-artifacts] dev-flow.js: IMPL schema の diagram は null か {kind, be
   assert.deepEqual(schemaErrors(schema, { ...ok, diagram: { ...d, anchors: [{ node: 'n'.repeat(PR_DIAGRAM_ANCHOR_NODE_MAX + 1), ref: 'r'.repeat(PR_DIAGRAM_ANCHOR_REF_MAX + 1) }] } }), [], '長い node / ref');
   const cases = [
     [{ ...d, kind: 'gantt' }, '$.diagram.kind: enum'],
+    [{ ...d, kind: 'sequence' }, '$.diagram.kind: enum'],
     // Mermaid の文は object ではないので schema で差し戻す
     [{ ...d, before: 'flowchart LR\n  A --> B' }, '$.diagram.before: type string'],
     [{ ...d, after: 'flowchart LR\n  A --> B' }, '$.diagram.after: type string'],
@@ -1777,9 +1785,9 @@ test('[pr-artifacts] agents/dev-implementer.md: diagram を返す条件（2 フ�
   assert.ok(rule.includes('`edges` の `from` / `to` は同じ側の `nodes` の `id` を指し、before と after で同じノードには同じ `id` とラベルを使う'), rule);
   assert.ok(rule.includes(`\`shape\`（${PR_DIAGRAM_NODE_SHAPES.map((x) => `\`${x}\``).join(' か ')}。省略は \`box\`）`), rule);
   assert.ok(rule.includes(`\`cardinality\` は ${PR_DIAGRAM_CARDINALITIES.map((x) => `\`${x}\``).join(' / ')}`), rule);
-  assert.ok(rule.includes(`上限は before・after のそれぞれでノード ${PR_DIAGRAM_NODES_MAX} 件・辺 ${PR_DIAGRAM_EDGES_MAX} 件、ラベル 1 件 ${PR_DIAGRAM_LABEL_MAX} 字（\`id\` は ${PR_DIAGRAM_ANCHOR_NODE_MAX} 字、\`attributes\` は 1 エンティティ ${PR_DIAGRAM_ATTRIBUTES_MAX} 件）`), '案内する上限が取り込みの上限と違う');
+  assert.ok(rule.includes(`上限は before・after のそれぞれでノード ${PR_DIAGRAM_NODES_MAX} 件・辺 ${PR_DIAGRAM_EDGES_MAX} 件、ラベル 1 件 ${PR_DIAGRAM_LABEL_MAX} 字（改行も 1 字。\`id\` は ${PR_DIAGRAM_ANCHOR_NODE_MAX} 字、\`attributes\` は 1 エンティティ ${PR_DIAGRAM_ATTRIBUTES_MAX} 件）`), '案内する上限が取り込みの上限と違う');
   assert.ok(!/mermaid/i.test(md), 'Mermaid の文を書かせる指示が残っている');
-  assert.ok(md.includes('"diagram": {"kind": "flowchart | sequence | er", "before": {"nodes": [{"id": '), '返す JSON の例の diagram が構造化データの形でない');
+  assert.ok(md.includes('"diagram": {"kind": "flowchart | er", "before": {"nodes": [{"id": '), '返す JSON の例の diagram が構造化データの形でない');
 });
 
 test('[pr-artifacts] agents/dev-implementer.md: 図は振る舞い・条件・状態の言葉で描かせ、ファイル・関数は anchors に書かせる', () => {
@@ -1789,7 +1797,7 @@ test('[pr-artifacts] agents/dev-implementer.md: 図は振る舞い・条件・�
   // ノードの表記
   assert.ok(rule.includes('ノードのラベルは振る舞い・条件・状態の言葉で書き、ファイル名・関数名をラベルにしない'), rule);
   // anchors
-  assert.ok(rule.includes('ファイル・関数は `anchors` に書き、図のすべてのノード（sequence は参加者、er はエンティティ）に anchor を付ける（before にだけあるノードは base 側の場所を指す）'), rule);
+  assert.ok(rule.includes('ファイル・関数は `anchors` に書き、図のすべてのノード（er はエンティティ）に anchor を付ける（before にだけあるノードは base 側の場所を指す）'), rule);
   assert.ok(rule.includes('`node` は `nodes` の `id`、`ref` は `<repo 相対パス>:<関数・定数・テーブル等の名前>`'), rule);
   assert.ok(rule.includes(`\`node\` ${PR_DIAGRAM_ANCHOR_NODE_MAX} 字・\`ref\` ${PR_DIAGRAM_ANCHOR_REF_MAX} 字・${PR_DIAGRAM_ANCHORS_MAX} 件まで`), '案内する上限が取り込みの上限と違う');
   // 描く要素
@@ -1801,7 +1809,7 @@ test('[pr-artifacts] agents/dev-implementer.md: 図は振る舞い・条件・�
     '書き込む状態・外部への作用',
   ]) assert.ok(rule.includes(element), `描く要素「${element}」が無い`);
   // kind の選び方
-  assert.ok(rule.includes('利用者の操作の流れが変わる変更は `sequence`、条件で経路が分かれる変更は `flowchart`、データの構造の変更は `er`'), rule);
+  assert.ok(rule.includes('処理の流れ・条件で分かれる経路が変わる変更は `flowchart`（利用者の操作の流れが変わる変更も `flowchart` で描く）、データの構造の変更は `er`'), rule);
   // 返す JSON の例
   const example = md.split('\n').find((l) => l.startsWith('"diagram": {') || l.includes('"diagram": {"kind"'));
   assert.match(example ?? '', /"diagram": \{"kind": [^\n]*"anchors": \[\{"node": "[^"]+", "ref": "[^"]+"\}\]\}/);

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { makeDevFlowSandbox, runWorkflowCapture, assertNoCrash, mergeTierFacts, prIterateStub, STANDARD_FILES } from './test-helpers/vm-sandbox.mjs';
 import { PR_BODY_STALE_NOTE, PR_BODY_STALE_NOTE_WITH_DIAGRAM } from './devflow-summary-format.mjs';
-import { PR_BODY_DIAGRAM_UNVERIFIED, PR_BODY_DIAGRAM_MISMATCH } from './pr-artifacts.mjs';
+import { PR_BODY_DIAGRAM_UNVERIFIED, PR_BODY_DIAGRAM_MISMATCH, PR_BODY_DIAGRAM_LEGEND } from './pr-artifacts.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const devFlowSrc = readFileSync(join(here, '..', '.claude', 'workflows', 'dev-flow.js'), 'utf8');
@@ -316,10 +316,13 @@ const withDiagramCheck = (diagram_check) => ({ ...REVIEW_AC, diagram_check });
 const CONSISTENT = { consistent: true, mismatches: [] };
 const MISMATCHED = { consistent: false, mismatches: ['after の C --> B は diff に無い'] };
 const MERMAID_FENCE = '```mermaid';
-const BEFORE_SRC = 'flowchart LR\n  n1["入口"]\n  n2["結果"]\n  n1 --> n2';
-const AFTER_SRC = 'flowchart LR\n  n1["入口"]\n  n2["結果"]\n  n3["別の入口"]\n  n1 --> n2\n  n3 --> n2';
-const FIGURES = `**before**\n\n${MERMAID_FENCE}\n${BEFORE_SRC}\n\`\`\`\n\n**after**\n\n${MERMAID_FENCE}\n${AFTER_SRC}\n\`\`\``;
-const UNVERIFIED_FIGURES = `## 構成の変化\n${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${FIGURES}\n\n`;
+const FIGURE_SRC = [
+  'flowchart TB', '  n1["入口"]', '  n2["結果"]', '  n3["別の入口"]', '  n1 --> n2', '  n3 ==> n2',
+  '  classDef same fill:#eaeef2,stroke:#6e7781,color:#1f2328', '  classDef add fill:#aceebb,stroke:#1a7f37,color:#1f2328,stroke-width:3px',
+  '  class n1,n2 same', '  class n3 add', '  linkStyle 0 stroke:#6e7781', '  linkStyle 1 stroke:#1a7f37,stroke-width:3px',
+].join('\n');
+const FIGURE = `${MERMAID_FENCE}\n${FIGURE_SRC}\n\`\`\`\n\n${PR_BODY_DIAGRAM_LEGEND}`;
+const UNVERIFIED_FIGURE = `## 構成の変化\n${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${FIGURE}\n\n`;
 const FIXED_RUNS = {
   lgtm: [
     {
@@ -346,14 +349,14 @@ function assertNoFigure(body) {
 test('[pr-body-sync-routing] PR 作成時の本文は図を ⚠️ 図は diff と未照合 を付けて出す（review の照合の前）', async () => {
   const { calls } = await run(IMPL_DIAGRAM, { judgement: withDiagramCheck(CONSISTENT) });
   const body = bodyOf(calls.find((c) => c.label === 'pr#1'));
-  assert.ok(body.includes(UNVERIFIED_FIGURES), `PR 作成時の本文の図が未照合になっていない:\n${body}`);
+  assert.ok(body.includes(UNVERIFIED_FIGURE), `PR 作成時の本文の図が未照合になっていない:\n${body}`);
   assert.equal(PR_BODY_DIAGRAM_UNVERIFIED, '⚠️ 図は diff と未照合');
 });
 
 test('[pr-body-sync-routing] fix の無い run: review の diagram_check が一致なら、作り直した本文は図のフェンスを出し、未照合・食い違いの注記を付けない', async () => {
   const { calls } = await run(IMPL_DIAGRAM, { judgement: withDiagramCheck(CONSISTENT) });
   const body = bodyOf(calls.find((c) => c.label === 'ac-checkbox-sync'));
-  assert.ok(body.includes(`## 構成の変化\n${FIGURES}\n\n`), `一致した図が本文に無い:\n${body}`);
+  assert.ok(body.includes(`## 構成の変化\n${FIGURE}\n\n`), `一致した図が本文に無い:\n${body}`);
   assert.ok(!body.includes('⚠️ 図は'), `一致した図に注記が付いている:\n${body}`);
 });
 
@@ -364,7 +367,7 @@ test('[pr-body-sync-routing] fix の無い run: review の diagram_check が食�
 
 test('[pr-body-sync-routing] fix の無い run: review が diagram_check を返さなければ、作り直した本文の図は未照合のまま', async () => {
   const { calls } = await run(IMPL_DIAGRAM, { judgement: REVIEW_AC });
-  assert.ok(bodyOf(calls.find((c) => c.label === 'ac-checkbox-sync')).includes(UNVERIFIED_FIGURES));
+  assert.ok(bodyOf(calls.find((c) => c.label === 'ac-checkbox-sync')).includes(UNVERIFIED_FIGURE));
 });
 
 for (const [status, [overrides, iterate]] of Object.entries(FIXED_RUNS)) {
@@ -372,7 +375,7 @@ for (const [status, [overrides, iterate]] of Object.entries(FIXED_RUNS)) {
     const { result, calls } = await run({ ...IMPL_DIAGRAM, ...overrides }, { judgement: withDiagramCheck(CONSISTENT), result: iterate });
     assert.equal(result?.iterate_status, status);
     const body = bodyOf(calls.find((c) => c.label === 'ac-checkbox-sync'));
-    assert.ok(body.includes(UNVERIFIED_FIGURES), `修正後の本文の図が未照合になっていない:\n${body}`);
+    assert.ok(body.includes(UNVERIFIED_FIGURE), `修正後の本文の図が未照合になっていない:\n${body}`);
   });
 
   test(`[pr-body-sync-routing] fixes_applied>0 + ${status}: review で食い違った図は、作り直した本文でも出さない`, async () => {
