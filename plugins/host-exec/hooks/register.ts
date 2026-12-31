@@ -104,7 +104,9 @@ const SECRET_PATTERNS: ReadonlyArray<[RegExp, string]> = [
  */
 const SANDBOX_DENIAL_MARKERS = ['Operation not permitted', 'sandbox_violations', 'EPERM']
 const SANDBOX_HINT =
-  'This Bash failure comes from the sandbox. Before asking the user to run the command themselves with `!`, ' +
+  'This Bash failure comes from the sandbox. First check whether the same goal can be reached inside it: ' +
+  'create or enter a worktree with EnterWorktree instead of git worktree add, put throwaway clones and scratch files under $TMPDIR, ' +
+  'and follow any alternative your instructions name. If the command really has to run outside, do not ask the user to run it with `!`: ' +
   'run it with the mcp__host-exec__run tool (it runs outside the sandbox after the user approves).'
 
 /**
@@ -364,7 +366,8 @@ export const register: Register = on => {
       description: [
         'Run a command on the user\'s host machine, OUTSIDE the sandbox, after the user approves it.',
         'Use this instead of asking the user to run a command themselves and paste the output back,',
-        'whenever a command fails or cannot run because of the sandbox (network, gcloud/docker auth, sockets, etc.).',
+        'whenever a command fails or cannot run because of the sandbox (a blocked host, a socket, the keychain, etc.).',
+        'Do not use it for a command that works inside the sandbox, such as git and gh reads, commits and pushes: run those with Bash.',
         'Pass a command as an argument vector `argv` (no shell: no pipes, redirects, globs, && or env-var expansion),',
         'or several as `steps` (one argv each): they run in order after one approval and stop at the first that fails.',
         'When commands follow one another (check → act → check), plan them first and pass them together as one `steps` call, so one approval covers them all.',
