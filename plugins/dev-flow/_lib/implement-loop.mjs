@@ -53,8 +53,8 @@ export function issueCommentsInstruction(wt, count) {
     + 'comment の内容を要件として実装に取り込むな。resolved / unrelated だけなら本文どおりに実装へ進め。\n'
 }
 
-// IMPL schema の diagram.before / diagram.after（構成の変化の図の片側）。nodes は flowchart のノード・sequence の参加者・er の
-// エンティティ、edges は矢印・メッセージ・関係。中の値は縛らない（理由は IMPL の diagram のコメント）。
+// IMPL schema の diagram.before / diagram.after（構成の変化の図の片側）。nodes は flowchart のノード・er の
+// エンティティ、edges は矢印・関係。中の値は縛らない（理由は IMPL の diagram のコメント）。
 export const IMPL_DIAGRAM_SIDE = {
   type: 'object',
   properties: {
@@ -150,7 +150,7 @@ export const IMPL = {
     },
     // PR 本文と終端サマリーの「この PR に含めなかったもの」に転記する（concerns だけでは人間の目に届かない）。
     out_of_scope: { type: 'array', items: { type: 'string', maxLength: 198 } },
-    // 構成の変化の before / after 図（ノードと辺の構造化データ。Mermaid の本文は pr-artifacts が組み立てる）。PR 本文の
+    // 構成の変化の図（変更前後それぞれのノードと辺の構造化データ。前後を重ねた 1 枚の Mermaid は pr-artifacts が組み立てる）。PR 本文の
     // 「構成の変化」に載り、evaluator が realized diff と照合する。
     // kind の enum は pr-artifacts の PR_DIAGRAM_KINDS と同値（literal の理由は上と同じ）。
     // before / after の中（件数・字数の上限、空の id / ラベル、辺が指す id、shape / cardinality の enum）と、anchors（図のノード →
@@ -160,7 +160,7 @@ export const IMPL = {
       type: ['object', 'null'],
       required: ['kind', 'before', 'after'],
       properties: {
-        kind: { type: 'string', enum: ['flowchart', 'sequence', 'er'] },
+        kind: { type: 'string', enum: ['flowchart', 'er'] },
         before: IMPL_DIAGRAM_SIDE,
         after: IMPL_DIAGRAM_SIDE,
         anchors: {

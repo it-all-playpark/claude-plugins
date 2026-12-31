@@ -123,16 +123,19 @@ export const PR_DECISION_VIEWPOINTS = {
 export const PR_BODY_DIAGRAM_HEADING = '## 構成の変化';
 export const PR_BODY_DIAGRAM_UNVERIFIED = '⚠️ 図は diff と未照合';
 export const PR_BODY_DIAGRAM_MISMATCH = '⚠️ 図は diff と食い違ったため載せていない';
-export const PR_DIAGRAM_KINDS = ['flowchart', 'sequence', 'er'];
+export const PR_BODY_DIAGRAM_LEGEND = '🟩 増えた ⬜ 変わらない 🟥 点線は無くなった';
+export const PR_DIAGRAM_KINDS = ['flowchart', 'er'];
 // 図の before / after は Mermaid の文ではなく構造化データ（{nodes: [{id, label}], edges: [{from, to, label}]}）で受け取り、
-// Mermaid の本文は diagramMermaid が組み立てる — 書き手の ID・ラベルをそのまま文に置くと、予約語（call・end 等）や記号で
-// 構文エラーになり図が描画されない。sequence の nodes は参加者・edges はメッセージ、er の nodes はエンティティ・edges は関係。
-// 上限は before・after のそれぞれに掛ける。ラベルの字数は空白を 1 つに畳んだ後の code point 数（er の属性の name / type も同じ）。
+// 変更前後を重ねた 1 枚の Mermaid の本文は diagramDiff と diagramMermaid が組み立てる — 書き手の ID・ラベルをそのまま文に置くと、
+// 予約語（call・end 等）や記号で構文エラーになり図が描画されない。er の nodes はエンティティ・edges は関係。
+// 上限は before・after のそれぞれに掛ける。字数は空白を畳んだ後の code point 数（ラベルに残す改行も 1 字）。
+// ATTRIBUTE_TEXT_MAX は er の属性の name / type の字数。
 // 形の不備・上限超過は IMPL schema ではなく diagramOf が見る — 落とすのは図だけにする。
-export const PR_DIAGRAM_NODES_MAX = 40;
-export const PR_DIAGRAM_EDGES_MAX = 60;
-export const PR_DIAGRAM_LABEL_MAX = 100;
+export const PR_DIAGRAM_NODES_MAX = 15;
+export const PR_DIAGRAM_EDGES_MAX = 20;
+export const PR_DIAGRAM_LABEL_MAX = 40;
 export const PR_DIAGRAM_ATTRIBUTES_MAX = 20;
+export const PR_DIAGRAM_ATTRIBUTE_TEXT_MAX = 100;
 export const PR_DIAGRAM_NODE_SHAPES = ['box', 'decision'];
 export const PR_DIAGRAM_CARDINALITIES = ['one_to_one', 'one_to_many', 'many_to_many'];
 // 図の anchors（[{node, ref}]。node は構造化データのノードの id、ref は `<repo 相対パス>:<名前>`）の上限。ノードの id の字数も node と同じ。
@@ -285,7 +288,7 @@ function diagramOf(d) {
   return before && after && anchors ? { kind: d.kind, before, after, anchors } : null;
 }
 
-// 図の id・ラベルの正規化。Unicode の書式文字（\p{Cf}。双方向の上書き・ゼロ幅文字・BOM など）を消し、制御文字と改行・連続空白を
+// 図の id・属性の正規化。Unicode の書式文字（\p{Cf}。双方向の上書き・ゼロ幅文字・BOM など）を消し、制御文字と改行・連続空白を
 // 1 空白に畳む（Mermaid の文は 1 行 1 文なので、改行を残すと文が割れる）。書式文字は mermaidLabel が素通しにする非 ASCII に入り、
 // 残すと PR 本文の図の見え方を evaluator が照合したデータと変えられる（U+202E で文字の並びを反転する・ゼロ幅文字で語を隠す）。
 // 文字列でない・空白だけ（書式文字だけを含む）・上限超過は null。
@@ -295,16 +298,28 @@ function diagramText(v, max) {
   return text && [...text].length <= max ? text : null;
 }
 
+// 図のラベルの正規化。最初の改行 1 つだけを \n として残し（mermaidLabel が図の改行にする）、2 つ目以降の改行は diagramText と同じく
+// 空白に畳む。前後の改行は数えない。
+function diagramLabel(v) {
+  if (typeof v !== 'string') return null;
+  const lines = v.split(/\r\n|\r|\n/).map((line) => diagramText(line, Infinity));
+  const first = lines.findIndex((line) => line);
+  if (first < 0) return null;
+  const rest = lines.slice(first + 1).filter(Boolean).join(' ');
+  const label = rest ? `${lines[first]}\n${rest}` : lines[first];
+  return [...label].length <= PR_DIAGRAM_LABEL_MAX ? label : null;
+}
+
 // before / after の片側の正規化。次のどれかに当たる図は null = 図ごと採らない: nodes / edges が配列でない・ノード 0 件・
 // 上限超過・id かラベルが空白だけ・id の重複・辺が nodes に無い id を指す・enum 外の shape / cardinality。
-// 辺のラベルは flowchart では省略でき、sequence（メッセージ）と er（関係）では必須（Mermaid の文がラベルを要る）。
+// 辺のラベルは flowchart では省略でき、er（関係）では必須（Mermaid の文がラベルを要る）。
 function diagramSideOf(kind, side) {
   if (side == null || typeof side !== 'object' || !Array.isArray(side.nodes) || !Array.isArray(side.edges)) return null;
   if (side.nodes.length === 0 || side.nodes.length > PR_DIAGRAM_NODES_MAX || side.edges.length > PR_DIAGRAM_EDGES_MAX) return null;
   const nodes = [];
   for (const n of side.nodes) {
     const id = diagramText(n?.id, PR_DIAGRAM_ANCHOR_NODE_MAX);
-    const label = diagramText(n?.label, PR_DIAGRAM_LABEL_MAX);
+    const label = diagramLabel(n?.label);
     if (!id || !label || nodes.some((x) => x.id === id)) return null;
     const node = { id, label };
     if (kind === 'flowchart' && n.shape != null) {
@@ -325,7 +340,7 @@ function diagramSideOf(kind, side) {
     if (!nodes.some((n) => n.id === from) || !nodes.some((n) => n.id === to)) return null;
     const edge = { from, to };
     if (kind !== 'flowchart' || e.label != null) {
-      const label = diagramText(e.label, PR_DIAGRAM_LABEL_MAX);
+      const label = diagramLabel(e.label);
       if (!label) return null;
       edge.label = label;
     }
@@ -341,7 +356,7 @@ function diagramSideOf(kind, side) {
 // er のエンティティの属性（[{name, type}]）。
 function diagramAttributesOf(v) {
   if (!Array.isArray(v) || v.length > PR_DIAGRAM_ATTRIBUTES_MAX) return null;
-  const attributes = v.map((a) => ({ name: diagramText(a?.name, PR_DIAGRAM_LABEL_MAX), type: diagramText(a?.type, PR_DIAGRAM_LABEL_MAX) }));
+  const attributes = v.map((a) => ({ name: diagramText(a?.name, PR_DIAGRAM_ATTRIBUTE_TEXT_MAX), type: diagramText(a?.type, PR_DIAGRAM_ATTRIBUTE_TEXT_MAX) }));
   return attributes.some((a) => !a.name || !a.type) ? null : attributes;
 }
 
@@ -501,8 +516,9 @@ function outOfScopeSection(plan) {
 
 // ラベルを Mermaid の文に置く形。英数字・空白・非 ASCII 以外（記号）はすべて mermaid のエンティティ記法（`#<code point>;`）にする —
 // 引用符・括弧・矢印・`;`・`#`・バッククォート・HTML タグが Mermaid の構文として読まれず、描画では入力の文字のまま見える。
+// 改行（diagramLabel が残した 1 つ）は図の改行にする。
 function mermaidLabel(text) {
-  return text.replace(/[^A-Za-z0-9 \u0080-\uffff]/g, (c) => `#${c.codePointAt(0)};`);
+  return text.replace(/[^A-Za-z0-9 \u0080-\uffff]/g, (c) => (c === '\n' ? '<br/>' : `#${c.codePointAt(0)};`));
 }
 
 // er の属性の name / type は Mermaid の文で引用できず、エンティティ記法も効かないので、Mermaid が語として読める文字
@@ -512,45 +528,82 @@ function mermaidErWord(text) {
   return /^(?:[0-9]|(?:PK|FK|UK)(?![A-Za-z0-9_]))/i.test(word) ? `_${word}` : word;
 }
 
-// 入力の id → Mermaid の文で使う id（n1, n2, …。before・after の順に初出で振る）。入力の id を文に置かないので予約語と衝突せず、
-// before と after で同じ入力 id は同じ出力 id になる。
-function diagramOutputIds(d) {
-  const ids = new Map();
-  let count = 0;
-  for (const n of [...d.before.nodes, ...d.after.nodes]) {
-    if (!ids.has(n.id)) ids.set(n.id, `n${ids.size + 1}`);
+// 同じもの（keyOf の値が同じもの）を 1 件にまとめて前後を重ねる。並びは before の順、その後ろに after だけのもの。
+// state は両方にあれば same、after だけなら add、before だけなら del。
+function diagramOverlay(before, after, keyOf) {
+  const merged = new Map();
+  for (const item of before) merged.set(keyOf(item), { ...item, state: 'del' });
+  for (const item of after) {
+    const key = keyOf(item);
+    const prev = merged.get(key);
+    merged.set(key, { ...(prev ?? item), state: prev && prev.state !== 'add' ? 'same' : 'add' });
   }
-  return ids;
+  return [...merged.values()];
 }
 
-// 構造化データ（diagramOf で正規化済み）の片側から Mermaid の本文を組み立てる。er はエンティティの別名を宣言に付け、関係は
-// 出力 id で書く（関係の行に別名を書く形は mermaid 11 の parser を通らない）。
-const MERMAID_ER_CARDINALITY = { one_to_one: '||--||', one_to_many: '||--o{', many_to_many: '}o--o{' };
-function diagramMermaid(kind, side, ids) {
-  if (kind === 'sequence') {
-    return [
-      'sequenceDiagram',
-      ...side.nodes.map((n) => `  participant ${ids.get(n.id)} as ${mermaidLabel(n.label)}`),
-      ...side.edges.map((e) => `  ${ids.get(e.from)}->>${ids.get(e.to)}: ${mermaidLabel(e.label)}`),
-    ].join('\n');
+// 図（diagramOf で正規化済み）の前後の差分 {nodes, edges}（各項目に state）。前後に差が無ければ null。
+// 出力の id は n1, n2, … を重ねた後のノードに振る — 入力の id を文に置かないので予約語と衝突せず、id が同じでラベルか形が違う
+// ノードは別の id の 2 つになる。辺は両端を出力の id に直してから比べるので、2 つに分かれたノードの辺もそれぞれの側に付く。
+function diagramDiff({ before, after }) {
+  const nodeKey = (n) => JSON.stringify([n.id, n.label, n.shape ?? 'box']);
+  const nodes = diagramOverlay(before.nodes, after.nodes, nodeKey).map((n, i) => ({ ...n, out: `n${i + 1}` }));
+  const outIds = new Map(nodes.map((n) => [nodeKey(n), n.out]));
+  const edgesOf = (side) => {
+    const outOf = (id) => outIds.get(nodeKey(side.nodes.find((n) => n.id === id)));
+    return side.edges.map((e) => ({ ...e, from: outOf(e.from), to: outOf(e.to) }));
+  };
+  const edges = diagramOverlay(edgesOf(before), edgesOf(after), (e) => JSON.stringify([e.from, e.to, e.label ?? '', e.cardinality ?? '']));
+  for (const n of nodes) {
+    if (n.state !== 'same') continue;
+    const attributesOf = (side) => side.nodes.find((x) => x.id === n.id).attributes ?? [];
+    n.attributes = diagramOverlay(attributesOf(before), attributesOf(after), (a) => JSON.stringify([a.name, a.type]));
   }
+  const changed = [...nodes, ...edges, ...nodes.flatMap((n) => (n.state === 'same' ? n.attributes : []))].some((x) => x.state !== 'same');
+  return changed ? { nodes, edges } : null;
+}
+
+// 前後の差分（diagramDiff）から、変更前後を重ねた Mermaid の本文 1 枚を組み立てる。er は関係の線と属性に色を付けられないので、
+// 片側だけにあるものを「追加」「廃止」の文字で示す（片側だけのエンティティの属性はエンティティの色で分かるので付けない）。
+// er の関係は出力 id で書く（関係の行に別名を書く形は mermaid の parser を通らない）。
+const MERMAID_ER_CARDINALITY = { one_to_one: '||--||', one_to_many: '||--o{', many_to_many: '}o--o{' };
+const DIAGRAM_ER_MARKS = { add: '追加', del: '廃止' };
+const DIAGRAM_NODE_STYLES = {
+  same: 'fill:#eaeef2,stroke:#6e7781,color:#1f2328',
+  add: 'fill:#aceebb,stroke:#1a7f37,color:#1f2328,stroke-width:3px',
+  del: 'fill:#ffcecb,stroke:#cf222e,color:#1f2328,stroke-dasharray:5 5',
+};
+const DIAGRAM_EDGE_ARROWS = { same: '-->', add: '==>', del: '-.->' };
+const DIAGRAM_EDGE_STYLES = { same: 'stroke:#6e7781', add: 'stroke:#1a7f37,stroke-width:3px', del: 'stroke:#cf222e,stroke-width:2px' };
+function diagramMermaid(kind, { nodes, edges }) {
+  const states = Object.keys(DIAGRAM_NODE_STYLES);
+  const nodeStates = states.filter((state) => nodes.some((n) => n.state === state));
+  const nodeStyles = [
+    ...nodeStates.map((state) => `  classDef ${state} ${DIAGRAM_NODE_STYLES[state]}`),
+    ...nodeStates.map((state) => `  class ${nodes.filter((n) => n.state === state).map((n) => n.out).join(',')} ${state}`),
+  ];
   if (kind === 'er') {
+    const attributeLine = (a) => `    ${mermaidErWord(a.type)} ${mermaidErWord(a.name)}${DIAGRAM_ER_MARKS[a.state] ? ` "${DIAGRAM_ER_MARKS[a.state]}"` : ''}`;
+    const relationMark = (e) => (DIAGRAM_ER_MARKS[e.state] ? `${DIAGRAM_ER_MARKS[e.state]}: ` : '');
     return [
       'erDiagram',
-      ...side.nodes.flatMap((n) => (n.attributes
-        ? [`  ${ids.get(n.id)}["${mermaidLabel(n.label)}"] {`, ...n.attributes.map((a) => `    ${mermaidErWord(a.type)} ${mermaidErWord(a.name)}`), '  }']
-        : [`  ${ids.get(n.id)}["${mermaidLabel(n.label)}"]`])),
-      ...side.edges.map((e) => `  ${ids.get(e.from)} ${MERMAID_ER_CARDINALITY[e.cardinality]} ${ids.get(e.to)} : "${mermaidLabel(e.label)}"`),
+      ...nodes.flatMap((n) => (n.attributes?.length
+        ? [`  ${n.out}["${mermaidLabel(n.label)}"] {`, ...n.attributes.map(attributeLine), '  }']
+        : [`  ${n.out}["${mermaidLabel(n.label)}"]`])),
+      ...edges.map((e) => `  ${e.from} ${MERMAID_ER_CARDINALITY[e.cardinality]} ${e.to} : "${relationMark(e)}${mermaidLabel(e.label)}"`),
+      ...nodeStyles,
     ].join('\n');
   }
+  const edgeIndexes = (state) => edges.flatMap((e, i) => (e.state === state ? [i] : []));
   return [
-    'flowchart LR',
-    ...side.nodes.map((n) => (n.shape === 'decision' ? `  ${ids.get(n.id)}{"${mermaidLabel(n.label)}"}` : `  ${ids.get(n.id)}["${mermaidLabel(n.label)}"]`)),
-    ...side.edges.map((e) => `  ${ids.get(e.from)} -->${e.label ? `|"${mermaidLabel(e.label)}"|` : ''} ${ids.get(e.to)}`),
+    'flowchart TB',
+    ...nodes.map((n) => (n.shape === 'decision' ? `  ${n.out}{"${mermaidLabel(n.label)}"}` : `  ${n.out}["${mermaidLabel(n.label)}"]`)),
+    ...edges.map((e) => `  ${e.from} ${DIAGRAM_EDGE_ARROWS[e.state]}${e.label ? `|"${mermaidLabel(e.label)}"|` : ''} ${e.to}`),
+    ...nodeStyles,
+    ...states.filter((state) => edgeIndexes(state).length > 0).map((state) => `  linkStyle ${edgeIndexes(state).join(',')} ${DIAGRAM_EDGE_STYLES[state]}`),
   ].join('\n');
 }
 
-// 図の本文（before / after）は PR の作者が書けるデータから組み立てるので、`<details>` の中と同じ無害化を掛けてから、中のバッククォートの
+// 図の本文は PR の作者が書けるデータから組み立てるので、`<details>` の中と同じ無害化を掛けてから、中のバッククォートの
 // 連続より長いフェンスで囲む — 中身でフェンスを閉じさせず、後続の節と Closes 行をコードに飲み込ませない。
 function mermaidBlock(src) {
   const text = neutralizeStructure(src);
@@ -564,18 +617,18 @@ function inlineItem(v) {
   return neutralizeStructure(collapseWhitespace(v)).replace(/^(?=`{3,}|~{3,})/, ZWSP);
 }
 
-// `## 構成の変化` の節本文（plan.diagram が無ければ null = 節ごと出さない）。diagramCheck は evaluator の
+// `## 構成の変化` の節本文（plan.diagram が無い・前後に差が無いなら null = 節ごと出さない）。diagramCheck は evaluator の
 // {consistent, mismatches}。consistent が true / false 以外（null・未指定）は未照合として扱う。
 function diagramSection(plan, diagramCheck) {
   const d = diagramOf(plan?.diagram);
-  if (!d) return null;
+  const diff = d && diagramDiff(d);
+  if (!diff) return null;
   if (diagramCheck?.consistent === false) {
     const mismatches = arr(diagramCheck.mismatches).map(inlineItem).filter(Boolean);
     return mismatches.length ? `${PR_BODY_DIAGRAM_MISMATCH}\n${bulletList(mismatches)}` : PR_BODY_DIAGRAM_MISMATCH;
   }
-  const ids = diagramOutputIds(d);
-  const figures = `**before**\n\n${mermaidBlock(diagramMermaid(d.kind, d.before, ids))}\n\n**after**\n\n${mermaidBlock(diagramMermaid(d.kind, d.after, ids))}`;
-  return diagramCheck?.consistent === true ? figures : `${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${figures}`;
+  const figure = `${mermaidBlock(diagramMermaid(d.kind, diff))}\n\n${PR_BODY_DIAGRAM_LEGEND}`;
+  return diagramCheck?.consistent === true ? figure : `${PR_BODY_DIAGRAM_UNVERIFIED}\n\n${figure}`;
 }
 
 // `## 画面の変化` の節本文（issue #1410）。visualSnapshots は dev-flow-evaluate が返す { changed, notes }（宣言
@@ -602,9 +655,10 @@ function visualSnapshotsSection(visualSnapshots) {
   return lines.join('\n');
 }
 
-// PR 本文に図そのものが載るか（plan.diagram があり、照合で食い違っていない）。
+// PR 本文に図そのものが載るか（plan.diagram があり、前後に差があり、照合で食い違っていない）。
 export function prBodyShowsDiagram(plan, diagramCheck) {
-  return diagramOf(plan?.diagram) != null && diagramCheck?.consistent !== false;
+  const d = diagramOf(plan?.diagram);
+  return d != null && diagramDiff(d) != null && diagramCheck?.consistent !== false;
 }
 
 // pr-iterate の修正後に本文を作り直すときの diagram_check。照合したのは修正前の tree なので、一致の判定は持ち越さず

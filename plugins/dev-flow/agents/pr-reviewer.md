@@ -214,7 +214,8 @@ dev-flow から起動した full review の round では、prompt が判定の�
 - `ac_results`: 受入条件ごとの達成・未達と根拠。全件を返す
 - `security_clearance` / `testsurf_clearance`: 決定論の検出（danger-grep・テストの弱体化の検出）が立てた項目を解除できるか
 - `concern_resolutions`: 実装 agent が自己申告した懸念が解消したか
-- `diagram_check`: 構成の変化の図が PR の diff と合うか。PR 本文に載せる図の出し分けにだけ使われる
+- `diagram_check`: 構成の変化の図（変更前・変更後それぞれのノードと辺）が PR の diff と合うか。PR 本文に載せる図
+  （変更前後を重ねて差分を色分けした 1 枚）の出し分けにだけ使われる
 - `escalations`: 正確性の問題ではなく人間が決めるべき論点。該当があるときだけ返す
 
 判定の規則:
