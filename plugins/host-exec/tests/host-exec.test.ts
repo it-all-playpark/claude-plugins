@@ -142,6 +142,8 @@ describe('host-exec', () => {
       expect(r.isError).toBe(true)
       expect(r.context.length).toBe(1)
       expect(r.context[0]).toContain(TOOL)
+      expect(r.context[0]).toContain('EnterWorktree')
+      expect(r.context[0]).toContain('$TMPDIR')
     })
   }
 
